@@ -10,12 +10,19 @@ import (
 	"github.com/cafecito-games/luascript/internal/token"
 )
 
+const tokenSlabSize = 64
+
 // Scanner holds the state of the scanner.
 type Scanner struct {
 	name             string // used only for error reports.
 	input            []byte // the string being scanned.
 	start, last, pos token.Pos
-	items            chan *token.Token // channel of scanned items.
+	buffer           [2]token.Token // Two buffered tokens are sufficient for a single state transition.
+	bufferHead       int
+	bufferCount      int
+	inlineTokens     [8]token.Token
+	inlineUsed       int
+	tokenSlab        []token.Token
 	state            stateFn
 	errorMsg         string
 	reservedGlobal   bool // when true, "global" is a reserved keyword
@@ -52,7 +59,6 @@ func New(name string, input []byte, opts ...Option) *Scanner {
 		name:  name,
 		input: input,
 		state: scanToken,
-		items: make(chan *token.Token, 2), // Two items sufficient.
 		pos:   token.Pos{Line: 1, Column: 1},
 		start: token.Pos{Line: 1, Column: 1},
 	}
@@ -73,12 +79,37 @@ func (l *Scanner) emit(tp token.Type) {
 		fmt.Println("Cannot emit", string(lit))
 		panic("emit bails out")
 	}
-	l.items <- &token.Token{
+	l.pushToken(token.Token{
 		Type: tp,
 		Lit:  lit,
 		Pos:  l.start,
-	}
+	})
 	l.start = l.pos
+}
+
+func (l *Scanner) pushToken(tok token.Token) {
+	if l.bufferCount >= len(l.buffer) {
+		panic("scanner token buffer overflow")
+	}
+	index := (l.bufferHead + l.bufferCount) % len(l.buffer)
+	l.buffer[index] = tok
+	l.bufferCount++
+}
+
+func (l *Scanner) allocateToken(tok token.Token) *token.Token {
+	if l.inlineUsed < len(l.inlineTokens) {
+		slot := &l.inlineTokens[l.inlineUsed]
+		l.inlineUsed++
+		*slot = tok
+		return slot
+	}
+	if len(l.tokenSlab) == 0 {
+		l.tokenSlab = make([]token.Token, tokenSlabSize)
+	}
+	slot := &l.tokenSlab[0]
+	l.tokenSlab = l.tokenSlab[1:]
+	*slot = tok
+	return slot
 }
 
 func (l *Scanner) lit() []byte {
@@ -161,26 +192,27 @@ func (l *Scanner) acceptRune(r rune) bool {
 // state, terminating l.run.
 func (l *Scanner) errorf(tp token.Type, format string, args ...any) stateFn {
 	l.errorMsg = fmt.Sprintf(format, args...)
-	l.items <- &token.Token{
+	l.pushToken(token.Token{
 		Type: tp,
 		Lit:  l.lit(),
 		Pos:  l.start,
-	}
+	})
 	return nil
 }
 
 // Scan returns the next item from the input (or nil)
 func (l *Scanner) Scan() *token.Token {
 	for {
-		select {
-		case item := <-l.items:
-			return item
-		default:
-			if l.state == nil {
-				return nil
-			}
-			l.state = l.state(l)
+		if l.bufferCount > 0 {
+			tok := l.buffer[l.bufferHead]
+			l.bufferHead = (l.bufferHead + 1) % len(l.buffer)
+			l.bufferCount--
+			return l.allocateToken(tok)
 		}
+		if l.state == nil {
+			return nil
+		}
+		l.state = l.state(l)
 	}
 }
 
