@@ -112,11 +112,41 @@ func TestFixturesRejectInvalidInput(t *testing.T) {
 		`{"cases":[{"name":"x","returns":[9223372036854775808]}]}`,
 		`{"cases":[{"name":"x","returns":[[null,1]]}]}`,
 		`{"cases":[{"name":"x","returns":[]}]} {}`,
+		`{"cases":[{"name":"x","args":[{"$mock":"m"}],"calls":[{"mock":"m","returns":[{"$mock":"sub"}]}],"returns":[]}]}`,
+		`{"cases":[{"name":"x","args":[{"$mock":"m"}],"calls":[{"mock":"m","returns":[{"fn":{"$mock":"sub"}}]}],"returns":[]}]}`,
 	} {
 		result := invokeJSON(t, fixtures, "test", "-e", "return function() end", "--cases", "-")
 		require.Equal(t, 1, result.code)
 		require.Len(t, result.Diagnostics, 1)
 		assert.Equal(t, "invalid_cases", result.Diagnostics[0].Code)
 		assert.Empty(t, result.Cases)
+	}
+}
+
+func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) {
+	script := `return function(mock, mode)
+		if mode == "func" then
+			mock(function() end)
+		elseif mode == "deep" then
+			local nested = {}
+			for i = 1, 35 do
+				nested = { child = nested }
+			end
+			mock(nested)
+		end
+	end`
+	fixtures := `{"cases":[
+		{"name":"expected unsupported arg","args":[{"$mock":"m"},"func"],"error":"unsupported_value"},
+		{"name":"expected nesting arg","args":[{"$mock":"m"},"deep"],"error":"nesting_too_deep"}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 2)
+	for index, wantCode := range []string{"unsupported_value", "nesting_too_deep"} {
+		entry := result.Cases[index]
+		assert.True(t, entry.OK)
+		assert.Empty(t, entry.Diagnostics)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, wantCode, entry.Error.Code)
 	}
 }

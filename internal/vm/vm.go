@@ -10,7 +10,12 @@ import (
 	"github.com/cafecito-games/luascript/internal/stdlib"
 )
 
-const perCallObjectIDBase uint64 = 1 << 20
+const (
+	perCallObjectIDBase         uint64 = 1 << 20
+	maxValueDepth                      = 32
+	maxCompiledCodeCacheEntries        = 256
+	maxResultSliceCacheCap             = 64
+)
 
 var (
 	// ErrExecutionLimitExceeded indicates a run exhausted its execution unit budget.
@@ -21,9 +26,9 @@ var (
 	ErrNotCallable = errors.New("chunk did not return a function")
 	// ErrNestingTooDeep indicates a Go-to-Lua or Lua-to-Go value exceeded nesting depth limits.
 	ErrNestingTooDeep = errors.New("value nesting depth exceeded")
-)
 
-const maxValueDepth = 32
+	globalEnvKey = rt.StringValue("_G")
+)
 
 // Limits defines the per-execution resource bounds for a VM run.
 type Limits struct {
@@ -56,6 +61,14 @@ type HostCall struct {
 	arguments []rt.Value
 }
 
+// NewHostCall creates a HostCall bound to runtimeInstance and arguments.
+func NewHostCall(runtimeInstance *rt.Runtime, arguments []rt.Value) HostCall {
+	return HostCall{
+		runtime:   runtimeInstance,
+		arguments: arguments,
+	}
+}
+
 // Arguments returns the raw runtime arguments passed by Lua.
 func (call *HostCall) Arguments() []rt.Value {
 	return call.arguments
@@ -80,11 +93,18 @@ type HostFunc func(call *HostCall) ([]rt.Value, error)
 
 // Machine is a reusable, single-threaded, deterministic, quota-enforced Lua VM.
 type Machine struct {
-	runtime      *rt.Runtime
-	stdlib       *stdlib.Bundle
-	baseEnvMeta  *rt.Table
-	limits       Limits
-	compiledCode map[*compiler.Unit]*rt.Code
+	runtime           *rt.Runtime
+	stdlib            *stdlib.Bundle
+	baseEnvMeta       *rt.Table
+	limits            Limits
+	compiledCode      map[*compiler.Unit]*rt.Code
+	compiledCodeOrder []*compiler.Unit
+	compiledCodeNext  int
+	chunkResultBuffer [1]rt.Value
+	argumentBuffer    [8]rt.Value
+	chunkTermination  *rt.Termination
+	resultValues      []rt.Value
+	resultTermination *rt.Termination
 }
 
 // New creates a new Machine with frozen standard libraries and validated limits.
@@ -103,6 +123,8 @@ func New(limits Limits) *Machine {
 		limits:       limits,
 		compiledCode: make(map[*compiler.Unit]*rt.Code),
 	}
+	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
+	machine.resultTermination = rt.NewTermination(nil, nil, &machine.resultValues)
 	machine.Reset(limits)
 	return machine
 }
@@ -117,13 +139,7 @@ func (machine *Machine) Reset(limits Limits) {
 	machine.limits = limits
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
-	machine.runtime.ResetRoot(
-		rt.RuntimeResources{
-			Cpu:    limits.MaxExecutionUnits,
-			Memory: limits.MaxMemoryBytes,
-		},
-		rt.ComplyCpuSafe|rt.ComplyMemSafe|rt.ComplyTimeSafe|rt.ComplyIoSafe,
-	)
+	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
 }
 
 // Runtime exposes the underlying internal runtime for value marshaling.
@@ -131,20 +147,13 @@ func (machine *Machine) Runtime() *rt.Runtime {
 	return machine.runtime
 }
 
-// NewHostFunction wraps a HostFunc as a compliant, no-yield-across Lua GoFunction.
-func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFunction {
+// NewGoFunction wraps a runtime continuation callback as a compliant, no-yield-across Lua GoFunction.
+func (machine *Machine) NewGoFunction(
+	name string,
+	callback func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error),
+) *rt.GoFunction {
 	goFunction := machine.runtime.NewGoFunction(
-		func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-			call := &HostCall{
-				runtime:   thread.Runtime,
-				arguments: continuation.Etc(),
-			}
-			results, err := callback(call)
-			if err != nil {
-				return nil, err
-			}
-			return continuation.PushingNext(thread.Runtime, results...), nil
-		},
+		callback,
 		name,
 		0,
 		true,
@@ -156,9 +165,33 @@ func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFu
 	return goFunction
 }
 
+// NewHostFunction wraps a HostFunc as a compliant, no-yield-across Lua GoFunction.
+func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFunction {
+	return machine.NewGoFunction(name, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		call := NewHostCall(thread.Runtime, continuation.Etc())
+		results, err := callback(&call)
+		if err != nil {
+			return nil, err
+		}
+		switch len(results) {
+		case 0:
+			return continuation.Next(), nil
+		case 1:
+			return continuation.PushingNext1(thread.Runtime, results[0]), nil
+		default:
+			return continuation.PushingNext(thread.Runtime, results...), nil
+		}
+	})
+}
+
 // Eval executes a compiled chunk in a fresh call environment with optional globals.
-func (machine *Machine) Eval(unit *compiler.Unit, buildGlobals func(env *rt.Table) error) (results []rt.Value, usage Usage, err error) {
-	return machine.executeGuarded(unit, buildGlobals, nil)
+func (machine *Machine) Eval(
+	unit *compiler.Unit,
+	extraGlobals int,
+	buildGlobals func(env *rt.Table) error,
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, err error) {
+	return machine.executeGuarded(unit, extraGlobals, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -166,82 +199,131 @@ func (machine *Machine) Eval(unit *compiler.Unit, buildGlobals func(env *rt.Tabl
 // fresh environment and metered quota budget.
 func (machine *Machine) Call(
 	unit *compiler.Unit,
+	extraGlobals int,
 	buildGlobals func(env *rt.Table) error,
-	buildArguments func() ([]rt.Value, error),
-) (results []rt.Value, usage Usage, err error) {
-	return machine.executeGuarded(unit, buildGlobals, buildArguments)
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, err error) {
+	return machine.executeGuarded(unit, extraGlobals, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
 	unit *compiler.Unit,
+	extraGlobals int,
 	buildGlobals func(env *rt.Table) error,
-	buildArguments func() ([]rt.Value, error),
-) (results []rt.Value, usage Usage, err error) {
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, err error) {
 	codeBlock, err := machine.loadOrGetCode(unit)
 	if err != nil {
-		return nil, Usage{}, err
+		return Usage{}, err
 	}
 
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
 
 	defer func() {
-		used := machine.runtime.UsedResources()
-		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
+		clear(machine.chunkResultBuffer[:])
+		clear(machine.argumentBuffer[:])
+		clear(machine.resultValues)
+		if cap(machine.resultValues) > maxResultSliceCacheCap {
+			machine.resultValues = nil
+		} else {
+			machine.resultValues = machine.resultValues[:0]
 		}
 		if recovered := recover(); recovered != nil {
-			results = nil
 			err = translatePanic(recovered)
 		}
 	}()
 
-	env := machine.newCallEnv()
-	if buildGlobals != nil {
-		if err := buildGlobals(env); err != nil {
-			return nil, Usage{}, err
+	contextDefinition := rt.RuntimeContextDef{
+		HardLimits: rt.RuntimeResources{
+			Cpu:    machine.limits.MaxExecutionUnits,
+			Memory: machine.limits.MaxMemoryBytes,
+		},
+		RequiredFlags: rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
+	}
+
+	var hostError error
+	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
+		env := machine.newCallEnv(extraGlobals)
+		if buildGlobals != nil {
+			if err := buildGlobals(env); err != nil {
+				hostError = err
+				return nil
+			}
+		}
+
+		envValue := rt.TableValue(env)
+		chunkClosure := rt.NewClosure(machine.runtime, codeBlock)
+		if codeBlock.UpvalueCount > 0 {
+			chunkClosure.AddUpvalue(rt.NewCell(envValue))
+		}
+
+		thread := machine.runtime.MainThread()
+		if buildArguments == nil {
+			machine.resultValues = machine.resultValues[:0]
+			if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.resultTermination); err != nil {
+				return err
+			}
+			if consumeResults != nil {
+				if err := consumeResults(machine.resultValues); err != nil {
+					hostError = err
+					return nil
+				}
+			}
+			return nil
+		}
+
+		machine.chunkTermination.Reset()
+		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
+			return err
+		}
+		functionValue := machine.chunkTermination.Get(0)
+		if _, ok := functionValue.TryCallable(); !ok {
+			hostError = ErrNotCallable
+			return nil
+		}
+
+		arguments, argErr := buildArguments(machine.argumentBuffer[:0])
+		if argErr != nil {
+			hostError = argErr
+			return nil
+		}
+
+		machine.resultValues = machine.resultValues[:0]
+		if err := rt.Call(thread, functionValue, arguments, machine.resultTermination); err != nil {
+			return err
+		}
+		if consumeResults != nil {
+			if err := consumeResults(machine.resultValues); err != nil {
+				hostError = err
+				return nil
+			}
+		}
+		return nil
+	})
+
+	if callContext != nil {
+		used := callContext.UsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
 		}
 	}
-
-	envVal := rt.TableValue(env)
-	chunkClosure := rt.NewClosure(machine.runtime, codeBlock)
-	if codeBlock.UpvalueCount > 0 {
-		chunkClosure.AddUpvalue(rt.NewCell(envVal))
-	}
-
-	if buildArguments == nil {
-		termination := rt.NewTerminationWith(nil, 0, true)
-		if callErr := rt.Call(machine.runtime.MainThread(), rt.FunctionValue(chunkClosure), nil, termination); callErr != nil {
-			return nil, Usage{}, translateRuntimeError(callErr)
-		}
-		return termination.Etc(), Usage{}, nil
-	}
-
-	fnValue, callErr := rt.Call1(machine.runtime.MainThread(), rt.FunctionValue(chunkClosure))
 	if callErr != nil {
-		return nil, Usage{}, translateRuntimeError(callErr)
+		return usage, translateRuntimeError(callErr)
 	}
-	if _, ok := fnValue.TryCallable(); !ok {
-		return nil, Usage{}, ErrNotCallable
+	if hostError != nil {
+		return usage, hostError
 	}
-
-	arguments, argErr := buildArguments()
-	if argErr != nil {
-		return nil, Usage{}, argErr
-	}
-
-	termination := rt.NewTerminationWith(nil, 0, true)
-	if callErr := rt.Call(machine.runtime.MainThread(), fnValue, arguments, termination); callErr != nil {
-		return nil, Usage{}, translateRuntimeError(callErr)
-	}
-	return termination.Etc(), Usage{}, nil
+	return usage, nil
 }
 
-func (machine *Machine) newCallEnv() *rt.Table {
-	env := machine.runtime.NewTable()
+func (machine *Machine) newCallEnv(extraGlobals int) *rt.Table {
+	env := machine.runtime.NewTableWithCapacity(0, 1+extraGlobals)
 	env.SetMetatable(machine.baseEnvMeta)
-	machine.runtime.SetTable(env, rt.StringValue("_G"), rt.TableValue(env))
+	machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
 	return env
 }
 
@@ -263,8 +345,20 @@ func (machine *Machine) loadOrGetCode(unit *compiler.Unit) (codeBlock *rt.Code, 
 	}()
 
 	closure := machine.runtime.LoadLuaUnit(unit.Code, rt.NilValue)
-	machine.compiledCode[unit] = closure.Code
+	machine.cacheCompiledCode(unit, closure.Code)
 	return closure.Code, nil
+}
+
+func (machine *Machine) cacheCompiledCode(unit *compiler.Unit, codeBlock *rt.Code) {
+	if len(machine.compiledCodeOrder) < maxCompiledCodeCacheEntries {
+		machine.compiledCodeOrder = append(machine.compiledCodeOrder, unit)
+	} else {
+		evicted := machine.compiledCodeOrder[machine.compiledCodeNext]
+		delete(machine.compiledCode, evicted)
+		machine.compiledCodeOrder[machine.compiledCodeNext] = unit
+		machine.compiledCodeNext = (machine.compiledCodeNext + 1) % maxCompiledCodeCacheEntries
+	}
+	machine.compiledCode[unit] = codeBlock
 }
 
 func translatePanic(recovered any) error {

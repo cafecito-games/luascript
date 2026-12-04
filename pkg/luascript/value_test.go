@@ -1,0 +1,306 @@
+package luascript_test
+
+import (
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func TestNonStrictDAGDecodingIsBounded(t *testing.T) {
+	t.Run("returned 30-level DAG fails with quota error", func(t *testing.T) {
+		source := []byte(`
+			local t = { x = 1 }
+			for i = 1, 30 do
+				t = { a = t, b = t }
+			end
+			return t
+		`)
+		chunk, err := luascript.Compile("dag_return.lua", source, luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
+		require.Error(t, evalErr)
+		assert.True(
+			t,
+			errors.Is(evalErr, luascript.ErrMemoryLimitExceeded) || errors.Is(evalErr, luascript.ErrExecutionLimitExceeded),
+			"expected quota error, got %v",
+			evalErr,
+		)
+		assert.Positive(t, result.Usage.MemoryBytes)
+	})
+
+	t.Run("30-level DAG passed to host function cannot be caught by pcall", func(t *testing.T) {
+		source := []byte(`
+			local t = { x = 1 }
+			for i = 1, 30 do
+				t = { a = t, b = t }
+			end
+			local ok = pcall(sink, t)
+			return ok
+		`)
+		chunk, err := luascript.Compile("dag_host.lua", source, luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		called := false
+		_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					called = true
+					return nil, nil
+				}),
+			},
+		})
+		require.Error(t, evalErr)
+		assert.False(t, called)
+		assert.True(
+			t,
+			errors.Is(evalErr, luascript.ErrMemoryLimitExceeded) || errors.Is(evalErr, luascript.ErrExecutionLimitExceeded),
+			"expected quota error, got %v",
+			evalErr,
+		)
+	})
+}
+
+func TestCyclicAndSharedTablesInStrictAndNonStrictVMs(t *testing.T) {
+	cycleChunk, err := luascript.Compile("cycle.lua", []byte(`
+		local a = {}
+		a.self = a
+		return a
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	sharedChunk, err := luascript.Compile("shared.lua", []byte(`
+		local s = { x = 7 }
+		return { a = s, b = s }
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	nonStrictVM, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	strictVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	_, err = nonStrictVM.Eval(cycleChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+
+	_, err = strictVM.Eval(cycleChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+
+	sharedResult, err := nonStrictVM.Eval(sharedChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	fields, ok := sharedResult.First().AsTable()
+	require.True(t, ok)
+	aFields, ok := fields["a"].AsTable()
+	require.True(t, ok)
+	bFields, ok := fields["b"].AsTable()
+	require.True(t, ok)
+	aValue, ok := aFields["x"].AsInt()
+	require.True(t, ok)
+	bValue, ok := bFields["x"].AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(7), aValue)
+	assert.Equal(t, int64(7), bValue)
+
+	_, err = strictVM.Eval(sharedChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+}
+
+func TestRepeatedHostFuncTableDecodingIsMetered(t *testing.T) {
+	source := []byte(`
+		local payload = {}
+		for i = 1, 50 do
+			payload["k" .. tostring(i)] = i
+		end
+		for i = 1, 500 do
+			sink(payload)
+		end
+		return true
+	`)
+	chunk, err := luascript.Compile("amplify.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	for _, testCase := range []struct {
+		name   string
+		strict bool
+	}{
+		{name: "non-strict", strict: false},
+		{name: "strict", strict: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var instance *luascript.VM
+			var createErr error
+			if testCase.strict {
+				instance, createErr = luascript.NewStrictVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+			} else {
+				instance, createErr = luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+			}
+			require.NoError(t, createErr)
+
+			_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{
+					"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+						return nil, nil
+					}),
+				},
+			})
+			require.Error(t, evalErr)
+			assert.True(
+				t,
+				errors.Is(evalErr, luascript.ErrMemoryLimitExceeded) || errors.Is(evalErr, luascript.ErrExecutionLimitExceeded),
+				"expected quota error, got %v",
+				evalErr,
+			)
+		})
+	}
+}
+
+func TestNonStrictTableKeysDoNotCollideOnEmptyString(t *testing.T) {
+	source := []byte(`
+		local keyTable = {}
+		local keyFunction = function() end
+		return {
+			[true] = 1,
+			[false] = 2,
+			[keyTable] = 3,
+			[keyFunction] = 4,
+			[""] = 5,
+		}
+	`)
+	chunk, err := luascript.Compile("keys.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	result, err := instance.Eval(chunk, luascript.CallOptions{})
+	require.NoError(t, err)
+
+	fields, ok := result.First().AsTable()
+	require.True(t, ok)
+	assert.Len(t, fields, 5)
+
+	trueVal, ok := fields["true"].AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), trueVal)
+
+	falseVal, ok := fields["false"].AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(2), falseVal)
+
+	emptyVal, ok := fields[""].AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(5), emptyVal)
+}
+
+func TestToBeClosedRunsOnUncaughtErrorThroughPublicAPI(t *testing.T) {
+	source := []byte(`
+		return function(notify)
+			local guard <close> = setmetatable({}, {
+				__close = function(_, err)
+					notify(tostring(err))
+				end,
+			})
+			error("unhandled failure")
+		end
+	`)
+	chunk, err := luascript.Compile("public_close.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	var observed string
+	notify := luascript.Func("notify", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		message, argErr := call.ArgString(0)
+		if argErr != nil {
+			return nil, argErr
+		}
+		observed = message
+		return nil, nil
+	})
+
+	_, err = instance.Call(chunk, luascript.CallOptions{}, notify)
+	require.Error(t, err)
+	var runtimeErr *luascript.RuntimeError
+	require.ErrorAs(t, err, &runtimeErr)
+	assert.Contains(t, runtimeErr.Message, "unhandled failure")
+	assert.Contains(t, observed, "unhandled failure")
+}
+
+func TestStrictHostArgumentErrorInsidePcallStillFailsRun(t *testing.T) {
+	source := []byte(`
+		return function(callback)
+			local ok = pcall(callback, function() end)
+			return ok
+		end
+	`)
+	chunk, err := luascript.Compile("strict_pcall.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	strictVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	callback := luascript.Func("callback", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		return nil, nil
+	})
+
+	_, err = strictVM.Call(chunk, luascript.CallOptions{}, callback)
+	var argErr *luascript.HostArgumentError
+	require.ErrorAs(t, err, &argErr)
+	assert.Equal(t, "callback", argErr.Function)
+	assert.Equal(t, 1, argErr.Index)
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+}
+
+func TestValueAccessorsAndRoundTrip(t *testing.T) {
+	assert.True(t, luascript.Nil().IsNil())
+
+	bTrue, ok := luascript.Bool(true).AsBool()
+	assert.True(t, ok)
+	assert.True(t, bTrue)
+
+	bFalse, ok := luascript.Bool(false).AsBool()
+	assert.True(t, ok)
+	assert.False(t, bFalse)
+
+	minInt, ok := luascript.Int(math.MinInt64).AsInt()
+	assert.True(t, ok)
+	assert.Equal(t, int64(math.MinInt64), minInt)
+
+	widened, ok := luascript.Int(-42).AsFloat()
+	assert.True(t, ok)
+	assert.InDelta(t, -42.0, widened, 0)
+
+	floatVal, ok := luascript.Float(-3.5).AsFloat()
+	assert.True(t, ok)
+	assert.InDelta(t, -3.5, floatVal, 0)
+
+	strVal, ok := luascript.String("hello").AsString()
+	assert.True(t, ok)
+	assert.Equal(t, "hello", strVal)
+
+	frozen := luascript.FrozenTable(map[string]luascript.Value{
+		"b": luascript.Int(2),
+		"a": luascript.Int(1),
+	})
+	fields, ok := frozen.AsTable()
+	require.True(t, ok)
+	assert.Len(t, fields, 2)
+
+	listVal := luascript.FrozenList([]luascript.Value{luascript.Int(10), luascript.Int(20)})
+	items, ok := listVal.AsList()
+	require.True(t, ok)
+	assert.Len(t, items, 2)
+}

@@ -3,7 +3,6 @@ package luascript
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
@@ -171,11 +170,17 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	}
 
 	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
-	rawResults, usage, err := instance.machine.Eval(
+	usage, err := instance.machine.Eval(
 		chunk.unit,
+		len(options.Globals),
 		bridge.globalsBuilder(options.Globals),
+		bridge.decodeResults,
 	)
-	return bridge.finalizeResult(rawResults, usage, err)
+	return bridge.finalizeResult(usage, err)
+}
+
+func emptyArgumentsBuilder([]rt.Value) ([]rt.Value, error) {
+	return nil, nil
 }
 
 // Call executes a precompiled chunk that returns a Lua function (such as
@@ -187,22 +192,31 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	}
 
 	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
-	rawResults, usage, err := instance.machine.Call(
-		chunk.unit,
-		bridge.globalsBuilder(options.Globals),
-		func() ([]rt.Value, error) {
-			converted := make([]rt.Value, len(arguments))
-			for idx, arg := range arguments {
-				rtVal, err := bridge.toRuntimeValue(arg, 0)
+	buildArguments := emptyArgumentsBuilder
+	if len(arguments) > 0 {
+		buildArguments = func(buffer []rt.Value) ([]rt.Value, error) {
+			converted := buffer
+			if cap(converted) < len(arguments) {
+				converted = make([]rt.Value, 0, len(arguments))
+			}
+			for _, argument := range arguments {
+				runtimeValue, err := bridge.toRuntimeValue(argument, 0)
 				if err != nil {
 					return nil, err
 				}
-				converted[idx] = rtVal
+				converted = append(converted, runtimeValue)
 			}
 			return converted, nil
-		},
+		}
+	}
+	usage, err := instance.machine.Call(
+		chunk.unit,
+		len(options.Globals),
+		bridge.globalsBuilder(options.Globals),
+		buildArguments,
+		bridge.decodeResults,
 	)
-	return bridge.finalizeResult(rawResults, usage, err)
+	return bridge.finalizeResult(usage, err)
 }
 
 func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {
@@ -210,9 +224,18 @@ func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt
 		return nil
 	}
 	return func(env *rt.Table) error {
-		keys := slices.Sorted(maps.Keys(globals))
+		var keyBuffer [16]string
+		keys := keyBuffer[:0]
+		if len(globals) > len(keyBuffer) {
+			keys = make([]string, 0, len(globals))
+		}
+		for key := range globals {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
 		runtimeInstance := bridge.machine.Runtime()
 		for _, key := range keys {
+			runtimeInstance.RequireBytes(len(key))
 			val, err := bridge.toRuntimeValue(globals[key], 0)
 			if err != nil {
 				return err
@@ -223,7 +246,29 @@ func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt
 	}
 }
 
-func (bridge *valueBridge) finalizeResult(rawResults []rt.Value, usage vm.Usage, err error) (EvalResult, error) {
+func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
+	if bridge.argumentError != nil || len(rawResults) == 0 {
+		return nil
+	}
+	runtimeInstance := bridge.machine.Runtime()
+	runtimeInstance.RequireMem(uint64(len(rawResults)) * decodedValueSizeBytes)
+	values := make([]Value, len(rawResults))
+	decoder := newValueDecoder(runtimeInstance, bridge.strict)
+	for index, rawVal := range rawResults {
+		converted, convErr := decoder.convert(rawVal, 0)
+		if convErr != nil {
+			if bridge.strict {
+				return fmt.Errorf("return value %d: %w", index+1, convErr)
+			}
+			return convErr
+		}
+		values[index] = converted
+	}
+	bridge.results = values
+	return nil
+}
+
+func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult, error) {
 	result := EvalResult{
 		Usage: Usage{
 			ExecutionUnits: usage.ExecutionUnits,
@@ -239,21 +284,7 @@ func (bridge *valueBridge) finalizeResult(rawResults []rt.Value, usage vm.Usage,
 	if err != nil {
 		return result, translateVMError(err)
 	}
-	if len(rawResults) > 0 {
-		values := make([]Value, len(rawResults))
-		decoder := newValueDecoder(bridge.strict)
-		for idx, rawVal := range rawResults {
-			converted, convErr := decoder.convert(rawVal, 0)
-			if convErr != nil {
-				if bridge.strict {
-					return result, fmt.Errorf("return value %d: %w", idx+1, convErr)
-				}
-				return result, convErr
-			}
-			values[idx] = converted
-		}
-		result.Values = values
-	}
+	result.Values = bridge.results
 	return result, nil
 }
 

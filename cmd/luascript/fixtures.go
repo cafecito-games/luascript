@@ -204,6 +204,9 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	}
 	var argumentError *luascript.HostArgumentError
 	invalidMockArg := errors.As(err, &argumentError)
+	expectedArgumentError := invalidMockArg && test.errorCode != "" &&
+		result.Error != nil && result.Error.Code == test.errorCode &&
+		errorCode(argumentError, "") == test.errorCode
 
 	switch {
 	case test.errorCode != "":
@@ -220,7 +223,7 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	}
 	if test.mocks.failure != nil {
 		result.fail("unexpected_mock_call", test.mocks.failure.Error())
-	} else if invalidMockArg {
+	} else if invalidMockArg && !expectedArgumentError {
 		result.fail("unexpected_mock_call", argumentError.Error())
 	} else if test.mocks.next < len(test.mocks.expected) {
 		result.fail("missing_mock_call", fmt.Sprintf("expected call %d to mock %q", test.mocks.next+1, test.mocks.expected[test.mocks.next].name))
@@ -367,20 +370,26 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 		}
 		return luascript.FrozenList(items), nil
 	case map[string]any:
-		if marker, ok := item["$mock"]; ok && builder.mocks != nil {
-			name, ok := marker.(string)
-			if !ok || strings.TrimSpace(name) == "" || len(item) != 1 {
-				return luascript.Value{}, errors.New("a mock must be an object with only a nonempty $mock name")
-			}
-			if value, ok := builder.mocks[name]; ok {
+		if marker, ok := item["$mock"]; ok {
+			if builder.mocks == nil {
+				if !builder.expectation {
+					return luascript.Value{}, errors.New("$mock is only allowed in case args and globals")
+				}
+			} else {
+				name, ok := marker.(string)
+				if !ok || strings.TrimSpace(name) == "" || len(item) != 1 {
+					return luascript.Value{}, errors.New("a mock must be an object with only a nonempty $mock name")
+				}
+				if value, ok := builder.mocks[name]; ok {
+					return value, nil
+				}
+				callback := builder.callback
+				value := luascript.Func(name, func(call *luascript.HostCall) ([]luascript.Value, error) {
+					return callback(name, call)
+				})
+				builder.mocks[name] = value
 				return value, nil
 			}
-			callback := builder.callback
-			value := luascript.Func(name, func(call *luascript.HostCall) ([]luascript.Value, error) {
-				return callback(name, call)
-			})
-			builder.mocks[name] = value
-			return value, nil
 		}
 		fields, err := builder.fields(item, depth+1)
 		return luascript.FrozenTable(fields), err

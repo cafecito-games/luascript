@@ -1,0 +1,177 @@
+package vm
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/internal/compiler"
+	rt "github.com/cafecito-games/luascript/internal/runtime"
+)
+
+func compileTestUnit(t *testing.T, name, source string) *compiler.Unit {
+	t.Helper()
+	unit, err := compiler.Compile(name, []byte(source), compiler.Options{})
+	require.NoError(t, err)
+	return unit
+}
+
+func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
+	t.Run("eval closes in LIFO order with error message", func(t *testing.T) {
+		unit := compileTestUnit(t, "close_eval.lua", `
+			local first <close> = setmetatable({}, {
+				__close = function(_, err)
+					record("first:" .. tostring(err))
+				end,
+			})
+			local second <close> = setmetatable({}, {
+				__close = function(_, err)
+					record("second:" .. tostring(err))
+				end,
+			})
+			error("boom")
+		`)
+
+		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+		var events []string
+		recordFunction := machine.NewHostFunction("record", func(call *HostCall) ([]rt.Value, error) {
+			arguments := call.Arguments()
+			require.Len(t, arguments, 1)
+			events = append(events, arguments[0].AsString())
+			return nil, nil
+		})
+
+		usage, err := machine.Eval(unit, 1, func(env *rt.Table) error {
+			machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
+			return nil
+		}, nil)
+
+		require.Error(t, err)
+		var runtimeErr *RuntimeError
+		require.ErrorAs(t, err, &runtimeErr)
+		assert.Contains(t, runtimeErr.Message, "boom")
+		assert.Contains(t, runtimeErr.Traceback, "close_eval.lua")
+		assert.Positive(t, usage.ExecutionUnits)
+		require.Len(t, events, 2)
+		assert.Contains(t, events[0], "second:")
+		assert.Contains(t, events[0], "boom")
+		assert.Contains(t, events[1], "first:")
+		assert.Contains(t, events[1], "boom")
+	})
+
+	t.Run("call closes on error inside returned function", func(t *testing.T) {
+		unit := compileTestUnit(t, "close_call.lua", `
+			return function()
+				local handle <close> = setmetatable({}, {
+					__close = function(_, err)
+						record(tostring(err))
+					end,
+				})
+				error("call failed")
+			end
+		`)
+
+		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+		var closedWith string
+		recordFunction := machine.NewHostFunction("record", func(call *HostCall) ([]rt.Value, error) {
+			closedWith = call.Arguments()[0].AsString()
+			return nil, nil
+		})
+
+		_, err := machine.Call(
+			unit,
+			1,
+			func(env *rt.Table) error {
+				machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
+				return nil
+			},
+			func([]rt.Value) ([]rt.Value, error) { return nil, nil },
+			nil,
+		)
+
+		require.Error(t, err)
+		assert.Contains(t, closedWith, "call failed")
+	})
+
+	t.Run("close metamethod error replaces original error", func(t *testing.T) {
+		unit := compileTestUnit(t, "close_replace.lua", `
+			local handle <close> = setmetatable({}, {
+				__close = function()
+					error("close error")
+				end,
+			})
+			error("original error")
+		`)
+
+		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+		_, err := machine.Eval(unit, 0, nil, nil)
+		require.Error(t, err)
+		var runtimeErr *RuntimeError
+		require.ErrorAs(t, err, &runtimeErr)
+		assert.Contains(t, runtimeErr.Message, "close error")
+	})
+
+	t.Run("close metamethod respects execution quota", func(t *testing.T) {
+		unit := compileTestUnit(t, "close_quota.lua", `
+			local handle <close> = setmetatable({}, {
+				__close = function()
+					while true do end
+				end,
+			})
+			error("trigger close")
+		`)
+
+		machine := New(Limits{MaxExecutionUnits: 500, MaxMemoryBytes: 128 * 1024})
+		usage, err := machine.Eval(unit, 0, nil, nil)
+		require.ErrorIs(t, err, ErrExecutionLimitExceeded)
+		assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(500))
+	})
+}
+
+func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
+	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+
+	totalUnits := maxCompiledCodeCacheEntries + 44
+	units := make([]*compiler.Unit, totalUnits)
+	for index := range totalUnits {
+		unit := compileTestUnit(t, fmt.Sprintf("unit_%d.lua", index), fmt.Sprintf("return %d", index))
+		units[index] = unit
+
+		var got int64
+		_, err := machine.Eval(unit, 0, nil, func(results []rt.Value) error {
+			require.Len(t, results, 1)
+			got = results[0].AsInt()
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int64(index), got)
+		assert.LessOrEqual(t, len(machine.compiledCode), maxCompiledCodeCacheEntries)
+	}
+
+	assert.Len(t, machine.compiledCode, maxCompiledCodeCacheEntries)
+
+	// A recently loaded unit stays cached across repeated executions.
+	recentUnit := units[totalUnits-1]
+	cachedCode := machine.compiledCode[recentUnit]
+	require.NotNil(t, cachedCode)
+	_, err := machine.Eval(recentUnit, 0, nil, nil)
+	require.NoError(t, err)
+	assert.Same(t, cachedCode, machine.compiledCode[recentUnit])
+
+	// An evicted unit reloads cleanly without exceeding the cache bound.
+	evictedUnit := units[0]
+	_, stillPresent := machine.compiledCode[evictedUnit]
+	assert.False(t, stillPresent)
+
+	var reloaded int64
+	_, err = machine.Eval(evictedUnit, 0, nil, func(results []rt.Value) error {
+		require.Len(t, results, 1)
+		reloaded = results[0].AsInt()
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reloaded)
+	assert.Len(t, machine.compiledCode, maxCompiledCodeCacheEntries)
+}

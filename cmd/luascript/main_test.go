@@ -217,3 +217,47 @@ func TestDescribeMatchesRuntimeCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyModeRejectsExtraPositionalArguments(t *testing.T) {
+	result := invokeCLI("", "-e", "return 1", "nonexistent.lua")
+	assert.Equal(t, 2, result.code)
+	assert.Empty(t, result.stdout)
+	assert.Contains(t, result.stderr, "provide exactly one script path")
+
+	result = invokeCLI("", "a.lua", "b.lua")
+	assert.Equal(t, 2, result.code)
+	assert.Empty(t, result.stdout)
+	assert.Contains(t, result.stderr, "provide exactly one script path")
+
+	jsonResult := invokeCLI("", "--json", "-e", "return 1", "nonexistent.lua")
+	assert.Equal(t, 2, jsonResult.code)
+	assert.Empty(t, jsonResult.stderr)
+	var report commandReport
+	require.NoError(t, json.Unmarshal([]byte(jsonResult.stdout), &report))
+	assert.False(t, report.OK)
+	require.Len(t, report.Diagnostics, 1)
+	assert.Equal(t, "usage", report.Diagnostics[0].Code)
+}
+
+func TestLegacyModeHonorsJSONAfterUnknownFlag(t *testing.T) {
+	result := invokeCLI("", "--unknown", "--json")
+	assert.Equal(t, 2, result.code)
+	assert.Empty(t, result.stderr)
+	var report commandReport
+	require.NoError(t, json.Unmarshal([]byte(result.stdout), &report))
+	assert.False(t, report.OK)
+	require.Len(t, report.Diagnostics, 1)
+	assert.Equal(t, "usage", report.Diagnostics[0].Code)
+	assert.Contains(t, report.Diagnostics[0].Message, "unknown")
+
+	plain := invokeCLI("", "--unknown", "--json=false")
+	assert.Equal(t, 2, plain.code)
+	assert.Empty(t, plain.stdout)
+	assert.Contains(t, plain.stderr, "unknown")
+
+	// When --json is the value of -e, do not treat it as enabling JSON output.
+	exprValue := invokeCLI("", "-e", "--json", "--unknown")
+	assert.Equal(t, 2, exprValue.code)
+	assert.Empty(t, exprValue.stdout)
+	assert.Contains(t, exprValue.stderr, "unknown")
+}
