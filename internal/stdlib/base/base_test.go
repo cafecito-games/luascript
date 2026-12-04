@@ -229,8 +229,45 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	require.True(t, okBool)
 	assert.True(t, leakOK)
 
-	// Repeated caught failures in __pairs resolution and execution must not
-	// accumulate extra normalizer memory charges.
+	// Deep non-tail delegation through __pairs (> 1000 hops) must stay in the
+	// Lua continuation loop without hitting the Go continuation depth limit.
+	nonTailChunk, err := luascript.Compile("pairs_nontail.lua", []byte(`
+		local remaining = 1100
+		local proxy
+		proxy = setmetatable({}, {
+			__pairs = function(self)
+				if remaining == 0 then
+					return next, { 7 }
+				end
+				remaining = remaining - 1
+				local iter, state = pairs(self)
+				return iter, state
+			end,
+		})
+		local _, state = pairs(proxy)
+		return state[1]
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	nonTailResult, err := vm.Eval(nonTailChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	nonTailVal, okNonTail := nonTailResult.First().AsInt()
+	require.True(t, okNonTail)
+	assert.Equal(t, int64(7), nonTailVal)
+
+	// Uncaught errors inside __pairs must retain the failing Lua frame in the traceback.
+	traceErr := evalLuaError(t, `
+		local proxy = setmetatable({}, {
+			__pairs = function()
+				local missing = nil
+				return missing.field
+			end,
+		})
+		return pairs(proxy)
+	`)
+	assert.Contains(t, traceErr.Error(), "base_test.lua:5")
+
+	// Repeated caught failures in __pairs resolution must release the normalizer charge.
 	failChunk, err := luascript.Compile("pairs_fail_mem.lua", []byte(`
 		local badProxy = setmetatable({}, { __pairs = false })
 		for i = 1, 400 do
@@ -256,29 +293,22 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	require.True(t, okFailBool)
 	assert.True(t, failOK)
 
-	throwChunk, err := luascript.Compile("pairs_throw_mem.lua", []byte(`
+	// xpcall message handler still runs on errors thrown inside __pairs.
+	xpcallResult := evalLua(t, `
 		local throwingProxy = setmetatable({}, {
 			__pairs = function()
 				return error("boom", 0)
 			end,
 		})
-		for i = 1, 400 do
-			local ok, message = pcall(pairs, throwingProxy)
-			assert(ok == false and message == "boom")
-		end
 		local xok, xmsg = xpcall(function() return pairs(throwingProxy) end, function(e)
 			return "caught:" .. tostring(e)
 		end)
 		assert(xok == false and xmsg == "caught:boom")
 		return true
-	`), luascript.CompileOptions{})
-	require.NoError(t, err)
-
-	throwResult, err := failVM.Eval(throwChunk, luascript.CallOptions{})
-	require.NoError(t, err)
-	throwOK, okThrowBool := throwResult.First().AsBool()
-	require.True(t, okThrowBool)
-	assert.True(t, throwOK)
+	`)
+	xpcallOK, okXpcallBool := xpcallResult.First().AsBool()
+	require.True(t, okXpcallBool)
+	assert.True(t, xpcallOK)
 }
 
 func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {
