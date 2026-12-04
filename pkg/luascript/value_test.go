@@ -229,13 +229,23 @@ func TestNonStrictTableKeyWithCyclicMetatableNameDoesNotOverflow(t *testing.T) {
 	`), luascript.CompileOptions{})
 	require.NoError(t, err)
 
-	result, err := instance.Eval(plainChunk, luascript.CallOptions{})
+	_, err = instance.Eval(plainChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+
+	funcMetaChunk, err := luascript.Compile("func_meta_key.lua", []byte(`
+		local key = setmetatable({}, { __name = function() end })
+		return { [key] = 1, ["table#1"] = 2 }
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	result, err := instance.Eval(funcMetaChunk, luascript.CallOptions{})
 	require.NoError(t, err)
 	fields, ok := result.First().AsTable()
 	require.True(t, ok)
-	val, ok := fields["table#1"].AsInt()
+	assert.Len(t, fields, 2)
+	literalVal, ok := fields["table#1"].AsInt()
 	require.True(t, ok)
-	assert.Equal(t, int64(42), val)
+	assert.Equal(t, int64(2), literalVal)
 }
 
 func TestToBeClosedRunsOnUncaughtErrorThroughPublicAPI(t *testing.T) {
@@ -411,6 +421,28 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	gapVal, ok := gapResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(1003), gapVal)
+
+	// A huge host list returned from a callback must not pre-scan past the CPU limit.
+	tightCPU, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 500,
+			MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+		},
+	})
+	require.NoError(t, err)
+	loadChunk, err := luascript.Compile("load_items.lua", []byte(`return loadItems()`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	hugeList := luascript.List(make([]luascript.Value, 1_000_000))
+	loadResult, loadErr := tightCPU.Eval(loadChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"loadItems": luascript.Func("loadItems", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return []luascript.Value{hugeList}, nil
+			}),
+		},
+	})
+	require.ErrorIs(t, loadErr, luascript.ErrExecutionLimitExceeded)
+	assert.GreaterOrEqual(t, loadResult.Usage.ExecutionUnits, uint64(500))
 }
 
 func TestNilValuedFrozenTableFieldsDoNotConsumeKeyQuota(t *testing.T) {

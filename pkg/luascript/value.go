@@ -279,12 +279,13 @@ func (value Value) AsList() ([]Value, bool) {
 }
 
 type valueBridge struct {
-	machine             *vm.Machine
-	strict              bool
-	argumentError       *HostArgumentError
-	secondArgumentError *HostArgumentError
-	subsequentHostCall  string
-	results             []Value
+	machine              *vm.Machine
+	strict               bool
+	argumentError        *HostArgumentError
+	argumentErrorInPcall bool
+	secondArgumentError  *HostArgumentError
+	subsequentHostCall   string
+	results              []Value
 }
 
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, error) {
@@ -354,22 +355,26 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.TableValue(table), nil
 	case KindList:
 		items, _ := value.ref.([]Value)
-		denseLength := 0
-		for denseLength < len(items) && !items[denseLength].marshalsAsNil() {
-			denseLength++
-		}
-		hasSparseTail := false
-		for index := denseLength; index < len(items); index++ {
-			if !items[index].marshalsAsNil() {
-				hasSparseTail = true
-				break
+		var table *rt.Table
+		unusedCPU := runtimeInstance.UnusedCPU()
+		if len(items) > 0 && (unusedCPU == 0 || uint64(len(items)) < unusedCPU) {
+			denseLength := 0
+			for denseLength < len(items) && !items[denseLength].marshalsAsNil() {
+				denseLength++
+			}
+			hasSparseTail := false
+			for index := denseLength; index < len(items); index++ {
+				if !items[index].marshalsAsNil() {
+					hasSparseTail = true
+					break
+				}
+			}
+			if denseLength > 0 && !hasSparseTail {
+				vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
+				table = runtimeInstance.NewTableWithCapacity(denseLength, 0)
 			}
 		}
-		var table *rt.Table
-		if denseLength > 0 && !hasSparseTail {
-			vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
-			table = runtimeInstance.NewTableWithCapacity(denseLength, 0)
-		} else {
+		if table == nil {
 			table = runtimeInstance.NewTable()
 		}
 		for index, item := range items {
@@ -408,6 +413,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 							argErr := &HostArgumentError{Function: functionName, Index: index + 1, Err: err}
 							if bridge.argumentError == nil {
 								bridge.argumentError = argErr
+								bridge.argumentErrorInPcall = isInsideProtectedCall(continuation)
 							} else if bridge.secondArgumentError == nil {
 								bridge.secondArgumentError = argErr
 							}
@@ -480,11 +486,10 @@ func countNonNilFields(fields map[string]Value) int {
 }
 
 type valueDecoder struct {
-	runtime           *rt.Runtime
-	strict            bool
-	seen              map[*rt.Table]struct{}
-	active            map[*rt.Table]struct{}
-	nonScalarKeyCount uint64
+	runtime *rt.Runtime
+	strict  bool
+	seen    map[*rt.Table]struct{}
+	active  map[*rt.Table]struct{}
 }
 
 func newValueDecoder(runtimeInstance *rt.Runtime, strict bool) valueDecoder {
@@ -561,7 +566,10 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 		if err != nil {
 			return Value{}, err
 		}
-		keyString, extraBytes := decoder.formatLooseKey(key)
+		keyString, extraBytes, err := decoder.formatLooseKey(key)
+		if err != nil {
+			return Value{}, err
+		}
 		if extraBytes > 0 && decoder.runtime != nil {
 			decoder.runtime.RequireBytes(extraBytes)
 		}
@@ -570,57 +578,79 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 	return Table(fields), nil
 }
 
-func (decoder *valueDecoder) formatLooseKey(key rt.Value) (string, int) {
+func (decoder *valueDecoder) formatLooseKey(key rt.Value) (string, int, error) {
 	switch key.Type() {
 	case rt.StringType:
-		return key.AsString(), 0
-	case rt.TableType:
-		if meta := key.AsTable().Metatable(); meta != nil {
-			if nameValue := rt.RawGet(meta, metatableNameKey); !nameValue.IsNil() {
-				if !isScalarMetatableName(nameValue) {
-					decoder.nonScalarKeyCount++
-					formatted := fmt.Sprintf("table#%d", decoder.nonScalarKeyCount)
-					return formatted, len(formatted)
-				}
-				if nameValue.Type() == rt.StringType && decoder.runtime != nil {
-					decoder.runtime.RequireBytes(len(nameValue.AsString()))
-					formatted, _ := key.ToString()
-					return formatted, 0
-				}
-			}
+		return key.AsString(), 0, nil
+	case rt.TableType, rt.UserDataType:
+		nameBytes, err := validateMetatableNameChain(key)
+		if err != nil {
+			return "", 0, err
+		}
+		if nameBytes > 0 && decoder.runtime != nil {
+			decoder.runtime.RequireBytes(nameBytes)
 		}
 		formatted, _ := key.ToString()
-		return formatted, len(formatted)
-	case rt.UserDataType:
-		if meta := key.AsUserData().Metatable(); meta != nil {
-			if nameValue := rt.RawGet(meta, metatableNameKey); !nameValue.IsNil() {
-				if !isScalarMetatableName(nameValue) {
-					decoder.nonScalarKeyCount++
-					formatted := fmt.Sprintf("userdata#%d", decoder.nonScalarKeyCount)
-					return formatted, len(formatted)
-				}
-				if nameValue.Type() == rt.StringType && decoder.runtime != nil {
-					decoder.runtime.RequireBytes(len(nameValue.AsString()))
-					formatted, _ := key.ToString()
-					return formatted, 0
-				}
-			}
-		}
-		formatted, _ := key.ToString()
-		return formatted, len(formatted)
+		extra := max(len(formatted)-nameBytes, 0)
+		return formatted, extra, nil
 	default:
 		formatted, _ := key.ToString()
-		return formatted, len(formatted)
+		return formatted, len(formatted), nil
 	}
 }
 
-func isScalarMetatableName(value rt.Value) bool {
-	switch value.Type() {
-	case rt.StringType, rt.IntType, rt.FloatType, rt.BoolType:
-		return true
-	default:
-		return false
+func validateMetatableNameChain(value rt.Value) (int, error) {
+	var visitedTables map[*rt.Table]struct{}
+	var visitedUserData map[*rt.UserData]struct{}
+	current := value
+	for depth := 0; depth <= vm.MaxValueDepth(); depth++ {
+		var meta *rt.Table
+		switch current.Type() {
+		case rt.TableType:
+			table := current.AsTable()
+			if visitedTables == nil {
+				visitedTables = make(map[*rt.Table]struct{}, 4)
+			}
+			if _, seen := visitedTables[table]; seen {
+				return 0, fmt.Errorf("%w: cyclic metatable __name", ErrUnsupportedValue)
+			}
+			visitedTables[table] = struct{}{}
+			meta = table.Metatable()
+		case rt.UserDataType:
+			userData := current.AsUserData()
+			if visitedUserData == nil {
+				visitedUserData = make(map[*rt.UserData]struct{}, 4)
+			}
+			if _, seen := visitedUserData[userData]; seen {
+				return 0, fmt.Errorf("%w: cyclic metatable __name", ErrUnsupportedValue)
+			}
+			visitedUserData[userData] = struct{}{}
+			meta = userData.Metatable()
+		case rt.StringType:
+			return len(current.AsString()), nil
+		default:
+			return 0, nil
+		}
+		if meta == nil {
+			return 0, nil
+		}
+		nameValue := rt.RawGet(meta, metatableNameKey)
+		if nameValue.IsNil() {
+			return 0, nil
+		}
+		current = nameValue
 	}
+	return 0, ErrNestingTooDeep
+}
+
+func isInsideProtectedCall(continuation rt.Cont) bool {
+	for current := continuation.Next(); current != nil; current = current.Next() {
+		info := current.DebugInfo()
+		if info != nil && info.Source == "[Go]" && (info.Name == "pcall" || info.Name == "xpcall") {
+			return true
+		}
+	}
+	return false
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {

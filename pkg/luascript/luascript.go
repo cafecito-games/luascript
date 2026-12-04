@@ -283,7 +283,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		if err != nil && !isMatchingArgumentRuntimeError(err, bridge.argumentError) {
+		if err != nil && (bridge.argumentErrorInPcall || !isMatchingArgumentRuntimeError(err, bridge.argumentError)) {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)

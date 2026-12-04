@@ -204,20 +204,27 @@ func TestFixturesOutOfOrderInvalidMockCallBeforeListedCallFails(t *testing.T) {
 }
 
 func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T) {
-	script := `return function(mock)
-		pcall(mock, function() end)
-		error("unrelated failure")
-	end`
-	fixtures := `{"cases":[
-		{"name":"invalid mock call then unrelated error",
-		 "args":[{"$mock":"m"}],
-		 "error":"unsupported_value"}
-	]}`
-	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
-	require.Equal(t, 1, result.code)
-	require.Len(t, result.Cases, 1)
-	entry := result.Cases[0]
-	assert.False(t, entry.OK)
-	require.Len(t, entry.Diagnostics, 1)
-	assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+	for _, script := range []string{
+		`return function(mock)
+			pcall(mock, function() end)
+			error("unrelated failure")
+		end`,
+		`return function(mock)
+			pcall(mock, function() end)
+			error("normalization failed: luascript: unsupported Lua value: function", 0)
+		end`,
+	} {
+		fixtures := `{"cases":[
+			{"name":"invalid mock call then unrelated error",
+			 "args":[{"$mock":"m"}],
+			 "error":"unsupported_value"}
+		]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.Len(t, entry.Diagnostics, 1)
+		assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+	}
 }
