@@ -7,10 +7,36 @@ import (
 
 var names = []byte("abtnvfr")
 
-// Quote returns s encoded as a valid Lua short string literal delimited by quote.
-func Quote(s string, quote byte) string {
-	var builder strings.Builder
-	builder.Grow(len(s) + 2)
+// QuotedLen returns the exact byte length of Quote(s, quote) without allocating.
+func QuotedLen(s string, quote byte) int {
+	length := 2
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == quote || c == '\\':
+			length += 2
+		case c >= 0x20 && c <= 0x7e:
+			length++
+		case c >= 7 && c <= 13:
+			length += 2
+		default:
+			if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+				length += 4
+			} else if c >= 100 {
+				length += 4
+			} else if c >= 10 {
+				length += 3
+			} else {
+				length += 2
+			}
+		}
+	}
+	return length
+}
+
+// WriteQuoted writes s encoded as a valid Lua short string literal delimited by
+// quote directly into builder.
+func WriteQuoted(builder *strings.Builder, s string, quote byte) {
 	builder.WriteByte(quote)
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -35,5 +61,12 @@ func Quote(s string, quote byte) string {
 		}
 	}
 	builder.WriteByte(quote)
+}
+
+// Quote returns s encoded as a valid Lua short string literal delimited by quote.
+func Quote(s string, quote byte) string {
+	var builder strings.Builder
+	builder.Grow(QuotedLen(s, quote))
+	WriteQuoted(&builder, s, quote)
 	return builder.String()
 }

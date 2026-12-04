@@ -148,7 +148,7 @@ func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
 		assert(not pcall(utf8.codepoint, "\xed\xa0\x80", nil, nil, false))
 		assert(not pcall(utf8.codepoint, "\xf0\x80\x80\x80", 1, -1, true))
 
-		-- utf8.len with nil optionals, truthy lax, overlong rejection, and sliced multi-byte.
+		-- utf8.len with nil optionals, truthy lax, overlong rejection, and multi-byte char starting in range.
 		assert(utf8.len("abc", nil, nil) == 3)
 		assert(utf8.len("abc", nil, 2) == 2)
 		assert(utf8.len("abc", 2, nil) == 2)
@@ -157,8 +157,7 @@ func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
 		assert(n1 == nil and p1 == 1)
 		local n2, p2 = utf8.len("\xf8\x80\x80\x80\x80", 1, -1, true)
 		assert(n2 == nil and p2 == 1)
-		local n3, p3 = utf8.len("\xc3\xa9", 1, 1)
-		assert(n3 == nil and p3 == 1)
+		assert(utf8.len("\xc3\xa9", 1, 1) == 1)
 
 		return true
 	`

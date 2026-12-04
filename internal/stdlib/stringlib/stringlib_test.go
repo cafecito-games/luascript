@@ -202,6 +202,7 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 		assert(string.format("%c", 65) == "A")
 		assert(string.format("%4c", 65) == "   A")
 		assert(string.format("%-4c", 65) == "A   ")
+		assert(string.format("%------4d", 7) == "7   ")
 		assert(string.format("%%") == "%")
 
 		-- Malformed format strings and Go-only verbs must error.
@@ -311,12 +312,22 @@ func TestStringFormatMemoryQuotaPreReservation(t *testing.T) {
 		MaxMemoryBytes:    32 * 1024,
 	}
 
+	// Printable string that fits within 32KB must not be rejected by over-reservation.
+	qPrintable := `
+		return #string.format("%q", string.rep("a", 10000))
+	`
+	res, err := evalLua(t, qPrintable, limits)
+	require.NoError(t, err)
+	printableLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(10002), printableLen)
+
 	// Control-byte string expands up to 4x under %q; must hit memory limit before quoting.
 	qScript := `
-		local s = string.rep("\x01", 10000)
+		local s = string.rep("\x010", 5000)
 		return string.format("%q", s)
 	`
-	_, err := evalLua(t, qScript, limits)
+	_, err = evalLua(t, qScript, limits)
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
 
 	// Huge floats formatted with %f expand to ~316 bytes each.
@@ -377,6 +388,18 @@ func TestStringLowerUpperRepByteSubAndArithCPU(t *testing.T) {
 	}
 	_, err = evalLua(t, arithScript, limits)
 	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+
+	// ASCII case conversion uses a single result buffer matching its memory charge.
+	caseLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	res, err = evalLua(t, `return #string.lower(string.rep("A", 25000))`, caseLimits)
+	require.NoError(t, err)
+	lowerLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(25000), lowerLen)
 }
 
 func TestPatternSoftCPULimitAccounting(t *testing.T) {

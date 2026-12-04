@@ -28,6 +28,8 @@ func format(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 }
 
+const maxFormatSpecLen = 32
+
 var (
 	errNotEnoughValues = errors.New("not enough values for format string")
 	errInvalidFormat   = errors.New("invalid format string")
@@ -59,6 +61,7 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			out.WriteString(format[literalStart:i])
 		}
 
+		specStart := i
 		i++
 		if i >= len(format) {
 			return "", errInvalidFormat
@@ -101,7 +104,7 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 				goto ParseWidth
 			}
 			flagCount++
-			if flagCount > 5 {
+			if i-specStart >= maxFormatSpecLen {
 				return "", errInvalidFormat
 			}
 			i++
@@ -128,7 +131,7 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 				i++
 			}
 		}
-		if i >= len(format) {
+		if i >= len(format) || i-specStart >= maxFormatSpecLen {
 			return "", errInvalidFormat
 		}
 
@@ -149,15 +152,9 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			argIndex++
 			if strVal, isStr := v.TryString(); isStr {
 				t.RequireCPU(uint64(len(strVal)/8 + 1))
-				maxBytes := uint64(len(strVal))*4 + 2
-				t.RequireMem(maxBytes)
-				quoted := luastrings.Quote(strVal, '"')
-				quotedLen := uint64(len(quoted))
-				if maxBytes > quotedLen {
-					t.ReleaseMem(maxBytes - quotedLen)
-				}
-				tmpMem += quotedLen
-				out.WriteString(quoted)
+				quotedLen := luastrings.QuotedLen(strVal, '"')
+				tmpMem += t.RequireBytes(quotedLen)
+				luastrings.WriteQuoted(&out, strVal, '"')
 			} else {
 				quoted, ok := quoteNonString(v)
 				if !ok {

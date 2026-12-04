@@ -212,7 +212,7 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
-		r, size := decode(s[k:endIndex])
+		r, size := decode(s[k:])
 		if r == utf8.RuneError && size <= 1 {
 			t.Push1(next, rt.NilValue)
 			t.Push1(next, rt.IntValue(int64(k+1)))

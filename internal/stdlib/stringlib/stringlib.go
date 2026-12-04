@@ -148,24 +148,28 @@ func lower(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	t.RequireCPU(uint64(len(s)/16 + 1))
-	hasUpper := false
+	firstUpper := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {
-			hasUpper = true
+			firstUpper = i
 			break
 		}
 	}
-	if !hasUpper {
+	if firstUpper < 0 {
 		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
 	t.RequireBytes(len(s))
-	buf := []byte(s)
-	for i, b := range buf {
+	var builder strings.Builder
+	builder.Grow(len(s))
+	builder.WriteString(s[:firstUpper])
+	for i := firstUpper; i < len(s); i++ {
+		b := s[i]
 		if b >= 'A' && b <= 'Z' {
-			buf[i] = b + ('a' - 'A')
+			b += 'a' - 'A'
 		}
+		builder.WriteByte(b)
 	}
-	return c.PushingNext1(t.Runtime, rt.StringValue(string(buf))), nil
+	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
 
 func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -177,24 +181,28 @@ func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	t.RequireCPU(uint64(len(s)/16 + 1))
-	hasLower := false
+	firstLower := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'a' && s[i] <= 'z' {
-			hasLower = true
+			firstLower = i
 			break
 		}
 	}
-	if !hasLower {
+	if firstLower < 0 {
 		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
 	t.RequireBytes(len(s))
-	buf := []byte(s)
-	for i, b := range buf {
+	var builder strings.Builder
+	builder.Grow(len(s))
+	builder.WriteString(s[:firstLower])
+	for i := firstLower; i < len(s); i++ {
+		b := s[i]
 		if b >= 'a' && b <= 'z' {
-			buf[i] = b - ('a' - 'A')
+			b -= 'a' - 'A'
 		}
+		builder.WriteByte(b)
 	}
-	return c.PushingNext1(t.Runtime, rt.StringValue(string(buf))), nil
+	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
 
 func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
