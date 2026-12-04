@@ -238,10 +238,12 @@ func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt
 		slices.Sort(keys)
 		runtimeInstance := bridge.machine.Runtime()
 		for _, key := range keys {
-			runtimeInstance.RequireBytes(len(key))
 			val, err := bridge.toRuntimeValue(globals[key], 0)
 			if err != nil {
 				return err
+			}
+			if !val.IsNil() {
+				runtimeInstance.RequireBytes(len(key))
 			}
 			runtimeInstance.SetTable(env, rt.StringValue(key), val)
 		}

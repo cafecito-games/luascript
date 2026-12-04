@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -363,6 +364,44 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	distantVal, ok := prefixResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(777), distantVal)
+
+	// A gap near a power-of-two boundary must not trigger oversized non-power-of-two array growth.
+	gapChunk, err := luascript.Compile("list_gap.lua", []byte(`return function(t) return t[1003] end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	gapItems := make([]luascript.Value, 1_003)
+	for index := range 1_000 {
+		gapItems[index] = luascript.Int(int64(index + 1))
+	}
+	gapItems[1_001] = luascript.Int(1002)
+	gapItems[1_002] = luascript.Int(1003)
+	gapResult, err := instance.Call(gapChunk, luascript.CallOptions{}, luascript.List(gapItems))
+	require.NoError(t, err)
+	gapVal, ok := gapResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1003), gapVal)
+}
+
+func TestNilValuedFrozenTableFieldsDoNotConsumeKeyQuota(t *testing.T) {
+	chunk, err := luascript.Compile("nil_field.lua", []byte(`return function(t) return next(t) == nil end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 10_000,
+			MaxMemoryBytes:    8 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	frozen := luascript.FrozenTable(map[string]luascript.Value{
+		strings.Repeat("x", 8192): luascript.Nil(),
+	})
+	result, err := instance.Call(chunk, luascript.CallOptions{}, frozen)
+	require.NoError(t, err)
+	isEmpty, ok := result.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, isEmpty)
 }
 
 func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {

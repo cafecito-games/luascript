@@ -298,10 +298,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			table := runtimeInstance.NewTableWithCapacity(0, frozen.nonNilCount)
 			for _, key := range frozen.keys {
 				keyName := key.AsString()
-				runtimeInstance.RequireBytes(len(keyName))
 				entry, err := bridge.toRuntimeValue(frozen.fields[keyName], depth+1)
 				if err != nil {
 					return rt.NilValue, err
+				}
+				if !entry.IsNil() {
+					runtimeInstance.RequireBytes(len(keyName))
 				}
 				runtimeInstance.SetTable(table, key, entry)
 			}
@@ -324,10 +326,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			}
 			slices.Sort(keys)
 			for _, key := range keys {
-				runtimeInstance.RequireBytes(len(key))
 				entry, err := bridge.toRuntimeValue(fields[key], depth+1)
 				if err != nil {
 					return rt.NilValue, err
+				}
+				if !entry.IsNil() {
+					runtimeInstance.RequireBytes(len(key))
 				}
 				runtimeInstance.SetTable(table, rt.StringValue(key), entry)
 			}
@@ -342,8 +346,20 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		for denseLength < len(items) && !items[denseLength].IsNil() {
 			denseLength++
 		}
-		vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
-		table := runtimeInstance.NewTableWithCapacity(denseLength, 0)
+		hasSparseTail := false
+		for index := denseLength; index < len(items); index++ {
+			if !items[index].IsNil() {
+				hasSparseTail = true
+				break
+			}
+		}
+		var table *rt.Table
+		if denseLength > 0 && !hasSparseTail {
+			vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
+			table = runtimeInstance.NewTableWithCapacity(denseLength, 0)
+		} else {
+			table = runtimeInstance.NewTable()
+		}
 		for index, item := range items {
 			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {
