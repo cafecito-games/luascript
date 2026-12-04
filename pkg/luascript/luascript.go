@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -316,11 +318,36 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 }
 
 func isDirectArgumentRuntimeError(err error, bridge *valueBridge) bool {
-	if bridge.argumentErrorInPcall || bridge.argumentError == nil {
+	if bridge.argumentErrorInPcall || bridge.argumentError == nil || bridge.argumentError.Err == nil {
 		return false
 	}
 	var runtimeErr *vm.RuntimeError
-	return errors.As(err, &runtimeErr) && !runtimeErr.ReplacedInClose
+	if !errors.As(err, &runtimeErr) || runtimeErr.ReplacedInClose {
+		return false
+	}
+	name := bridge.argumentError.Function
+	if name == "" {
+		name = "<go function>"
+	}
+	expectedFrame := fmt.Sprintf("in function %s (file [Go])", name)
+	firstFrame, _, _ := strings.Cut(runtimeErr.Traceback, "\n")
+	if firstFrame != expectedFrame {
+		return false
+	}
+	cause := bridge.argumentError.Err.Error()
+	if runtimeErr.Message == cause {
+		return true
+	}
+	prefix, found := strings.CutSuffix(runtimeErr.Message, ": "+cause)
+	if !found {
+		return false
+	}
+	lastColon := strings.LastIndexByte(prefix, ':')
+	if lastColon <= 0 || lastColon == len(prefix)-1 {
+		return false
+	}
+	lineNumber, parseErr := strconv.Atoi(prefix[lastColon+1:])
+	return parseErr == nil && lineNumber > 0
 }
 
 func translateVMError(err error) error {

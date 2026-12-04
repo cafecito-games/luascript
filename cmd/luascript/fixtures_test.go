@@ -225,6 +225,20 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 			})
 			mock(function() end)
 		end`,
+		`return function(mock)
+			do
+				local first <close> = setmetatable({}, {
+					__close = function()
+						error("close failed", 0)
+					end,
+				})
+				local second <close> = setmetatable({}, {
+					__close = function()
+						mock(function() end)
+					end,
+				})
+			end
+		end`,
 	} {
 		fixtures := `{"cases":[
 			{"name":"invalid mock call then unrelated error",
