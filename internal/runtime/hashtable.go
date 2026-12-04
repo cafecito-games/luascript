@@ -129,14 +129,28 @@ func (t *mixedTable) insert(k, v Value) {
 		t.setValue(i, v)
 		return
 	}
+	if ok {
+		k = IntValue(i)
+	}
+	if t.hashTable != nil {
+		if it, _ := findSlot(t.slots, (uintptr(1)<<t.base)-1, k, anyKey); it != nil {
+			wasNil := it.value.IsNil()
+			it.value = v
+			if wasNil && !v.IsNil() {
+				t.metaAbsent = 0
+				t.live++
+				t.firstLive = 0
+			} else if !wasNil && v.IsNil() {
+				t.live--
+			}
+			return
+		}
+	}
 	if t.full() {
 		t.grow()
 		if ok && t.setValue(i, v) {
 			return
 		}
-	}
-	if ok {
-		k = IntValue(i)
 	}
 	t.set(k, v)
 }

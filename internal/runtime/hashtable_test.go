@@ -411,6 +411,36 @@ func TestHashTableChurnCompaction(t *testing.T) {
 	}
 }
 
+func TestHashTableUpdateExistingKeyDuringIterationDoesNotRehash(t *testing.T) {
+	tbl := NewTableWithCapacity(0, 4)
+	for _, k := range []string{"k1", "k2", "k3", "k4"} {
+		tbl.Set(StringValue(k), IntValue(1))
+	}
+	for _, k := range []string{"k1", "k2", "k3", "k4"} {
+		tbl.Set(StringValue(k), NilValue)
+	}
+	tbl.Set(StringValue("a"), IntValue(1))
+	tbl.Set(StringValue("b"), IntValue(2))
+
+	firstKey, _, ok := tbl.Next(NilValue)
+	if !ok || firstKey.IsNil() {
+		t.Fatalf("Next(nil) = (%v, _, %v)", firstKey, ok)
+	}
+	otherKey := StringValue("b")
+	if firstKey == otherKey {
+		otherKey = StringValue("a")
+	}
+	// Delete current key and update the other existing key via Set (rawset).
+	tbl.Set(firstKey, NilValue)
+	if alloc := tbl.Set(otherKey, IntValue(99)); alloc != 0 {
+		t.Fatalf("updating existing key allocated %d bytes (triggered rehash)", alloc)
+	}
+	secondKey, secondVal, ok := tbl.Next(firstKey)
+	if !ok || secondKey != otherKey || secondVal != IntValue(99) {
+		t.Fatalf("Next(%v) = (%v, %v, %v), want (%v, 99, true)", firstKey, secondKey, secondVal, ok, otherKey)
+	}
+}
+
 func (v Value) StringForTest() string {
 	s, _ := v.ToString()
 	return s
