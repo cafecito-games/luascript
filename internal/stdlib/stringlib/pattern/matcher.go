@@ -3,13 +3,14 @@ package pattern
 type patternMatcher struct {
 	Pattern
 	s          string // string to match
-	captures   [10]Capture
+	captures   [MaxCaptures + 1]Capture
 	si         int // current index in s (string to match)
 	ci         int
 	pi         int // current index in pattern
 	trackbacks []trackback
 
 	budget uint64
+	used   uint64
 }
 
 type trackback struct {
@@ -18,7 +19,7 @@ type trackback struct {
 }
 
 func (m *patternMatcher) reset(si int) {
-	m.trackbacks = nil
+	m.trackbacks = m.trackbacks[:0]
 	m.si = si
 	m.ci = 0
 	m.pi = 0
@@ -37,6 +38,7 @@ func (m *patternMatcher) find() []Capture {
 
 func (m *patternMatcher) findFromStart() []Capture {
 	if m.startAnchor {
+		m.consumeBudget()
 		return m.matchToEnd()
 	}
 	return m.find()
@@ -73,7 +75,7 @@ func (m *patternMatcher) match() {
 			}
 			m.pi++
 			if si < m.si {
-				m.addTrackback(si)
+				m.addTrackback(m.si-1, si)
 			}
 		case ptnGreedyRepeatOnce:
 			if !m.matchNext(item.bytes) {
@@ -84,12 +86,12 @@ func (m *patternMatcher) match() {
 				}
 				m.pi++
 				if si < m.si {
-					m.addTrackback(si)
+					m.addTrackback(m.si-1, si)
 				}
 			}
 		case ptnRepeat:
 			if m.matchNext(item.bytes) {
-				m.addTrackback(m.si)
+				m.addTrackback(m.si, m.si)
 				m.si--
 			}
 			m.pi++
@@ -97,7 +99,7 @@ func (m *patternMatcher) match() {
 			si := m.si
 			m.pi++
 			if m.matchNext(item.bytes) {
-				m.addTrackback(si)
+				m.addTrackback(si, si)
 			}
 		case ptnCapture:
 			c := m.captures[item.bytes[0]]
@@ -157,7 +159,7 @@ func (m *patternMatcher) match() {
 				m.pi++
 			}
 		case ptnStartCapture:
-			// The end of the capture is set to -1.  If this is an empty
+			// The end of the capture is set to -1. If this is an empty
 			// capture, no ptnEndCapture item was emitted so the end will remain
 			// -1.
 			m.captures[item.bytes[0]] = Capture{m.si, -1}
@@ -211,32 +213,32 @@ func (m *patternMatcher) trackback() {
 	}
 }
 
-func (m *patternMatcher) addTrackback(siMin int) {
+func (m *patternMatcher) addTrackback(si, siMin int) {
 	if len(m.trackbacks) >= maxTrackbacks {
-		panic(budgetConsumed)
+		panic(errPatternTooComplex)
 	}
-	m.trackbacks = append(m.trackbacks, trackback{m.si, m.ci, m.pi, siMin})
+	m.trackbacks = append(m.trackbacks, trackback{si, m.ci, m.pi, siMin})
 }
 
 func (m *patternMatcher) consumeBudget() {
-	if m.budget == 0 {
-		return
-	}
-	m.budget--
-	if m.budget == 0 {
+	m.used++
+	if m.budget > 0 && m.used >= m.budget {
 		panic(budgetConsumed)
 	}
 }
 
 func (m *patternMatcher) consumeBudgetN(n uint64) {
-	if m.budget == 0 || n == 0 {
+	if n == 0 {
 		return
 	}
-	if n >= m.budget {
-		m.budget = 0
+	if m.used+n < m.used {
+		m.used = ^uint64(0)
+	} else {
+		m.used += n
+	}
+	if m.budget > 0 && m.used >= m.budget {
 		panic(budgetConsumed)
 	}
-	m.budget -= n
 }
 
 var budgetConsumed any = "budget consumed"

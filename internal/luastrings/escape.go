@@ -3,31 +3,37 @@ package luastrings
 import (
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 var names = []byte("abtnvfr")
 
-// Quote a string so that it is a valid Lua string literal
+// Quote returns s encoded as a valid Lua short string literal delimited by quote.
 func Quote(s string, quote byte) string {
-	var b strings.Builder
-	b.WriteByte(quote)
-	for _, c := range []byte(s) {
+	var builder strings.Builder
+	builder.Grow(len(s) + 2)
+	builder.WriteByte(quote)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		switch {
-		case c == quote:
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case unicode.IsGraphic(rune(c)):
-			b.WriteByte(c)
+		case c == quote || c == '\\':
+			builder.WriteByte('\\')
+			builder.WriteByte(c)
+		case c >= 0x20 && c <= 0x7e:
+			builder.WriteByte(c)
+		case c >= 7 && c <= 13:
+			builder.WriteByte('\\')
+			builder.WriteByte(names[c-7])
 		default:
-			b.WriteByte('\\')
-			if c >= 7 && c <= 13 {
-				b.WriteByte(names[c-7])
+			builder.WriteByte('\\')
+			if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+				builder.WriteByte('0' + c/100)
+				builder.WriteByte('0' + (c/10)%10)
+				builder.WriteByte('0' + c%10)
 			} else {
-				b.WriteString(strconv.FormatInt(int64(c), 10))
+				builder.WriteString(strconv.FormatInt(int64(c), 10))
 			}
 		}
 	}
-	b.WriteByte(quote)
-	return b.String()
+	builder.WriteByte(quote)
+	return builder.String()
 }

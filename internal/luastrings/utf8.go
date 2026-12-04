@@ -195,14 +195,22 @@ func DecodeRuneInString(s string) (r rune, size int) {
 		return RuneError, 1
 	}
 	if sz <= 3 {
-		return rune(s0&mask3)<<12 | rune(s1&maskx)<<6 | rune(s2&maskx), 3
+		r = rune(s0&mask3)<<12 | rune(s1&maskx)<<6 | rune(s2&maskx)
+		if r <= rune2Max {
+			return RuneError, 1
+		}
+		return r, 3
 	}
 	s3 := s[3]
 	if s3 < locb || hicb < s3 {
 		return RuneError, 1
 	}
 	if sz <= 4 {
-		return rune(s0&mask4)<<18 | rune(s1&maskx)<<12 | rune(s2&maskx)<<6 | rune(s3&maskx), 4
+		r = rune(s0&mask4)<<18 | rune(s1&maskx)<<12 | rune(s2&maskx)<<6 | rune(s3&maskx)
+		if r <= rune3Max {
+			return RuneError, 1
+		}
+		return r, 4
 	}
 
 	// Non-standard encodings supported by Lua
@@ -211,11 +219,19 @@ func DecodeRuneInString(s string) (r rune, size int) {
 		return RuneError, 1
 	}
 	if sz <= 5 {
-		return rune(s0&mask5)<<24 | rune(s1&maskx)<<18 | rune(s2&maskx)<<12 | rune(s3&maskx)<<6 | rune(s4&maskx), 5
+		r = rune(s0&mask5)<<24 | rune(s1&maskx)<<18 | rune(s2&maskx)<<12 | rune(s3&maskx)<<6 | rune(s4&maskx)
+		if r <= rune4Max {
+			return RuneError, 1
+		}
+		return r, 5
 	}
 	s5 := s[5]
 	if s5 < locb || hicb < s5 {
 		return RuneError, 1
 	}
-	return rune(s0&mask6)<<30 | rune(s1&maskx)<<24 | rune(s2&maskx)<<18 | rune(s3&maskx)<<12 | rune(s4&maskx)<<6 | rune(s5&maskx), 6
+	r = rune(s0&mask6)<<30 | rune(s1&maskx)<<24 | rune(s2&maskx)<<18 | rune(s3&maskx)<<12 | rune(s4&maskx)<<6 | rune(s5&maskx)
+	if r <= rune5Max {
+		return RuneError, 1
+	}
+	return r, 6
 }

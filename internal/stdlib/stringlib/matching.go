@@ -3,7 +3,6 @@ package stringlib
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,24 +11,26 @@ import (
 	"github.com/cafecito-games/luascript/internal/stdlib/stringlib/pattern"
 )
 
+var errInvalidReplPct = errors.New("invalid use of '%' in replacement string")
+
 func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
-		s, ptn string
-		init   int64 = 1
-		plain  bool
+		s, patternStr string
+		init          int64 = 1
+		plain         bool
 	)
 	err := c.CheckNArgs(2)
 	if err == nil {
 		s, err = c.StringArg(0)
 	}
 	if err == nil {
-		ptn, err = c.StringArg(1)
+		patternStr, err = c.StringArg(1)
 	}
-	if err == nil && c.NArgs() >= 3 {
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
 		init, err = c.IntArg(2)
-		if err == nil && c.NArgs() >= 4 {
-			plain = rt.Truth(c.Arg(3))
-		}
+	}
+	if err == nil && c.NArgs() >= 4 {
+		plain = rt.Truth(c.Arg(3))
 	}
 	if err != nil {
 		return nil, err
@@ -37,26 +38,31 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	si := max(luastrings.StringNormPos(s, rt.ClampToInt(init))-1, 0)
 	next := c.Next()
 	switch {
-	case si < 0 || si > len(s):
+	case si > len(s):
 		t.Push1(next, rt.NilValue)
-	case plain || len(ptn) == 0:
-		// strings.Index is linear
-		t.RequireCPU(uint64(len(s) - si))
-		i := strings.Index(s[si:], ptn)
+	case plain || len(patternStr) == 0:
+		// strings.Index is linear.
+		t.RequireCPU(uint64(len(s)-si) + 1)
+		i := strings.Index(s[si:], patternStr)
 		if i == -1 {
 			t.Push1(next, rt.NilValue)
 		} else {
-			t.Push1(next, rt.IntValue(int64(i+1)))
-			t.Push1(next, rt.IntValue(int64(i+len(ptn))))
+			t.Push1(next, rt.IntValue(int64(si+i+1)))
+			t.Push1(next, rt.IntValue(int64(si+i+len(patternStr))))
 		}
 	default:
-		t.RequireCPU(uint64(len(ptn) + 1))
-		pat, err := pattern.New(ptn)
+		t.RequireCPU(uint64(len(patternStr) + 1))
+		pat, err := pattern.New(patternStr)
 		if err != nil {
 			return nil, err
 		}
-		captures, usedCPU := pat.MatchFromStart(string(s), si, t.UnusedCPU())
+		patternMem := t.RequireBytes(pat.MemSize())
+		defer t.ReleaseMem(patternMem)
+		captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 		t.RequireCPU(usedCPU)
+		if matchErr != nil {
+			return nil, matchErr
+		}
 		if len(captures) == 0 {
 			t.Push1(next, rt.NilValue)
 		} else {
@@ -71,17 +77,17 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 
 func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
-		s, ptn string
-		init   int64 = 1
+		s, patternStr string
+		init          int64 = 1
 	)
 	err := c.CheckNArgs(2)
 	if err == nil {
 		s, err = c.StringArg(0)
 	}
 	if err == nil {
-		ptn, err = c.StringArg(1)
+		patternStr, err = c.StringArg(1)
 	}
-	if err == nil && c.NArgs() >= 3 {
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
 		init, err = c.IntArg(2)
 	}
 	if err != nil {
@@ -93,13 +99,18 @@ func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		t.Push1(next, rt.NilValue)
 		return next, nil
 	}
-	t.RequireCPU(uint64(len(ptn) + 1))
-	pat, ptnErr := pattern.New(ptn)
-	if ptnErr != nil {
-		return nil, ptnErr
+	t.RequireCPU(uint64(len(patternStr) + 1))
+	pat, patternErr := pattern.New(patternStr)
+	if patternErr != nil {
+		return nil, patternErr
 	}
-	captures, usedCPU := pat.MatchFromStart(string(s), si, t.UnusedCPU())
+	patternMem := t.RequireBytes(pat.MemSize())
+	defer t.ReleaseMem(patternMem)
+	captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 	t.RequireCPU(usedCPU)
+	if matchErr != nil {
+		return nil, matchErr
+	}
 	pushCaptures(t.Runtime, captures, s, next)
 	return next, nil
 }
@@ -136,38 +147,45 @@ func captureValue(r *rt.Runtime, c pattern.Capture, s string) rt.Value {
 
 func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
-		s, ptn string
-		err          = c.CheckNArgs(2)
-		init   int64 = 1
+		s, patternStr string
+		err                 = c.CheckNArgs(2)
+		init          int64 = 1
 	)
 	if err == nil {
 		s, err = c.StringArg(0)
 	}
 	if err == nil {
-		ptn, err = c.StringArg(1)
+		patternStr, err = c.StringArg(1)
 	}
-	if err == nil && c.NArgs() >= 3 {
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
 		init, err = c.IntArg(2)
 	}
 	if err != nil {
 		return nil, err
 	}
-	t.RequireCPU(uint64(len(ptn) + 1))
-	pat, ptnErr := pattern.New(ptn)
-	if ptnErr != nil {
-		return nil, ptnErr
+	t.RequireCPU(uint64(len(patternStr) + 1))
+	// In Lua 5.5, a leading '^' in string.gmatch is a literal character, not an anchor.
+	pat, patternErr := pattern.NewUnanchored(patternStr)
+	if patternErr != nil {
+		return nil, patternErr
 	}
+	t.RequireBytes(pat.MemSize())
 	si := max(luastrings.StringNormPos(s, rt.ClampToInt(init))-1, 0)
 	allowEmpty := true
 	var iterator = func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+		t.RequireCPU(1)
 		next := c.Next()
 		var (
 			captures []pattern.Capture
 			usedCPU  uint64
+			matchErr error
 		)
 		for {
-			captures, usedCPU = pat.Match(s, si, t.UnusedCPU())
+			captures, usedCPU, matchErr = pat.Match(s, si, t.UnusedCPU())
 			t.RequireCPU(usedCPU)
+			if matchErr != nil {
+				return nil, matchErr
+			}
 			if len(captures) == 0 {
 				break
 			}
@@ -193,153 +211,199 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext(t.Runtime, rt.FunctionValue(iterGof)), nil
 }
 
+func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures []pattern.Capture) (string, uint64, error) {
+	if strings.IndexByte(replacementString, '%') == -1 {
+		t.RequireCPU(uint64(len(replacementString)/16 + 1))
+		mem := t.RequireBytes(len(replacementString))
+		return replacementString, mem, nil
+	}
+
+	t.RequireCPU(uint64(len(replacementString)/16 + 1))
+	var (
+		out        strings.Builder
+		chargedMem uint64
+		lastCopied int
+		maxIndex   = len(captures) - 1
+	)
+	if len(captures) == 1 {
+		maxIndex = 1
+	}
+
+	for i := 0; i < len(replacementString); i++ {
+		if replacementString[i] != '%' {
+			continue
+		}
+		if i+1 >= len(replacementString) {
+			t.ReleaseMem(chargedMem)
+			return "", 0, errInvalidReplPct
+		}
+		if i > lastCopied {
+			chargedMem += t.RequireBytes(i - lastCopied)
+			out.WriteString(replacementString[lastCopied:i])
+		}
+		i++
+		b := replacementString[i]
+		switch {
+		case b == '%':
+			chargedMem += t.RequireBytes(1)
+			out.WriteByte('%')
+		case b >= '0' && b <= '9':
+			index := int(b - '0')
+			if index > maxIndex {
+				t.ReleaseMem(chargedMem)
+				return "", 0, pattern.ErrInvalidCaptureIdx(index)
+			}
+			captureIndex := index
+			if len(captures) == 1 && index == 1 {
+				captureIndex = 0
+			}
+			capture := captures[captureIndex]
+			if capture.IsEmpty() {
+				positionStr := strconv.FormatInt(int64(capture.Start()+1), 10)
+				chargedMem += t.RequireBytes(len(positionStr))
+				out.WriteString(positionStr)
+			} else {
+				captureStr := s[capture.Start():capture.End()]
+				t.RequireCPU(uint64(len(captureStr)/16 + 1))
+				chargedMem += t.RequireBytes(len(captureStr))
+				out.WriteString(captureStr)
+			}
+		default:
+			t.ReleaseMem(chargedMem)
+			return "", 0, errInvalidReplPct
+		}
+		lastCopied = i + 1
+	}
+	if lastCopied < len(replacementString) {
+		chargedMem += t.RequireBytes(len(replacementString) - lastCopied)
+		out.WriteString(replacementString[lastCopied:])
+	}
+	return out.String(), chargedMem, nil
+}
+
 func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
-		s, ptn string
-		n      int64 = -1
-		repl   rt.Value
+		s, patternStr   string
+		maxReplacements int64
+		hasLimit        bool
+		replacement     rt.Value
 	)
 	err := c.CheckNArgs(3)
 	if err == nil {
 		s, err = c.StringArg(0)
 	}
 	if err == nil {
-		ptn, err = c.StringArg(1)
+		patternStr, err = c.StringArg(1)
 	}
-	if err == nil && c.NArgs() >= 4 {
-		n, err = c.IntArg(3)
+	if err == nil && c.NArgs() >= 4 && !c.Arg(3).IsNil() {
+		hasLimit = true
+		maxReplacements, err = c.IntArg(3)
 	}
 	if err != nil {
 		return nil, err
 	}
-	repl = c.Arg(2)
-	t.RequireCPU(uint64(len(ptn) + 1))
-	pat, ptnErr := pattern.New(ptn)
-	if ptnErr != nil {
-		return nil, ptnErr
+	replacement = c.Arg(2)
+	t.RequireCPU(uint64(len(patternStr) + 1))
+	pat, patternErr := pattern.New(patternStr)
+	if patternErr != nil {
+		return nil, patternErr
 	}
+	patternMem := t.RequireBytes(pat.MemSize())
+	defer t.ReleaseMem(patternMem)
 
-	// replF will be the function that does the substitution of the match given
-	// the captures in the match.  It must require the memory for the
-	// substitution string.  It returns the substituted string, true if a
-	// substitution was actually made, and a non-nil error if something went
-	// wrong.
-	var replF func([]pattern.Capture) (string, bool, error)
+	// replacementFunc computes the substitution string for a match, charges its
+	// memory, and reports whether the original matched substring should be kept.
+	var replacementFunc func([]pattern.Capture) (string, uint64, bool, error)
 
-	if replString, ok := repl.ToString(); ok {
-		replF = func(captures []pattern.Capture) (string, bool, error) {
-			cStrings := [10]string{}
-			maxIndex := len(captures) - 1
-			for i, c := range captures {
-				v := captureValue(t.Runtime, c, s)
-				switch v.Type() {
-				case rt.StringType:
-					cStrings[i] = v.AsString()
-				case rt.IntType:
-					cStrings[i] = strconv.FormatInt(v.AsInt(), 10)
-				}
-			}
-			if len(captures) == 1 {
-				cStrings[1] = cStrings[0]
-				maxIndex = 1
-			}
-			var err error
-			t.RequireCPU(uint64(len(replString)))
-			t.RequireBytes(len(replString))
-			return gsubPtn.ReplaceAllStringFunc(replString, func(x string) string {
-				if err != nil {
-					return ""
-				}
-				b := x[1]
-				switch {
-				case '0' <= b && b <= '9':
-					idx := int(b - '0')
-					if idx > maxIndex {
-						err = pattern.ErrInvalidCaptureIdx(idx)
-						return ""
-					}
-					s := cStrings[b-'0']
-					t.RequireCPU(uint64(len(s)/16 + 1))
-					if len(s) > 2 {
-						t.RequireBytes(len(s) - 2)
-					}
-					return s
-				case b == '%':
-					return x[1:]
-				default:
-					err = pattern.ErrInvalidPct
-				}
-				return x[1:]
-			}), false, err
+	if replacementString, ok := replacement.ToString(); ok {
+		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
+			sub, mem, err := expandGsubReplacement(t, replacementString, s, captures)
+			return sub, mem, false, err
 		}
-	} else if replTable, ok := repl.TryTable(); ok {
-		replF = func(captures []pattern.Capture) (string, bool, error) {
+	} else if replacementTable, ok := replacement.TryTable(); ok {
+		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
 			gc := captures[0]
 			i := 0
 			if len(captures) >= 2 {
 				i = 1
 			}
-			c := captures[i]
-			val, err := rt.Index(t, rt.TableValue(replTable), captureValue(t.Runtime, c, s))
+			val, err := rt.Index(t, rt.TableValue(replacementTable), captureValue(t.Runtime, captures[i], s))
 			if err != nil {
-				return "", false, err
+				return "", 0, false, err
 			}
 			return subToString(t.Runtime, s[gc.Start():gc.End()], val)
 		}
-	} else if replC, ok := repl.TryCallable(); ok {
-		replF = func(captures []pattern.Capture) (string, bool, error) {
+	} else if replacementCallable, ok := replacement.TryCallable(); ok {
+		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
 			term := rt.NewTerminationWith(c, 1, false)
-			cont := replC.Continuation(t, term)
+			cont := replacementCallable.Continuation(t, term)
 			gc := captures[0]
 			i := 0
 			if len(captures) >= 2 {
 				i = 1
 			}
-			for _, c := range captures[i:] {
-				t.Push1(cont, captureValue(t.Runtime, c, s))
+			for _, capture := range captures[i:] {
+				t.Push1(cont, captureValue(t.Runtime, capture, s))
 			}
 			err := t.RunContinuation(cont)
 			if err != nil {
-				return "", false, err
+				return "", 0, false, err
 			}
 			return subToString(t.Runtime, s[gc.Start():gc.End()], term.Get(0))
 		}
 	} else {
 		return nil, errors.New("#3 must be a string, table or function")
 	}
+
 	var (
-		si         int             // Index in s where to start finding the next match
-		sj         int             // Index in s of the first byte not yet copied
-		sb         strings.Builder // Build the result string into this
+		si         int
+		sj         int
+		sb         strings.Builder
+		builderMem uint64
 		matchCount int64
+		modified   bool
 		allowEmpty = true
+		anchored   = pat.HasStartAnchor()
 	)
-	// We require memory for the string we build as we go along.  In order to
-	// save allocations in case there are no substitutions, we do not start
-	// copying the string until one substitution has actually taken place.  This
-	// is achieved by keeping the variable sj the same until bytes are written
-	// in the string builder.
-	for ; matchCount != n; matchCount++ {
-		captures, usedCPU := pat.Match(string(s), si, t.UnusedCPU())
+	for !hasLimit || matchCount < maxReplacements {
+		var (
+			captures []pattern.Capture
+			usedCPU  uint64
+			matchErr error
+		)
+		if anchored {
+			captures, usedCPU, matchErr = pat.MatchFromStart(s, si, t.UnusedCPU())
+		} else {
+			captures, usedCPU, matchErr = pat.Match(s, si, t.UnusedCPU())
+		}
 		t.RequireCPU(usedCPU)
+		if matchErr != nil {
+			t.ReleaseMem(builderMem)
+			return nil, matchErr
+		}
 		if len(captures) == 0 {
 			break
 		}
 		gc := captures[0]
 		start, end := gc.Start(), gc.End()
 		if allowEmpty || start != si || end != si {
-			sub, same, err := replF(captures)
+			matchCount++
+			sub, subMem, same, err := replacementFunc(captures)
 			if err != nil {
+				t.ReleaseMem(builderMem)
 				return nil, err
 			}
 			if !same {
-				t.RequireBytes(start - sj)
-				// No need to require memory for sub as that has been done already
-				// by replF
+				builderMem += subMem
+				builderMem += t.RequireBytes(start - sj)
 				_, _ = sb.WriteString(s[sj:start])
 				_, _ = sb.WriteString(sub)
 				sj = end
+				modified = true
 			}
+		}
+		if anchored {
+			break
 		}
 		allowEmpty = start >= end
 		if allowEmpty {
@@ -348,35 +412,36 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 			si = end
 		}
 	}
-	var res rt.Value
-	switch {
-	case sb.Len() == 0:
-		// We return the input string to save an allocation.
-		res = c.Arg(0)
-	case sj < len(s):
-		t.RequireBytes(len(s) - sj)
-		_, _ = sb.WriteString(s[sj:])
-		fallthrough
-	default:
-		res = rt.StringValue(sb.String())
+
+	var result rt.Value
+	if !modified {
+		if c.Arg(0).Type() == rt.StringType {
+			result = c.Arg(0)
+		} else {
+			t.RequireBytes(len(s))
+			result = rt.StringValue(s)
+		}
+	} else {
+		if sj < len(s) {
+			t.RequireBytes(len(s) - sj)
+			_, _ = sb.WriteString(s[sj:])
+		}
+		result = rt.StringValue(sb.String())
 	}
 	next := c.Next()
-	// Already required memory for the string below.
-	t.Push1(next, res)
+	t.Push1(next, result)
 	t.Push1(next, rt.IntValue(matchCount))
 	return next, nil
 }
 
-var gsubPtn = regexp.MustCompile("%.")
-
-func subToString(r *rt.Runtime, key string, val rt.Value) (string, bool, error) {
+func subToString(r *rt.Runtime, key string, val rt.Value) (string, uint64, bool, error) {
 	if !rt.Truth(val) {
-		return key, true, nil
+		return key, 0, true, nil
 	}
 	res, ok := val.ToString()
 	if ok {
-		r.RequireBytes(len(res))
-		return res, false, nil
+		mem := r.RequireBytes(len(res))
+		return res, mem, false, nil
 	}
-	return "", false, fmt.Errorf("invalid replacement value (a %s)", val.TypeName())
+	return "", 0, false, fmt.Errorf("invalid replacement value (a %s)", val.TypeName())
 }

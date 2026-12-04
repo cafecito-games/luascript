@@ -44,6 +44,30 @@ func TestQuote(t *testing.T) {
 			},
 			want: `"\0\1\127"`,
 		},
+		{
+			name: "backslashes",
+			args: args{
+				s:     `\a\\b"`,
+				quote: '"',
+			},
+			want: `"\\a\\\\b\""`,
+		},
+		{
+			name: "decimal escape padded before digit",
+			args: args{
+				s:     "\x000\x012\x0e9\x01a",
+				quote: '"',
+			},
+			want: `"\0000\0012\0149\1a"`,
+		},
+		{
+			name: "high bytes escaped",
+			args: args{
+				s:     "\x80\xa1\xff\x800",
+				quote: '"',
+			},
+			want: `"\128\161\255\1280"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,6 +83,11 @@ func TestQuoteAllBytes(t *testing.T) {
 		got := Quote(string([]byte{byte(c)}), '"')
 		if len(got) < 3 {
 			t.Errorf("Quote(%#x) = %q, too short", c, got)
+		}
+		for i := 1; i < len(got)-1; i++ {
+			if got[i] < 0x20 || got[i] > 0x7e {
+				t.Errorf("Quote(%#x) = %q contains non-printable-ASCII byte %#x", c, got, got[i])
+			}
 		}
 	}
 }

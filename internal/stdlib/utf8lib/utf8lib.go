@@ -10,6 +10,21 @@ import (
 	rt "github.com/cafecito-games/luascript/internal/runtime"
 )
 
+var (
+	codesStrictIterator = rt.NewGoFunction(codesStrictIteratorF, "codesiterator", 2, false, rt.NoYieldAcross)
+	codesLaxIterator    = rt.NewGoFunction(codesLaxIteratorF, "codesiterator", 2, false, rt.NoYieldAcross)
+)
+
+// codesStrictIterator and codesLaxIterator are shared across runtimes, so their
+// compliance is declared once at package initialization to avoid concurrent writes.
+func init() {
+	rt.SolemnlyDeclareCompliance(
+		rt.ComplyCpuSafe|rt.ComplyMemSafe|rt.ComplyTimeSafe|rt.ComplyIoSafe,
+		codesStrictIterator,
+		codesLaxIterator,
+	)
+}
+
 // Load creates and returns the frozen Lua utf8 standard library.
 func Load(r *rt.Runtime) *rt.Table {
 	pkg := rt.NewTable()
@@ -29,6 +44,10 @@ func Load(r *rt.Runtime) *rt.Table {
 	return pkg
 }
 
+func isContinuationByte(b byte) bool {
+	return b&0xC0 == 0x80
+}
+
 func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	runes := c.Etc()
 	maxLen := len(runes) * luastrings.UTFMax
@@ -40,9 +59,11 @@ func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	for i, r := range runes {
 		n, ok := rt.ToInt(r)
 		if !ok {
+			t.ReleaseBytes(maxLen)
 			return nil, fmt.Errorf("#%d should be an integer", i+1)
 		}
 		if n < 0 || n > math.MaxInt32 {
+			t.ReleaseBytes(maxLen)
 			return nil, fmt.Errorf("#%d value out of range", i+1)
 		}
 		sz := luastrings.UTF8EncodeInt32(cur, int32(n))
@@ -53,88 +74,111 @@ func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext1(t.Runtime, rt.StringValue(string(buf[:bufLen]))), nil
 }
 
-func codes(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	var (
-		s   string
-		lax bool
-		err error
-	)
+func codesStrictIteratorF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	return codesIterator(t, c, false)
+}
+
+func codesLaxIteratorF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	return codesIterator(t, c, true)
+}
+
+func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	s, err = c.StringArg(0)
+	s, err := c.StringArg(0)
 	if err != nil {
 		return nil, err
 	}
-	if c.NArgs() >= 2 {
-		lax, err = c.BoolArg(1)
+	var position int64
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		position, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
 		}
 	}
-	decode := luastrings.GetDecodeRuneInString(lax)
-	var p int64
-	var iterF = func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-		t.RequireCPU(1)
-		next := c.Next()
-		r, n := decode(s[p:])
-		if r == utf8.RuneError {
-			switch n {
-			case 0:
-				return next, nil
-			case 1:
-				return nil, errInvalidCode
-			}
-			// If n > 1, then it is a successful decode in lax mode.
-		}
-		t.Push1(next, rt.IntValue(p+1))
-		t.Push1(next, rt.IntValue(int64(r)))
-		p += int64(n)
+	next := c.Next()
+	t.RequireCPU(1)
+	if position < 0 || position >= int64(len(s)) {
 		return next, nil
 	}
-	var iter = t.NewGoFunction(iterF, "codesiterator", 0, false, rt.NoYieldAcross)
-	iter.SolemnlyDeclareCompliance(rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe)
-	return c.PushingNext1(t.Runtime, rt.FunctionValue(iter)), nil
+	index := int(position)
+	if index > 0 {
+		for index < len(s) && isContinuationByte(s[index]) {
+			t.RequireCPU(1)
+			index++
+		}
+	}
+	if index >= len(s) {
+		return next, nil
+	}
+	decode := luastrings.GetDecodeRuneInString(lax)
+	r, size := decode(s[index:])
+	if r == utf8.RuneError && size <= 1 {
+		return nil, errInvalidCode
+	}
+	if index+size < len(s) && isContinuationByte(s[index+size]) {
+		return nil, errInvalidCode
+	}
+	t.Push1(next, rt.IntValue(int64(index+1)))
+	t.Push1(next, rt.IntValue(int64(r)))
+	return next, nil
+}
+
+func codes(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	if err := c.Check1Arg(); err != nil {
+		return nil, err
+	}
+	s, err := c.StringArg(0)
+	if err != nil {
+		return nil, err
+	}
+	lax := c.NArgs() >= 2 && rt.Truth(c.Arg(1))
+	if len(s) > 0 && isContinuationByte(s[0]) {
+		return nil, errInvalidCode
+	}
+	iterator := codesStrictIterator
+	if lax {
+		iterator = codesLaxIterator
+	}
+	return c.PushingNext(t.Runtime, rt.FunctionValue(iterator), rt.StringValue(s), rt.IntValue(0)), nil
 }
 
 func codepoint(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	var ii int64 = 1
+	var startArg int64 = 1
 	s, err := c.StringArg(0)
-	if err == nil && c.NArgs() >= 2 {
-		ii, err = c.IntArg(1)
+	if err == nil && c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		startArg, err = c.IntArg(1)
 	}
-	jj := ii
-	if err == nil && c.NArgs() >= 3 {
-		jj, err = c.IntArg(2)
+	endArg := startArg
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
+		endArg, err = c.IntArg(2)
 	}
-	lax := false
-	if err == nil && c.NArgs() >= 4 {
-		lax, err = c.BoolArg(3)
-	}
+	lax := c.NArgs() >= 4 && rt.Truth(c.Arg(3))
 	if err != nil {
 		return nil, err
 	}
 	decode := luastrings.GetDecodeRuneInString(lax)
 	next := c.Next()
-	i := luastrings.StringNormPos(s, rt.ClampToInt(ii))
-	if i < 1 {
+	startIndex := luastrings.StringNormPos(s, rt.ClampToInt(startArg))
+	if startIndex < 1 {
 		return nil, errPosOutOfRange
 	}
-	j := luastrings.StringNormPos(s, rt.ClampToInt(jj))
-	if j > len(s) {
+	endIndex := luastrings.StringNormPos(s, rt.ClampToInt(endArg))
+	if endIndex > len(s) {
 		return nil, errPosOutOfRange
 	}
-	for k := i - 1; k < j; {
+	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
-		r, sz := decode(s[k:])
-		if r == utf8.RuneError && sz <= 1 {
+		r, size := decode(s[k:])
+		if r == utf8.RuneError && size <= 1 {
 			return nil, errInvalidCode
 		}
 		t.Push1(next, rt.IntValue(int64(r)))
-		k += sz
+		k += size
 	}
 	return next, nil
 }
@@ -143,44 +187,41 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	var ii int64 = 1
+	var startArg int64 = 1
 	s, err := c.StringArg(0)
-	if err == nil && c.NArgs() >= 2 {
-		ii, err = c.IntArg(1)
+	if err == nil && c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		startArg, err = c.IntArg(1)
 	}
-	var jj int64 = -1
-	if err == nil && c.NArgs() >= 3 {
-		jj, err = c.IntArg(2)
+	var endArg int64 = -1
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
+		endArg, err = c.IntArg(2)
 	}
-	var lax = false
-	if err == nil && c.NArgs() >= 4 {
-		lax, err = c.BoolArg(3)
-	}
+	lax := c.NArgs() >= 4 && rt.Truth(c.Arg(3))
 	if err != nil {
 		return nil, err
 	}
 	var (
-		decode = luastrings.GetDecodeRuneInString(lax)
-		next   = c.Next()
-		i      = luastrings.StringNormPos(s, rt.ClampToInt(ii))
-		j      = luastrings.StringNormPos(s, rt.ClampToInt(jj))
-		slen   int64
+		decode     = luastrings.GetDecodeRuneInString(lax)
+		next       = c.Next()
+		startIndex = luastrings.StringNormPos(s, rt.ClampToInt(startArg))
+		endIndex   = luastrings.StringNormPos(s, rt.ClampToInt(endArg))
+		count      int64
 	)
-	if i <= 0 || i > len(s)+1 || j > len(s) {
+	if startIndex <= 0 || startIndex > len(s)+1 || endIndex > len(s) {
 		return nil, errPosOutOfRange
 	}
-	for k := i - 1; k < j; {
+	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
-		r, sz := decode(s[k:])
-		if r == utf8.RuneError && sz <= 1 {
+		r, size := decode(s[k:endIndex])
+		if r == utf8.RuneError && size <= 1 {
 			t.Push1(next, rt.NilValue)
 			t.Push1(next, rt.IntValue(int64(k+1)))
 			return next, nil
 		}
-		k += sz
-		slen++
+		k += size
+		count++
 	}
-	t.Push1(next, rt.IntValue(slen))
+	t.Push1(next, rt.IntValue(count))
 	return next, nil
 }
 
@@ -188,77 +229,71 @@ func offset(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	var nn int64
-	ss, err := c.StringArg(0)
+	var step int64
+	s, err := c.StringArg(0)
 	if err == nil {
-		nn, err = c.IntArg(1)
+		step, err = c.IntArg(1)
 	}
-	var ii int64 = 1
-	if nn < 0 {
-		ii = int64(len(ss) + 1)
+	var initialPosition int64 = 1
+	if step < 0 {
+		initialPosition = int64(len(s) + 1)
 	}
-	if err == nil && c.NArgs() >= 3 {
-		ii, err = c.IntArg(2)
+	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
+		initialPosition, err = c.IntArg(2)
 	}
 	if err != nil {
 		return nil, err
 	}
-	i := luastrings.StringNormPos(ss, rt.ClampToInt(ii)) - 1
-	s := string(ss)
-	if i < 0 || i > len(s) {
+	index := luastrings.StringNormPos(s, rt.ClampToInt(initialPosition)) - 1
+	if index < 0 || index > len(s) {
 		return nil, errPosOutOfRange
 	}
-	if nn == 0 {
-		// Special case: locate the starting position of the current
-		// code point.
-		for i >= 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+	if step == 0 {
+		// Locate the starting position of the current code point.
+		for index > 0 && index < len(s) && isContinuationByte(s[index]) {
 			t.RequireCPU(1)
-			i--
+			index--
 		}
 	} else {
-		if i < len(s) && !utf8.RuneStart(s[i]) {
+		if index < len(s) && isContinuationByte(s[index]) {
 			return nil, errors.New("initial position is a continuation byte")
 		}
-		if nn > 0 {
-			nn--
-			// Go forward
-			for nn > 0 {
+		if step > 0 {
+			step--
+			for step > 0 && index < len(s) {
 				t.RequireCPU(1)
-				i++
-				if i >= len(s) {
-					nn--
-					break
+				index++
+				for index < len(s) && isContinuationByte(s[index]) {
+					t.RequireCPU(1)
+					index++
 				}
-				if utf8.RuneStart(s[i]) {
-					nn--
-				}
+				step--
 			}
 		} else {
-			// Go backward
-			for nn < 0 && i > 0 {
+			for step < 0 && index > 0 {
 				t.RequireCPU(1)
-				i--
-				if utf8.RuneStart(s[i]) {
-					nn++
+				index--
+				for index > 0 && isContinuationByte(s[index]) {
+					t.RequireCPU(1)
+					index--
 				}
+				step++
 			}
 		}
 	}
-	if nn == 0 {
-		// Calculate start and end positions
-		startPos := int64(i + 1)
-		var endPos int64
-		if i < len(s) {
-			_, sz := utf8.DecodeRuneInString(s[i:])
-			endPos = int64(i + sz)
-		} else {
-			// Past the end of string
-			endPos = int64(len(s) + 1)
-		}
-		return c.PushingNext(t.Runtime, rt.IntValue(startPos), rt.IntValue(endPos)), nil
+	if step != 0 {
+		return c.PushingNext1(t.Runtime, rt.NilValue), nil
 	}
-	// Failed to find the character
-	return c.PushingNext(t.Runtime, rt.NilValue, rt.NilValue), nil
+	startPosition := int64(index + 1)
+	endPosition := startPosition
+	if index < len(s) {
+		for index+1 < len(s) && isContinuationByte(s[index+1]) {
+			t.RequireCPU(1)
+			index++
+		}
+		endPosition = int64(index + 1)
+	}
+	return c.PushingNext(t.Runtime, rt.IntValue(startPosition), rt.IntValue(endPosition)), nil
 }
 
 var errInvalidCode = errors.New("invalid UTF-8 code")

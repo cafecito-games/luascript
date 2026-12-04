@@ -3,6 +3,7 @@ package stringlib
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/cafecito-games/luascript/internal/luastrings"
@@ -79,7 +80,7 @@ func bytef(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	i, j := 1, 1
-	if c.NArgs() >= 2 {
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
 		ii, err := c.IntArg(1)
 		if err != nil {
 			return nil, err
@@ -87,7 +88,7 @@ func bytef(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		i = luastrings.StringNormPos(s, rt.ClampToInt(ii))
 		j = i
 	}
-	if c.NArgs() >= 3 {
+	if c.NArgs() >= 3 && !c.Arg(2).IsNil() {
 		jj, err := c.IntArg(2)
 		if err != nil {
 			return nil, err
@@ -115,9 +116,11 @@ func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	for i, v := range vals {
 		x, ok := rt.ToInt(v)
 		if !ok {
+			t.ReleaseBytes(len(vals))
 			return nil, errors.New("arguments must be integers")
 		}
 		if x < 0 || x > 255 {
+			t.ReleaseBytes(len(vals))
 			return nil, fmt.Errorf("#%d out of range", i+1)
 		}
 		buf[i] = byte(x)
@@ -145,9 +148,24 @@ func lower(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	t.RequireCPU(uint64(len(s)/16 + 1))
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
+	}
 	t.RequireBytes(len(s))
-	s = strings.ToLower(s)
-	return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
+	buf := []byte(s)
+	for i, b := range buf {
+		if b >= 'A' && b <= 'Z' {
+			buf[i] = b + ('a' - 'A')
+		}
+	}
+	return c.PushingNext1(t.Runtime, rt.StringValue(string(buf))), nil
 }
 
 func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -159,72 +177,81 @@ func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	t.RequireCPU(uint64(len(s)/16 + 1))
+	hasLower := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			hasLower = true
+			break
+		}
+	}
+	if !hasLower {
+		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
+	}
 	t.RequireBytes(len(s))
-	s = strings.ToUpper(s)
-	return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
+	buf := []byte(s)
+	for i, b := range buf {
+		if b >= 'a' && b <= 'z' {
+			buf[i] = b - ('a' - 'A')
+		}
+	}
+	return c.PushingNext1(t.Runtime, rt.StringValue(string(buf))), nil
 }
 
 func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	ls, err := c.StringArg(0)
+	s, err := c.StringArg(0)
 	if err != nil {
 		return nil, err
 	}
-	ln, err := c.IntArg(1)
+	countArg, err := c.IntArg(1)
 	if err != nil {
 		return nil, err
 	}
-	n := rt.ClampToInt(ln)
-	if n < 0 {
-		return nil, errors.New("#2 out of range")
-	}
-	var sep []byte
-	if c.NArgs() >= 3 {
-		lsep, err := c.StringArg(2)
+	var separator string
+	if c.NArgs() >= 3 && !c.Arg(2).IsNil() {
+		separator, err = c.StringArg(2)
 		if err != nil {
 			return nil, err
 		}
-		sep = []byte(lsep)
 	}
-	if n == 0 {
+	n := rt.ClampToInt(countArg)
+	if n <= 0 {
 		return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
 	}
 	if n == 1 {
-		return c.PushingNext1(t.Runtime, rt.StringValue(ls)), nil
+		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
-	if sep == nil {
-		if len(ls) > 0 && (len(ls)*n/n != len(ls) || len(ls)*n < 0) {
+	if len(separator) == 0 {
+		if len(s) == 0 {
+			return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
+		}
+		if len(s) > math.MaxInt/n {
 			return nil, errors.New("rep causes overflow")
 		}
-		totalBytes := n * len(ls)
+		totalBytes := n * len(s)
 		t.RequireBytes(totalBytes)
 		t.RequireCPU(uint64(totalBytes/16 + 1))
-		return c.PushingNext1(t.Runtime, rt.StringValue(strings.Repeat(ls, n))), nil
+		return c.PushingNext1(t.Runtime, rt.StringValue(strings.Repeat(s, n))), nil
 	}
-	s := []byte(ls)
-	builder := strings.Builder{}
-	sz1 := n * len(s)
-	sz2 := (n - 1) * len(sep)
-	sz := sz1 + sz2
-	if (len(s) > 0 && sz1/n != len(s)) || (len(sep) > 0 && sz2/(n-1) != len(sep)) || sz < 0 {
+	if (len(s) > 0 && len(s) > math.MaxInt/n) || len(separator) > math.MaxInt/(n-1) {
 		return nil, errors.New("rep causes overflow")
 	}
-	if sz == 0 {
-		return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
+	strBytes := n * len(s)
+	sepBytes := (n - 1) * len(separator)
+	if strBytes > math.MaxInt-sepBytes {
+		return nil, errors.New("rep causes overflow")
 	}
-	t.RequireBytes(sz)
-	t.RequireCPU(uint64(sz/16 + 1))
-	builder.Grow(sz)
-	builder.Write(s)
-	for {
-		n--
-		if n == 0 {
-			break
-		}
-		builder.Write(sep)
-		builder.Write(s)
+	totalBytes := strBytes + sepBytes
+	t.RequireBytes(totalBytes)
+	t.RequireCPU(uint64(totalBytes/16 + 1))
+	var builder strings.Builder
+	builder.Grow(totalBytes)
+	builder.WriteString(s)
+	for i := 1; i < n; i++ {
+		builder.WriteString(separator)
+		builder.WriteString(s)
 	}
 	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
@@ -261,7 +288,7 @@ func sub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	i := luastrings.StringNormPos(s, rt.ClampToInt(ii))
 	j := len(s)
-	if c.NArgs() >= 3 {
+	if c.NArgs() >= 3 && !c.Arg(2).IsNil() {
 		jj, err := c.IntArg(2)
 		if err != nil {
 			return nil, err
