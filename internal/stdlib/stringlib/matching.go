@@ -212,14 +212,13 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 func writeGsubReplacement(t *rt.Thread, out *strings.Builder, replacementString, s string, captures []pattern.Capture) (uint64, error) {
+	t.RequireCPU(uint64(len(replacementString)/16 + 1))
 	if strings.IndexByte(replacementString, '%') == -1 {
-		t.RequireCPU(uint64(len(replacementString)/16 + 1))
 		mem := t.RequireBytes(len(replacementString))
 		out.WriteString(replacementString)
 		return mem, nil
 	}
 
-	t.RequireCPU(uint64(len(replacementString)/16 + 1))
 	var (
 		chargedMem uint64
 		lastCopied int

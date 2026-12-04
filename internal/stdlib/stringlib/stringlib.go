@@ -156,6 +156,10 @@ func lower(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		}
 	}
 	if firstUpper < 0 {
+		if c.Arg(0).Type() == rt.StringType {
+			return c.PushingNext1(t.Runtime, c.Arg(0)), nil
+		}
+		t.RequireBytes(len(s))
 		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
 	t.RequireBytes(len(s))
@@ -189,6 +193,10 @@ func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		}
 	}
 	if firstLower < 0 {
+		if c.Arg(0).Type() == rt.StringType {
+			return c.PushingNext1(t.Runtime, c.Arg(0)), nil
+		}
+		t.RequireBytes(len(s))
 		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
 	t.RequireBytes(len(s))
@@ -229,6 +237,10 @@ func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
 	}
 	if n == 1 {
+		if c.Arg(0).Type() == rt.StringType {
+			return c.PushingNext1(t.Runtime, c.Arg(0)), nil
+		}
+		t.RequireBytes(len(s))
 		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
 	if len(separator) == 0 {
