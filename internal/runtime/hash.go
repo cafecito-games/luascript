@@ -47,7 +47,7 @@ func hashClosure(c *Closure, seed uintptr) uintptr {
 	}
 	h := c.hashKey()
 	for idx, upvalue := range c.Upvalues {
-		h ^= upvalue.id + 0x9e3779b97f4a7c15 + uint64(idx)
+		h ^= upvalue.cellID() + 0x9e3779b97f4a7c15 + uint64(idx)
 		h = mixUint64(h)
 	}
 	return hashScalar(h, seed)

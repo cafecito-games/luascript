@@ -39,7 +39,7 @@ func NewLuaCont(t *Thread, clos *Closure, next Cont) *LuaCont {
 		if l.Box {
 			registers[l.Reg] = BoxValue(clos.Upvalues[l.Up])
 		} else {
-			registers[l.Reg] = *clos.Upvalues[l.Up].ref
+			registers[l.Reg] = clos.Upvalues[l.Up].get()
 		}
 	}
 	cont := t.luaContPool.get()
@@ -394,7 +394,7 @@ RunLoop:
 				case code.OpLoad:
 					// rB holds a box: its contents (ir.LowerCells).
 					if box, isBox := val.iface.(Cell); isBox {
-						res = *box.ref
+						res = box.get()
 					} else {
 						err = errNotABox
 					}
@@ -482,7 +482,7 @@ RunLoop:
 				case code.OpNil:
 					res = NilValue
 				case code.OpNewBox:
-					t.RequireSize(unsafe.Sizeof(Value{}))
+					t.RequireSize(unsafe.Sizeof(cellBox{}))
 					res = BoxValue(newCellWithID(t.nextID(), NilValue))
 				default:
 					panic("unsupported")

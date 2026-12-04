@@ -615,4 +615,41 @@ func TestNestedPanicPreservesQuotaUsageInParentContext(t *testing.T) {
 	var termErr ContextTerminationError
 	require.ErrorAs(t, err, &termErr)
 	assert.Equal(t, TerminationCPULimit, termErr.Kind())
+
+	// If child exhausts the inherited limit and a deferred cleanup replaces the panic
+	// with an ordinary value, PopContext must still enforce the parent's hard limit
+	// so the parent cannot recover and return success.
+	_, err2 := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 100},
+	}, func() error {
+		func() {
+			defer func() {
+				_ = recover()
+			}()
+			_, _ = mt.CallContext(RuntimeContextDef{
+				HardLimits: RuntimeResources{Cpu: 100},
+			}, func() error {
+				defer func() {
+					panic("cleanup panic")
+				}()
+				mt.RequireCPU(100)
+				return nil
+			})
+		}()
+		return nil
+	})
+	require.Error(t, err2)
+	var termErr2 ContextTerminationError
+	require.ErrorAs(t, err2, &termErr2)
+	assert.Equal(t, TerminationCPULimit, termErr2.Kind())
+}
+
+func TestBoxValueZeroAllocInInterface(t *testing.T) {
+	cell := newCellWithID(1, IntValue(42))
+	var sink Value
+	allocs := testing.AllocsPerRun(100, func() {
+		sink = BoxValue(cell)
+	})
+	assert.Zero(t, allocs)
+	assert.Equal(t, IntValue(42), sink.iface.(Cell).get())
 }

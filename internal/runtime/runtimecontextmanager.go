@@ -30,6 +30,7 @@ type runtimeContextManager struct {
 	stopLevel    StopLevel
 	cpuFastLimit uint64
 	memFastLimit uint64
+	termErr      ContextTerminationError
 }
 
 var _ RuntimeContext = (*runtimeContextManager)(nil)
@@ -145,6 +146,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
 	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)
 	m.status = StatusLive
+	m.termErr = ContextTerminationError{}
 	m.messageHandler = ctx.MessageHandler
 	m.parent = &parent
 }
@@ -161,34 +163,6 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	m.RequireCPU(mCopy.usedResources.Cpu)
 	m.RequireMem(mCopy.usedResources.Memory)
 	return &mCopy
-}
-
-func (m *runtimeContextManager) popContextNoTerminate() {
-	if m == nil || m.parent == nil {
-		return
-	}
-	used := m.usedResources
-	*m = *m.parent
-	if m.trackCpu {
-		cpuUsed := m.usedResources.Cpu + used.Cpu
-		if cpuUsed < m.usedResources.Cpu {
-			cpuUsed = ^uint64(0)
-		}
-		m.usedResources.Cpu = cpuUsed
-		if cpuUsed > m.cpuFastLimit {
-			m.cpuFastLimit = cpuUsed
-		}
-	}
-	if m.trackMem {
-		memUsed := m.usedResources.Memory + used.Memory
-		if memUsed < m.usedResources.Memory {
-			memUsed = ^uint64(0)
-		}
-		m.usedResources.Memory = memUsed
-		if memUsed > m.memFastLimit {
-			m.memFastLimit = memUsed
-		}
-	}
 }
 
 func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {
@@ -371,8 +345,9 @@ func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format s
 		return
 	}
 	m.status = StatusKilled
-	panic(ContextTerminationError{
+	m.termErr = ContextTerminationError{
 		message: fmt.Sprintf(format, args...),
 		kind:    kind,
-	})
+	}
+	panic(m.termErr)
 }

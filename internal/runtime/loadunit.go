@@ -208,7 +208,7 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 	mainCode := constants[0].AsCode() // It must be some code
 	clos := NewClosure(r, mainCode)
 	if mainCode.UpvalueCount > 0 {
-		clos.AddUpvalue(Cell{ref: &env})
+		clos.AddUpvalue(NewCell(env))
 	}
 	return clos
 }

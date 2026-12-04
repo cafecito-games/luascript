@@ -144,16 +144,23 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 		t.protectedCallDepth = protectedCallDepth
 		if r := recover(); r != nil {
 			t.truncate(h)
+			ctx = t.PopContext()
 			termErr, ok := r.(ContextTerminationError)
 			if !ok {
-				t.popContextNoTerminate()
 				panic(r)
 			}
 			err = termErr
+			return
 		}
 		ctx = t.PopContext()
 	}()
-	err = t.cleanupCloseStack(c, h, f())
+	err = f()
+	if t.Runtime.Status() == StatusKilled {
+		t.truncate(h)
+		err = t.termErr
+		return
+	}
+	err = t.cleanupCloseStack(c, h, err)
 	if err != nil {
 		t.setStatus(StatusError)
 	}
