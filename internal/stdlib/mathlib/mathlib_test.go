@@ -75,6 +75,8 @@ func TestFloorAndCeilBoundaries(t *testing.T) {
 
 		assert(math.floor("3.7") == 3 and math.type(math.floor("3.7")) == "integer")
 		assert(math.ceil("-3.7") == -3 and math.type(math.ceil("-3.7")) == "integer")
+		assert(math.floor("9223372036854775807") == two63 and math.type(math.floor("9223372036854775807")) == "float")
+		assert(math.ceil("9223372036854775807") == two63 and math.type(math.ceil("9223372036854775807")) == "float")
 		return true
 	`)
 	ok, valid := result.First().AsBool()
@@ -92,7 +94,7 @@ func TestFmod(t *testing.T) {
 
 		assert(math.fmod(-5.5, 3) == -2.5 and math.type(math.fmod(-5.5, 3)) == "float")
 		assert(math.fmod(5.5, -3) == 2.5 and math.type(math.fmod(5.5, -3)) == "float")
-		assert(math.fmod("-5", "3") == -2 and math.type(math.fmod("-5", "3")) == "integer")
+		assert(math.fmod("-5", "3") == -2.0 and math.type(math.fmod("-5", "3")) == "float")
 		assert(math.fmod("-5.5", "3") == -2.5 and math.type(math.fmod("-5.5", "3")) == "float")
 
 		local nan1 = math.fmod(5.0, 0)
@@ -148,6 +150,10 @@ func TestModf(t *testing.T) {
 
 		local two63 = 2.0 ^ 63
 		integerPart, fractionalPart = math.modf(two63)
+		assert(integerPart == two63 and math.type(integerPart) == "float")
+		assert(fractionalPart == 0.0 and math.type(fractionalPart) == "float")
+
+		integerPart, fractionalPart = math.modf("9223372036854775807")
 		assert(integerPart == two63 and math.type(integerPart) == "float")
 		assert(fractionalPart == 0.0 and math.type(fractionalPart) == "float")
 

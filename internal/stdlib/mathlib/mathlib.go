@@ -157,15 +157,15 @@ func ceil(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, numberType := numberArg(t, c, 0)
-	switch numberType {
-	case rt.IsInt:
+	if n, ok := c.Arg(0).TryInt(); ok {
 		t.Push1(next, rt.IntValue(n))
-	case rt.IsFloat:
-		t.Push1(next, integralFloatValue(math.Ceil(f)))
-	default:
-		return nil, errors.New("#1 must be a number")
+		return next, nil
 	}
+	f, err := floatArg(t, c, 0)
+	if err != nil {
+		return nil, err
+	}
+	t.Push1(next, integralFloatValue(math.Ceil(f)))
 	return next, nil
 }
 
@@ -210,15 +210,15 @@ func floor(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, numberType := numberArg(t, c, 0)
-	switch numberType {
-	case rt.IsInt:
+	if n, ok := c.Arg(0).TryInt(); ok {
 		t.Push1(next, rt.IntValue(n))
-	case rt.IsFloat:
-		t.Push1(next, integralFloatValue(math.Floor(f)))
-	default:
-		return nil, errors.New("#1 must be a number")
+		return next, nil
 	}
+	f, err := floatArg(t, c, 0)
+	if err != nil {
+		return nil, err
+	}
+	t.Push1(next, integralFloatValue(math.Floor(f)))
 	return next, nil
 }
 
@@ -226,28 +226,24 @@ func fmod(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	xInt, xFloat, xType := numberArg(t, c, 0)
-	if xType == rt.NaN {
-		return nil, errors.New("#1 must be a number")
-	}
-	yInt, yFloat, yType := numberArg(t, c, 1)
-	if yType == rt.NaN {
-		return nil, errors.New("#2 must be a number")
-	}
-	if xType == rt.IsInt && yType == rt.IsInt {
-		if yInt == 0 {
-			return nil, errors.New("#2 must not be zero")
+	if xInt, ok := c.Arg(0).TryInt(); ok {
+		if yInt, ok := c.Arg(1).TryInt(); ok {
+			if yInt == 0 {
+				return nil, errors.New("#2 must not be zero")
+			}
+			if yInt == -1 {
+				return c.PushingNext1(t.Runtime, rt.IntValue(0)), nil
+			}
+			return c.PushingNext1(t.Runtime, rt.IntValue(xInt%yInt)), nil
 		}
-		if yInt == -1 {
-			return c.PushingNext1(t.Runtime, rt.IntValue(0)), nil
-		}
-		return c.PushingNext1(t.Runtime, rt.IntValue(xInt%yInt)), nil
 	}
-	if xType == rt.IsInt {
-		xFloat = float64(xInt)
+	xFloat, err := floatArg(t, c, 0)
+	if err != nil {
+		return nil, err
 	}
-	if yType == rt.IsInt {
-		yFloat = float64(yInt)
+	yFloat, err := floatArg(t, c, 1)
+	if err != nil {
+		return nil, err
 	}
 	return c.PushingNext1(t.Runtime, rt.FloatValue(math.Mod(xFloat, yFloat))), nil
 }
@@ -321,28 +317,27 @@ func modf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, x, numberType := numberArg(t, c, 0)
-	switch numberType {
-	case rt.IsInt:
+	if n, ok := c.Arg(0).TryInt(); ok {
 		t.Push1(next, rt.IntValue(n))
 		t.Push1(next, rt.FloatValue(0))
 		return next, nil
-	case rt.IsFloat:
-		var intPart, fracPart float64
-		if math.IsInf(x, 0) {
-			intPart, fracPart = x, 0
-		} else {
-			intPart, fracPart = math.Modf(x)
-			if x == intPart {
-				fracPart = 0
-			}
-		}
-		t.Push1(next, integralFloatValue(intPart))
-		t.Push1(next, rt.FloatValue(fracPart))
-		return next, nil
-	default:
-		return nil, errors.New("#1 must be a number")
 	}
+	x, err := floatArg(t, c, 0)
+	if err != nil {
+		return nil, err
+	}
+	var intPart, fracPart float64
+	if math.IsInf(x, 0) {
+		intPart, fracPart = x, 0
+	} else {
+		intPart, fracPart = math.Modf(x)
+		if x == intPart {
+			fracPart = 0
+		}
+	}
+	t.Push1(next, integralFloatValue(intPart))
+	t.Push1(next, rt.FloatValue(fracPart))
+	return next, nil
 }
 
 func rad(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {

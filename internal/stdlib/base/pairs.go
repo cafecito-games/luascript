@@ -11,7 +11,12 @@ func pairs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if pairsMeta := rt.RawGet(t.RawMetatable(collection), pairsMetaName); !pairsMeta.IsNil() {
 		var results [4]rt.Value
 		termination := rt.NewTermination(c, results[:], nil)
-		if err := rt.Call(t, pairsMeta, []rt.Value{collection}, termination); err != nil {
+		metaCont, err := rt.Continue(t, pairsMeta, termination)
+		if err != nil {
+			return nil, err
+		}
+		t.Push1(metaCont, collection)
+		if err := t.RunContinuation(metaCont); err != nil {
 			return nil, err
 		}
 		t.Push(next, termination.Get(0), termination.Get(1), termination.Get(2), termination.Get(3))

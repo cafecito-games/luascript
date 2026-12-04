@@ -238,48 +238,49 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		}
 		destinationValue = c.Arg(4)
 	}
-	if sourceStart > sourceEnd || (sourceStart == destinationStart && destinationValue.Equals(sourceValue)) {
-		// Nothing to move.
-	} else if sourceStart <= 0 && sourceStart+math.MaxInt64 <= sourceEnd {
-		return nil, errors.New("interval too large")
-	} else if destinationStart >= sourceStart {
-		// Move in descending order to avoid overwriting unread elements.
+	if sourceStart <= sourceEnd {
+		if sourceStart <= 0 && sourceStart+math.MaxInt64 <= sourceEnd {
+			return nil, errors.New("interval too large")
+		}
 		offset := sourceEnd - sourceStart // 0 <= offset < math.MaxInt64
 		if destinationStart > math.MaxInt64-offset {
 			return nil, errors.New("destination would wrap around")
 		}
-		destinationStart += offset
-		for sourceEnd >= sourceStart {
-			// rt.Index and rt.SetIndex charge CPU on every iteration.
-			value, err := rt.Index(t, sourceValue, rt.IntValue(sourceEnd))
-			if err == nil {
-				err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationStart), value)
+		if destinationStart > sourceStart && destinationStart <= sourceEnd && destinationValue.Equals(sourceValue) {
+			// Move in descending order to avoid overwriting unread elements.
+			destinationEnd := destinationStart + offset
+			for sourceEnd >= sourceStart {
+				// rt.Index and rt.SetIndex charge CPU on every iteration.
+				value, err := rt.Index(t, sourceValue, rt.IntValue(sourceEnd))
+				if err == nil {
+					err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationEnd), value)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sourceEnd == math.MinInt64 {
+					break
+				}
+				sourceEnd--
+				destinationEnd--
 			}
-			if err != nil {
-				return nil, err
+		} else {
+			// Move in ascending order.
+			for sourceStart <= sourceEnd {
+				// rt.Index and rt.SetIndex charge CPU on every iteration.
+				value, err := rt.Index(t, sourceValue, rt.IntValue(sourceStart))
+				if err == nil {
+					err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationStart), value)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sourceStart == math.MaxInt64 {
+					break
+				}
+				sourceStart++
+				destinationStart++
 			}
-			if sourceEnd == math.MinInt64 {
-				break
-			}
-			sourceEnd--
-			destinationStart--
-		}
-	} else {
-		// Move in ascending order to avoid overwriting unread elements.
-		for sourceStart <= sourceEnd {
-			// rt.Index and rt.SetIndex charge CPU on every iteration.
-			value, err := rt.Index(t, sourceValue, rt.IntValue(sourceStart))
-			if err == nil {
-				err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationStart), value)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if sourceStart == math.MaxInt64 {
-				break
-			}
-			sourceStart++
-			destinationStart++
 		}
 	}
 	return c.PushingNext1(t.Runtime, destinationValue), nil
@@ -350,7 +351,6 @@ type tableSorter struct {
 	hasComparator bool
 	comparator    rt.Value
 	termination   *rt.Termination
-	compareArgs   [2]rt.Value
 }
 
 func (s *tableSorter) get(index int) (rt.Value, error) {
@@ -397,9 +397,13 @@ func (s *tableSorter) less(first, second int) (bool, error) {
 	}
 	if s.hasComparator {
 		s.termination.Reset()
-		s.compareArgs[0] = firstValue
-		s.compareArgs[1] = secondValue
-		if err := rt.Call(s.thread, s.comparator, s.compareArgs[:], s.termination); err != nil {
+		callCont, err := rt.Continue(s.thread, s.comparator, s.termination)
+		if err != nil {
+			return false, err
+		}
+		s.thread.Push1(callCont, firstValue)
+		s.thread.Push1(callCont, secondValue)
+		if err := s.thread.RunContinuation(callCont); err != nil {
 			return false, err
 		}
 		return rt.Truth(s.termination.Get(0)), nil
@@ -684,6 +688,11 @@ func unpack(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 // Maximum table size allowed by table.create (matches reference Lua 5.5).
 const maxTableCreateSize = 1 << 30
 
+// Maximum per-part capacity preallocated by table.create. Keeping empty
+// preallocated backing slices bounded to 64 slots ensures subsequent next()
+// and sparse array removal scans stay within a single metered CPU unit.
+const maxTablePreallocSlots = 64
+
 // Exact backing storage sizes matching internal/runtime's mixedTable layout so
 // memory quotas are enforced before NewTableWithCapacity allocates.
 var (
@@ -740,18 +749,22 @@ func create(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, errors.New("table overflow")
 	}
 
-	estimatedBytes, hashSlots, overflow := estimateTableCreateMemory(sequenceCapacity, recordCapacity)
+	estimatedBytes, _, overflow := estimateTableCreateMemory(sequenceCapacity, recordCapacity)
 	if overflow {
 		return nil, errors.New("table overflow")
 	}
-	// Pre-check memory quota before NewTableWithCapacity allocates, then release
-	// the reservation so NewTableWithCapacity records the exact runtime charge.
+	// Pre-check memory quota for the requested capacity before allocating so
+	// oversized requests fail cleanly without allocating host memory, then
+	// release the reservation so NewTableWithCapacity records the exact charge.
 	t.RequireMem(estimatedBytes)
 	t.ReleaseMem(estimatedBytes)
-	if totalSlots := uint64(sequenceCapacity) + hashSlots; totalSlots > 0 {
-		t.RequireCPU(totalSlots/64 + 1)
+
+	preallocSequence := min(sequenceCapacity, maxTablePreallocSlots)
+	preallocRecord := min(recordCapacity, maxTablePreallocSlots)
+	if preallocSequence > 0 || preallocRecord > 0 {
+		t.RequireCPU(1)
 	}
 
-	table := t.NewTableWithCapacity(int(sequenceCapacity), int(recordCapacity))
+	table := t.NewTableWithCapacity(int(preallocSequence), int(preallocRecord))
 	return c.PushingNext1(t.Runtime, rt.TableValue(table)), nil
 }

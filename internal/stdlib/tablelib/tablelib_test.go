@@ -145,6 +145,25 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 		local numbers = {3, 1, 4, 1, 5, 9, 2}
 		table.sort(numbers, descending)
 		assert(table.concat(numbers, ",") == "9,5,4,3,2,1,1")
+
+		-- Nested table.sort using a callable-table comparator must not
+		-- accumulate __call resolution depth across recursive sorts.
+		local nestedDepth = 0
+		local nestedComparator
+		nestedComparator = setmetatable({}, {
+			__call = function(_, a, b)
+				if nestedDepth < 20 then
+					nestedDepth = nestedDepth + 1
+					local inner = {2, 1}
+					table.sort(inner, nestedComparator)
+					assert(inner[1] == 1 and inner[2] == 2)
+				end
+				return a < b
+			end,
+		})
+		local outer = {2, 1}
+		table.sort(outer, nestedComparator)
+		assert(outer[1] == 1 and outer[2] == 2 and nestedDepth == 20)
 		return true
 	`)
 	ok, valid := result.First().AsBool()
@@ -348,6 +367,35 @@ func TestCreatePreallocationAndQuota(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, directMemory, rt.TableHeaderSize)
 	assert.Equal(t, directMemory, luaCreateMemory, "table.create must charge exact preallocated storage without double-charging")
+
+	// Large record hints within memory limits are capped to bounded preallocation
+	// so repeated next(t, nil) calls cannot perform unmetered hash scans.
+	largeLimits := rt.RuntimeContextDef{
+		HardLimits: rt.RuntimeResources{
+			Cpu:    5000,
+			Memory: 16 << 20,
+		},
+	}
+	var cappedCreateMemory uint64
+	_, err = runtime.MainThread().CallContext(largeLimits, func() error {
+		before := runtime.UsedResources().Memory
+		term := rt.NewTerminationWith(nil, 1, false)
+		if callErr := rt.Call(runtime.MainThread(), createFn, []rt.Value{rt.IntValue(0), rt.IntValue(131072)}, term); callErr != nil {
+			return callErr
+		}
+		cappedCreateMemory = runtime.UsedResources().Memory - before
+		return nil
+	})
+	require.NoError(t, err)
+
+	var maxCapDirectMemory uint64
+	_, err = runtime.MainThread().CallContext(largeLimits, func() error {
+		runtime.NewTableWithCapacity(0, 64)
+		maxCapDirectMemory = runtime.UsedResources().Memory
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, maxCapDirectMemory, cappedCreateMemory, "large table.create hints must cap empty hash preallocation")
 }
 
 func TestOptionalNilInConcatAndMove(t *testing.T) {
@@ -361,6 +409,30 @@ func TestOptionalNilInConcatAndMove(t *testing.T) {
 		local moved = table.move(items, 1, 2, 3, nil)
 		assert(moved == items)
 		assert(table.concat(items, ",") == "1,2,1,2")
+
+		-- Same-index move with default or explicit nil destination must still
+		-- execute indexed reads and writes on proxy tables.
+		local proxy = setmetatable({}, {
+			__index = function(_, key)
+				if key == 1 then return 9 end
+			end,
+			__newindex = function(self, key, value)
+				rawset(self, key, value)
+			end,
+		})
+		assert(table.move(proxy, 1, 1, 1, nil) == proxy)
+		assert(rawget(proxy, 1) == 9)
+
+		local proxy2 = setmetatable({}, {
+			__index = function(_, key)
+				if key == 1 then return 11 end
+			end,
+			__newindex = function(self, key, value)
+				rawset(self, key, value)
+			end,
+		})
+		assert(table.move(proxy2, 1, 1, 1) == proxy2)
+		assert(rawget(proxy2, 1) == 11)
 		return true
 	`)
 	ok, valid := result.First().AsBool()

@@ -137,6 +137,24 @@ func TestPairsReturnsFourValues(t *testing.T) {
 			seen = seen + v
 		end
 		assert(seen == 10 and closed == true)
+
+		-- Nested pairs through a callable-table __pairs must not accumulate
+		-- __call resolution depth across separate calls.
+		local nestedMeta
+		local callablePairs = setmetatable({}, {
+			__call = function(_, self)
+				if self.depth == 0 then
+					return next, { done = 7 }, nil, nil
+				end
+				return pairs(setmetatable({ depth = self.depth - 1 }, nestedMeta))
+			end,
+		})
+		nestedMeta = { __pairs = callablePairs }
+		local nestedSum = 0
+		for _, v in pairs(setmetatable({ depth = 20 }, nestedMeta)) do
+			nestedSum = nestedSum + v
+		end
+		assert(nestedSum == 7)
 		return true
 	`)
 	ok, valid := result.First().AsBool()
