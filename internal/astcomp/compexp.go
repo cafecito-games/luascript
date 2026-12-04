@@ -2,6 +2,7 @@ package astcomp
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/cafecito-games/luascript/internal/ast"
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -33,6 +34,9 @@ func (c *expCompiler) ProcessBinOpExp(b ast.BinOp) {
 	}
 	lsrc := c.compileExpNoDestHint(b.Left)
 	for _, r := range b.Right {
+		if !c.isPureExp(r.Operand) {
+			lsrc = c.stable(b.Left, lsrc)
+		}
 		rsrc := c.compileExpNoDestHint(r.Operand)
 		switch r.Op {
 		case ops.OpNeq:
@@ -99,7 +103,7 @@ func (c *expCompiler) ProcesBoolExp(b ast.Bool) {
 
 // ProcessEtcExp compiles a EtcExp.
 func (c *expCompiler) ProcessEtcExp(e ast.Etc) {
-	reg := c.getEllipsisReg()
+	reg := c.getEllipsisReg(e)
 	c.emitInstr(e, ir.EtcLookup{Dst: c.dst, Etc: reg})
 }
 
@@ -131,6 +135,9 @@ func (c *expCompiler) ProcessIndexExp(e ast.IndexExp) {
 			Kidx:  c.GetConstantIndex(ir.String(s.Val)),
 		})
 		return
+	}
+	if !c.isPureExp(e.Idx) {
+		tReg = c.stable(e.Coll, tReg)
 	}
 	iReg := c.compileExpNoDestHint(e.Idx)
 	c.emitInstr(e, ir.Lookup{
@@ -201,6 +208,12 @@ func (c *expCompiler) ProcessTableConstructorExp(t ast.TableConstructor) {
 		if i == len(t.Fields)-1 && noKey {
 			tailExp, ok := field.Value.(ast.TailExpNode)
 			if ok {
+				if currImplicitKey > math.MaxUint8 {
+					panic(Error{
+						Where:   field.Value,
+						Message: "too many positional elements before tail expression in table constructor",
+					})
+				}
 				etc := c.compileEtcExp(tailExp, c.GetFreeRegister())
 				c.emitInstr(field.Value, ir.FillTable{
 					Dst: c.dst,
@@ -222,6 +235,9 @@ func (c *expCompiler) ProcessTableConstructorExp(t ast.TableConstructor) {
 				Src:   valReg,
 			})
 		} else {
+			if !c.isPureExp(keyExp) {
+				valReg = c.stable(field.Value, valReg)
+			}
 			keyReg := c.compileExpNoDestHint(keyExp)
 			c.emitInstr(field.Value, ir.SetIndex{
 				Table: c.dst,
@@ -287,7 +303,13 @@ var _ ast.TailExpProcessor = tailExpCompiler{}
 
 // ProcessEtcTailExp compiles an Etc tail expression.
 func (c tailExpCompiler) ProcessEtcTailExp(e ast.Etc) {
-	reg := c.getEllipsisReg()
+	reg := c.getEllipsisReg(e)
+	if len(c.dsts) > math.MaxUint8+1 {
+		panic(Error{
+			Where:   e,
+			Message: "too many targets for '...' expression",
+		})
+	}
 	for i, dst := range c.dsts {
 		c.emitInstr(e, ir.EtcLookup{
 			Dst: dst,
@@ -319,7 +341,7 @@ type etcExpCompiler struct {
 var _ ast.TailExpProcessor = (*etcExpCompiler)(nil)
 
 func (c *etcExpCompiler) ProcessEtcTailExp(e ast.Etc) {
-	c.dst = c.getEllipsisReg()
+	c.dst = c.getEllipsisReg(e)
 }
 
 func (c *etcExpCompiler) ProcessFunctionCallTailExp(f ast.FunctionCall) {
@@ -437,20 +459,19 @@ func (c *compiler) compileFunctionBody(f ast.Function) {
 		}
 	}
 
-	// Need to make sure there is a return instruction emitted at the
-	// end.
-	body := f.Body
-	if body.Return == nil {
-		body.Return = []ast.ExpNode{}
+	c.compileBlock(f.Body)
+	if f.Body.Return == nil {
+		c.compileReturn(nil)
 	}
-	c.compileBlock(body)
-
 }
 
-func (c *compiler) getEllipsisReg() ir.Register {
-	reg, ok := c.GetRegister(ellipsisRegName)
+func (c *compiler) getEllipsisReg(loc ast.Locator) ir.Register {
+	reg, ok := c.GetLocalRegister(ellipsisRegName)
 	if !ok {
-		panic("... not defined")
+		panic(Error{
+			Where:   loc,
+			Message: "cannot use '...' outside a vararg function",
+		})
 	}
 	return reg
 }
@@ -483,13 +504,13 @@ func (c *compiler) compileCall(f ast.BFunctionCall, tail bool) {
 	// or there are more arguments than fit: then the callee's continuation
 	// is made first and everything is pushed into it one by one.
 	if etc, listed := splitArgs(f.Args); listed {
-		// The callee is read at the call, after the arguments: a captured
-		// variable is copied first when an argument could reassign it (see
-		// stable), and copy propagation reads through the copy when nothing
-		// can (a fixed cell, see ir.markFixed).  With nothing to evaluate
-		// in between, the call reads the variable itself.
+		// The callee is read at the call, after the arguments: a local or
+		// captured variable is copied first when an argument could reassign it
+		// (see stable), and copy propagation reads through the copy when
+		// nothing can.  With nothing impure to evaluate in between, the call
+		// reads the variable itself.
 		callee := fReg
-		if len(f.Args) > 0 || self != noRegister {
+		if c.hasImpureExp(f.Args) {
 			callee = c.stable(f.Target, fReg)
 		}
 		c.compileListedCall(f, callee, self, f.Args, tail)
@@ -530,8 +551,12 @@ func (c *compiler) compileListedCall(loc ast.Locator, callee, self ir.Register, 
 	if self != noRegister {
 		argRegs = append(argRegs, self)
 	}
-	for _, arg := range args {
-		argRegs = append(argRegs, c.stable(arg, c.compileExpNoDestHint(arg)))
+	for i, arg := range args {
+		reg := c.compileExpNoDestHint(arg)
+		if c.hasImpureExp(args[i+1:]) {
+			reg = c.stable(arg, reg)
+		}
+		argRegs = append(argRegs, reg)
 	}
 	c.emitInstr(loc, ir.Call{Cont: callee, Args: argRegs, Tail: tail})
 }
@@ -556,18 +581,42 @@ func (c *compiler) compilePushedCall(loc ast.Locator, contReg, self ir.Register,
 }
 
 // stable returns a register holding the value reg has now, for a value that
-// is read later than it is evaluated (an argument listed in a call is read at
-// the call).  A captured variable (a cell) is copied into a temporary: a
-// function called while evaluating a later argument could reassign it, and
-// "f(x, g())" must pass the x it had before g ran.  Other registers cannot
-// change in between, as Lua expressions do not assign to locals.
+// is read later than it is evaluated (for example an earlier argument listed
+// in a call, or the left operand of a binary op or index).  Both already-
+// captured cells and named locals are copied into a temporary because a
+// closure compiled in a later subexpression may capture and mutate the local;
+// copy propagation eliminates the copy whenever the local stays uncaptured or
+// becomes a fixed cell.
 func (c *compiler) stable(e ast.Locator, reg ir.Register) ir.Register {
-	if !c.IsCellReg(reg) {
+	if !c.IsCellReg(reg) && !c.IsLocalReg(reg) {
 		return reg
 	}
 	tmp := c.GetFreeRegister()
 	c.emitMove(e, tmp, reg)
 	return tmp
+}
+
+// isPureExp reports whether evaluating e cannot execute Lua code (no calls,
+// no metamethods, no global table lookups) and therefore cannot mutate any
+// local or cell variable.
+func (c *compiler) isPureExp(e ast.ExpNode) bool {
+	switch x := e.(type) {
+	case ast.Nil, ast.Bool, ast.Int, ast.Float, ast.String, ast.Etc, ast.BEtc, ast.Function:
+		return true
+	case ast.Name:
+		_, ok := c.GetLocalRegister(ir.Name(x.Val))
+		return ok
+	}
+	return false
+}
+
+func (c *compiler) hasImpureExp(exps []ast.ExpNode) bool {
+	for _, exp := range exps {
+		if !c.isPureExp(exp) {
+			return true
+		}
+	}
+	return false
 }
 
 func globalVar(n ast.Name) ast.IndexExp {

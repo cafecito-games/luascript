@@ -257,33 +257,28 @@ func availableCopies(a *analysis) copies {
 	for p := range n {
 		all.Add(Register(p))
 	}
-	out := func(b int) RegSet {
-		s := slices.Clone(cs.in[b])
-		for i := range s {
-			s[i] = s[i]&^kill[b][i] | gen[b][i]
-		}
-		return s
-	}
 	for b := range cs.in {
 		cs.in[b] = NewRegSet(n)
 		if b != 0 && g.Reachable(b) {
 			copy(cs.in[b], all)
 		}
 	}
+	in := NewRegSet(n)
 	for again := true; again; {
 		again = false
 		for _, b := range g.Order[1:] {
-			in := slices.Clone(all)
+			copy(in, all)
 			for _, p := range g.Blocks[b].Preds {
 				if !g.Reachable(p) {
 					continue
 				}
-				for i, w := range out(p) {
-					in[i] &= w
+				predIn, predKill, predGen := cs.in[p], kill[p], gen[p]
+				for i := range in {
+					in[i] &= predIn[i]&^predKill[i] | predGen[i]
 				}
 			}
 			if !slices.Equal(in, cs.in[b]) {
-				cs.in[b] = in
+				copy(cs.in[b], in)
 				again = true
 			}
 		}
@@ -292,12 +287,25 @@ func availableCopies(a *analysis) copies {
 }
 
 // at returns the copies available at the start of block b, as a map from
-// destination to source.
+// destination to its root source (with chains resolved so no value is also a
+// key).
 func (cs copies) at(b int) map[Register]Register {
 	m := map[Register]Register{}
 	for p, mv := range cs.pairs {
 		if cs.in[b].Has(Register(p)) {
 			m[mv.Dst] = mv.Src
+		}
+	}
+	for dst, src := range m {
+		steps := 0
+		for next, ok := m[src]; ok && steps < len(m); next, ok = m[src] {
+			src = next
+			steps++
+		}
+		if src == dst {
+			delete(m, dst)
+		} else {
+			m[dst] = src
 		}
 	}
 	return m

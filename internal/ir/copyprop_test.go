@@ -220,3 +220,42 @@ func TestForLoopVariable(t *testing.T) {
 		JumpIf{Cond: counter, Label: 1},
 	)
 }
+
+func TestPropagateCopiesChainedAcrossBlocks(t *testing.T) {
+	// Locals: p=r0, x=r1, y=r2, z=r3; temporary r4.
+	p, x, y, z := Register(0), Register(1), Register(2), Register(3)
+
+	// Chained copies across a block boundary must resolve transitively so
+	// read counts stay exact even when an instruction reads multiple links.
+	chained := []Instruction{
+		move(x, p),
+		move(y, x),
+		move(z, y),
+		DeclareLabel{Label: 1},
+		Combine{Op: ops.OpAdd, Dst: 4, Lsrc: z, Rsrc: y},
+		Push{Cont: 4, Item: 4},
+	}
+	check(t, "chained across blocks", PropagateCopies(testCode(4, 1, nil, chained...)),
+		DeclareLabel{Label: 1},
+		Combine{Op: ops.OpAdd, Dst: 4, Lsrc: p, Rsrc: p},
+		Push{Cont: 4, Item: 4},
+	)
+
+	// When x is a cell that is NOT fixed (cannot be propagated through), y <- x
+	// is not a copy, so only valid copies propagate and no live definition is lost.
+	// When x IS fixed, both z and y resolve all the way to x without miscounting reads.
+	cellChain := []Instruction{
+		move(y, x),
+		move(z, y),
+		DeclareLabel{Label: 1},
+		Combine{Op: ops.OpAdd, Dst: 4, Lsrc: z, Rsrc: y},
+		Push{Cont: 4, Item: 4},
+	}
+	codeFixed := testCode(4, 1, []Register{x}, cellChain...)
+	codeFixed.Registers[x].IsFixed = true
+	check(t, "fixed cell chain across blocks", PropagateCopies(codeFixed),
+		DeclareLabel{Label: 1},
+		Combine{Op: ops.OpAdd, Dst: 4, Lsrc: x, Rsrc: x},
+		Push{Cont: 4, Item: 4},
+	)
+}

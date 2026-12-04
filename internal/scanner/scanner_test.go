@@ -265,3 +265,86 @@ func TestReservedGlobal(t *testing.T) {
 		})
 	}
 }
+
+func TestShortCommentStartingWithBracket(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []tok
+	}{
+		{
+			name: "bracket followed by newline",
+			src:  "--[\nreturn 42",
+			want: []tok{
+				{token.KwReturn, "return", 4, 2, 1},
+				{token.NUMDEC, "42", 11, 2, 8},
+				{token.EOF, "", 13, 2, 10},
+			},
+		},
+		{
+			name: "bracket equals followed by newline",
+			src:  "--[==\nreturn 42",
+			want: []tok{
+				{token.KwReturn, "return", 6, 2, 1},
+				{token.NUMDEC, "42", 13, 2, 8},
+				{token.EOF, "", 15, 2, 10},
+			},
+		},
+		{
+			name: "bracket followed by crlf",
+			src:  "--[\r\nreturn 42",
+			want: []tok{
+				{token.KwReturn, "return", 5, 2, 1},
+				{token.NUMDEC, "42", 12, 2, 8},
+				{token.EOF, "", 14, 2, 10},
+			},
+		},
+		{
+			name: "bracket at eof",
+			src:  "--[",
+			want: []tok{
+				{token.EOF, "", 3, 1, 4},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New("test", []byte(tt.src))
+			for i, want := range tt.want {
+				got := s.Scan()
+				if got == nil {
+					t.Fatalf("token %d: got nil", i)
+				}
+				if !reflect.DeepEqual(got, want.Token()) {
+					t.Fatalf("token %d: expected <%s>, got <%s>", i, tokenString(want.Token()), tokenString(got))
+				}
+			}
+		})
+	}
+}
+
+func TestScannerTokenSlabNoAliasing(t *testing.T) {
+	var src []byte
+	const count = 200
+	for i := range count {
+		if i > 0 {
+			src = append(src, ' ')
+		}
+		src = append(src, fmt.Sprintf("v%d", i)...)
+	}
+	s := New("test", src)
+	tokens := make([]*token.Token, 0, count)
+	for range count {
+		tokens = append(tokens, s.Scan())
+	}
+	eof := s.Scan()
+	if eof == nil || eof.Type != token.EOF {
+		t.Fatalf("expected EOF, got %v", eof)
+	}
+	for i, got := range tokens {
+		wantLit := fmt.Sprintf("v%d", i)
+		if got.Type != token.IDENT || string(got.Lit) != wantLit {
+			t.Fatalf("token %d corrupted: got type=%d lit=%q, want %q", i, got.Type, got.Lit, wantLit)
+		}
+	}
+}

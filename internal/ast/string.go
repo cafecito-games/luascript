@@ -23,6 +23,13 @@ var _ ExpNode = String{}
 // Parsing should ensure well-formed string token).
 func NewString(id *token.Token) (ss String, err error) {
 	s := luastrings.NormalizeNewLines(id.Lit)
+	inner := s[1 : len(s)-1]
+	if bytes.IndexByte(inner, '\\') == -1 {
+		return String{
+			Location: LocFromToken(id),
+			Val:      inner,
+		}, nil
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err2, ok := r.(error)
@@ -33,7 +40,7 @@ func NewString(id *token.Token) (ss String, err error) {
 	}()
 	return String{
 		Location: LocFromToken(id),
-		Val:      escapeSeqs.ReplaceAllFunc(s[1:len(s)-1], replaceEscapeSeq),
+		Val:      escapeSeqs.ReplaceAllFunc(inner, replaceEscapeSeq),
 	}, nil
 }
 

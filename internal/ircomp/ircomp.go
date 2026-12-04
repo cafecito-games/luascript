@@ -3,6 +3,7 @@ package ircomp
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/cafecito-games/luascript/internal/code"
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -57,6 +58,9 @@ func (kc *ConstantCompiler) ProcessNil(k ir.NilType) {
 // business: it computes them first, from liveness, whatever markers the code
 // may carry.
 func (kc *ConstantCompiler) ProcessCode(c ir.Code) {
+	if len(c.UpvalueDests) > math.MaxUint8 {
+		panic(&CompilationPanic{msg: ErrTooManyUpvalues.Error(), err: ErrTooManyUpvalues})
+	}
 	c = computeLifetimes(c)
 	start := kc.builder.Offset()
 	regAllocator := &regAllocator{

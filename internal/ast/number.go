@@ -33,11 +33,14 @@ func NewNumber(id *token.Token) (ExpNode, error) {
 		}
 		n, err = strconv.ParseUint(nstring, 16, 64)
 	} else {
-		n, err = strconv.ParseUint(nstring, 10, 64)
-		// If an integer is too big let's make it a float
-		if err != nil {
-			f, err := strconv.ParseFloat(nstring, 64)
-			if err == nil || f != 0 {
+		var signed int64
+		signed, err = strconv.ParseInt(nstring, 10, 64)
+		if err == nil {
+			n = uint64(signed)
+		} else {
+			// If a decimal integer overflows int64, promote it to float.
+			f, floatErr := strconv.ParseFloat(nstring, 64)
+			if floatErr == nil || f != 0 {
 				return Float{Location: loc, Val: f}, nil
 			}
 		}

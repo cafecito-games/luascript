@@ -1,12 +1,11 @@
 package ir
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 )
 
-// GlobalDeclType represents the type of a global variable declaration
+// GlobalDeclType represents the type of a global variable declaration.
 type GlobalDeclType uint8
 
 const (
@@ -32,226 +31,339 @@ func (d GlobalDeclType) StripLegacy() GlobalDeclType {
 	return d &^ LegacyGlobal
 }
 
-type lexicalScope struct {
-	reg    map[Name]taggedReg     // maps variable names to registers
-	label  map[Name]labelWithLine // maps label names to labels
-	height int                    // This is the height of the close stack in this scope
+type regLookupResult uint8
 
-	// Global variable tracking for Lua 5.5
-	globalDecls        map[Name]GlobalDeclType // tracks declared globals in this scope
-	globalWildcardDecl GlobalDeclType          // tracks "global *" or "global<const> *"
+const (
+	regNotFound regLookupResult = iota
+	regFound
+	regShadowedByGlobal
+)
+
+type localBinding struct {
+	reg        Register
+	scopeDepth int
+	entryIndex int
+	isGlobal   bool
 }
 
-func (s lexicalScope) getLabel(name Name) (label Label, line int, ok bool) {
-	ll, ok := s.label[name]
-	if ok {
-		label = ll.Label
-		line = ll.line
-	}
-	return
+type localEntry struct {
+	name       Name
+	reg        Register
+	tags       uint
+	scopeDepth int
 }
 
-// regs returns the scope's registers in register order, so that the code
-// emitted for them doesn't depend on the order of iteration over a map.
-func (s lexicalScope) regs() []taggedReg {
-	regs := make([]taggedReg, 0, len(s.reg))
-	for _, tr := range s.reg {
-		regs = append(regs, tr)
-	}
-	slices.SortFunc(regs, func(x, y taggedReg) int { return cmp.Compare(x.reg, y.reg) })
-	return regs
+type bindingUndo struct {
+	name    Name
+	prev    localBinding
+	hasPrev bool
 }
 
-type taggedReg struct {
-	reg  Register
-	tags uint
+type globalEntry struct {
+	name        Name
+	prevDecl    GlobalDeclType
+	hasPrevDecl bool
+}
+
+type labelEntry struct {
+	name    Name
+	prev    labelWithLine
+	hasPrev bool
 }
 
 type labelWithLine struct {
 	Label
-	line int
+	line       int
+	scopeDepth int
 }
 
-// A lexicalContext maintains nested mappings of names to registers and jump
-// labels corresponding to nested lexical scopes.  It facilitates accessing the
-// register of label associated with a given name at a given point in the code.
-type lexicalContext []lexicalScope
+type lexicalScope struct {
+	localStart       int
+	bindingUndoStart int
+	globalStart      int
+	labelStart       int
+	height           int
+	prevWildcard     GlobalDeclType
+	hasWildcard      bool
+}
 
-// getRegister returns the register associated with the given name if it exists
-// in one of the accessible lexical scopes.  Otherwise it sets ok to false.
-// If an explicit global declaration for the name is found in a more nested scope
-// than any local register, the local is considered shadowed and ok is false.
-// TODO: explain tags.
-func (c lexicalContext) getRegister(name Name, tags uint) (reg Register, ok bool) {
-	for i := len(c) - 1; i >= 0; i-- {
-		// Check for explicit global declaration first - it shadows outer locals
-		if _, hasGlobal := c[i].globalDecls[name]; hasGlobal {
-			return // Global declaration shadows any local in outer scopes
-		}
-		var tr taggedReg
-		tr, ok = c[i].reg[name]
-		if ok {
-			reg = tr.reg
-			if tags != 0 {
-				tr.tags |= tags
-				c[i].reg[name] = tr
-			}
-			break
-		}
+// A lexicalContext maintains nested mappings of names to registers, global
+// declarations, and jump labels corresponding to nested lexical scopes.
+// Active maps provide O(1) lookups while per-scope undo slices restore outer
+// bindings on scope exit.
+type lexicalContext struct {
+	scopes        []lexicalScope
+	localEntries  []localEntry
+	bindingUndos  []bindingUndo
+	globalEntries []globalEntry
+	labelEntries  []labelEntry
+	capturedCount int
+
+	activeBindings map[Name]localBinding
+	activeGlobals  map[Name]GlobalDeclType
+	activeLabels   map[Name]labelWithLine
+	activeWildcard GlobalDeclType
+}
+
+func newLexicalContext() lexicalContext {
+	context := lexicalContext{
+		activeBindings: make(map[Name]localBinding),
+		activeGlobals:  make(map[Name]GlobalDeclType),
+		activeLabels:   make(map[Name]labelWithLine),
+		activeWildcard: NoDeclaredGlobal,
 	}
-	return
+	context.pushNew()
+	return context
+}
+
+// getRegister looks up name in the current function's lexical context.
+// It distinguishes a local binding, an explicit global declaration shadowing
+// outer locals, and an unbound name.
+func (c *lexicalContext) getRegister(name Name, tags uint) (Register, regLookupResult) {
+	binding, ok := c.activeBindings[name]
+	if !ok {
+		return 0, regNotFound
+	}
+	if binding.isGlobal {
+		return 0, regShadowedByGlobal
+	}
+	if tags != 0 && binding.entryIndex >= 0 {
+		entry := &c.localEntries[binding.entryIndex]
+		if entry.tags&regHasUpvalue == 0 && tags&regHasUpvalue != 0 {
+			c.capturedCount++
+		}
+		entry.tags |= tags
+	}
+	return binding.reg, regFound
 }
 
 // getLabel returns the label associated with the given name if it has been
-// defined in one of the accessible scopes, in which case ok is true, otherwise
-// ok is false.
-func (c lexicalContext) getLabel(name Name) (label Label, line int, ok bool) {
-	for i := len(c) - 1; i >= 0; i-- {
-		label, line, ok = c[i].getLabel(name)
-		if ok {
-			return
-		}
-	}
-	return
-}
-
-// addToRoot adds name => reg mapping to the root lexical scope of this context.
-func (c lexicalContext) addToRoot(name Name, reg Register) (ok bool) {
-	ok = len(c) > 0
+// defined in one of the accessible scopes.
+func (c *lexicalContext) getLabel(name Name) (label Label, line int, ok bool) {
+	ll, ok := c.activeLabels[name]
 	if ok {
-		c[0].reg[name] = taggedReg{reg, 0}
+		return ll.Label, ll.line, true
 	}
-	return
+	return 0, 0, false
 }
 
-// addToTop adds name => reg mapping to the topmost lexical scope in this
-// context.
-func (c lexicalContext) addToTop(name Name, reg Register) (ok bool) {
-	ok = len(c) > 0
-	if ok {
-		c[len(c)-1].reg[name] = taggedReg{reg, 0}
-	}
-	return
+func (c *lexicalContext) getLabelWithDepth(name Name) (labelWithLine, bool) {
+	ll, ok := c.activeLabels[name]
+	return ll, ok
 }
 
-// addLabel adds a name => label mapping to the topmost lexical scope in this
-// context.
-func (c lexicalContext) addLabel(name Name, label Label, line int) (ok bool) {
-	ok = len(c) > 0
-	if ok {
-		c[len(c)-1].label[name] = labelWithLine{
-			Label: label,
-			line:  line,
-		}
+// addToRoot caches an upvalue name => reg mapping in the root lexical scope.
+func (c *lexicalContext) addToRoot(name Name, reg Register) bool {
+	if len(c.scopes) == 0 {
+		return false
 	}
-	return
+	c.activeBindings[name] = localBinding{
+		reg:        reg,
+		scopeDepth: 0,
+		entryIndex: -1,
+		isGlobal:   false,
+	}
+	return true
 }
 
-// addHeight increases the height of the topmost lexical scope in this context.
-func (c lexicalContext) addHeight(h int) (ok bool) {
-	ok = len(c) > 0
-	if ok {
-		c[len(c)-1].height += h
+// addToTop adds a name => reg mapping to the topmost lexical scope.
+func (c *lexicalContext) addToTop(name Name, reg Register) bool {
+	if len(c.scopes) == 0 {
+		return false
 	}
-	return ok
+	prev, hasPrev := c.activeBindings[name]
+	depth := len(c.scopes) - 1
+	entryIndex := len(c.localEntries)
+	c.localEntries = append(c.localEntries, localEntry{
+		name:       name,
+		reg:        reg,
+		scopeDepth: depth,
+	})
+	c.bindingUndos = append(c.bindingUndos, bindingUndo{
+		name:    name,
+		prev:    prev,
+		hasPrev: hasPrev,
+	})
+	c.activeBindings[name] = localBinding{
+		reg:        reg,
+		scopeDepth: depth,
+		entryIndex: entryIndex,
+		isGlobal:   false,
+	}
+	return true
 }
 
-func (c lexicalContext) getHeight() int {
-	if len(c) > 0 {
-		return c[len(c)-1].height
+// addLabel adds a name => label mapping to the topmost lexical scope.
+func (c *lexicalContext) addLabel(name Name, label Label, line int) bool {
+	if len(c.scopes) == 0 {
+		return false
+	}
+	prev, hasPrev := c.activeLabels[name]
+	c.labelEntries = append(c.labelEntries, labelEntry{
+		name:    name,
+		prev:    prev,
+		hasPrev: hasPrev,
+	})
+	c.activeLabels[name] = labelWithLine{
+		Label:      label,
+		line:       line,
+		scopeDepth: len(c.scopes) - 1,
+	}
+	return true
+}
+
+// addHeight increases the close stack height of the topmost lexical scope.
+func (c *lexicalContext) addHeight(h int) bool {
+	if len(c.scopes) == 0 {
+		return false
+	}
+	c.scopes[len(c.scopes)-1].height += h
+	return true
+}
+
+func (c *lexicalContext) getHeight() int {
+	if len(c.scopes) > 0 {
+		return c.scopes[len(c.scopes)-1].height
 	}
 	return 0
 }
 
-// declareGlobal adds an explicit global variable declaration to the topmost scope
-func (c lexicalContext) declareGlobal(name Name, declType GlobalDeclType) (ok bool) {
-	ok = len(c) > 0
-	if ok {
-		c[len(c)-1].globalDecls[name] = declType
+// declareGlobal adds an explicit global variable declaration to the topmost scope.
+func (c *lexicalContext) declareGlobal(name Name, declType GlobalDeclType) bool {
+	if len(c.scopes) == 0 {
+		return false
 	}
-	return
+	prevDecl, hasPrevDecl := c.activeGlobals[name]
+	prevBinding, hasPrevBinding := c.activeBindings[name]
+	c.globalEntries = append(c.globalEntries, globalEntry{
+		name:        name,
+		prevDecl:    prevDecl,
+		hasPrevDecl: hasPrevDecl,
+	})
+	c.bindingUndos = append(c.bindingUndos, bindingUndo{
+		name:    name,
+		prev:    prevBinding,
+		hasPrev: hasPrevBinding,
+	})
+	c.activeGlobals[name] = declType
+	c.activeBindings[name] = localBinding{
+		scopeDepth: len(c.scopes) - 1,
+		entryIndex: -1,
+		isGlobal:   true,
+	}
+	return true
 }
 
-// setGlobalWildcard sets the wildcard declaration type in the topmost scope
-func (c lexicalContext) setGlobalWildcard(declType GlobalDeclType) (ok bool) {
-	ok = len(c) > 0
-	if ok {
-		c[len(c)-1].globalWildcardDecl = declType
+// setGlobalWildcard sets the wildcard declaration type in the topmost scope.
+func (c *lexicalContext) setGlobalWildcard(declType GlobalDeclType) bool {
+	if len(c.scopes) == 0 {
+		return false
 	}
-	return
+	top := &c.scopes[len(c.scopes)-1]
+	if !top.hasWildcard {
+		top.prevWildcard = c.activeWildcard
+		top.hasWildcard = true
+	}
+	c.activeWildcard = declType
+	return true
 }
 
-// getGlobalDeclType returns the declaration type for a global variable.
-// It searches from the current scope upward, first checking for explicit declarations,
-// then checking for wildcard declarations.
-// - Returns MutableGlobal by default if NO global declarations exist at all (legacy Lua 5.4 behavior)
-// - Returns NoDeclaredGlobal if global declarations exist but this variable is not declared
-func (c lexicalContext) getGlobalDeclType(name Name) GlobalDeclType {
-	hasAnyGlobalDecls := false
-
-	// First pass: check for explicit declarations from current scope upward
-	for i := len(c) - 1; i >= 0; i-- {
-		globalDecls := c[i].globalDecls
-		if declType, ok := globalDecls[name]; ok {
-			return declType
-		}
-		// Track if we've seen any explicit global declarations
-		if len(globalDecls) > 0 {
-			hasAnyGlobalDecls = true
-		}
-	}
-
-	// Second pass: check for wildcard declarations from current scope upward
-	for i := len(c) - 1; i >= 0; i-- {
-		if c[i].globalWildcardDecl != NoDeclaredGlobal {
-			return c[i].globalWildcardDecl
-		}
-	}
-
-	// If we've seen any global declarations but none matched, return NoDeclaredGlobal
-	if hasAnyGlobalDecls {
-		return NoDeclaredGlobal
-	}
-
-	// Default: no global declarations at all = mutable global allowed (legacy Lua 5.4 behavior)
-	return MutableGlobal | LegacyGlobal
+func (c *lexicalContext) getExplicitGlobalDecl(name Name) (declType GlobalDeclType, found bool, hasAny bool) {
+	declType, found = c.activeGlobals[name]
+	hasAny = len(c.activeGlobals) > 0
+	return declType, found, hasAny
 }
 
-// pushNew returns a new LexicalContext that extends the receiver with a new
-// blank lexical scope.
-func (c lexicalContext) pushNew() lexicalContext {
-	return append(c, lexicalScope{
-		reg:                make(map[Name]taggedReg),
-		label:              make(map[Name]labelWithLine),
-		height:             c.top().height,
-		globalDecls:        make(map[Name]GlobalDeclType),
-		globalWildcardDecl: NoDeclaredGlobal,
+func (c *lexicalContext) getWildcardGlobalDecl() GlobalDeclType {
+	return c.activeWildcard
+}
+
+// pushNew opens a new nested lexical scope.
+func (c *lexicalContext) pushNew() {
+	c.scopes = append(c.scopes, lexicalScope{
+		localStart:       len(c.localEntries),
+		bindingUndoStart: len(c.bindingUndos),
+		globalStart:      len(c.globalEntries),
+		labelStart:       len(c.labelEntries),
+		height:           c.getHeight(),
 	})
 }
 
-// pop returns a new LexicalContext that has the topmost lexical scope missing,
-// and also returns that topmost scope.
-func (c lexicalContext) pop() (lexicalContext, lexicalScope) {
-	if len(c) == 0 {
-		return c, lexicalScope{}
-	}
-	return c[:len(c)-1], c[len(c)-1]
-}
-
-// top returns the topmost lexical scope in the context.
-func (c lexicalContext) top() lexicalScope {
-	if len(c) > 0 {
-		return c[len(c)-1]
-	}
-	return lexicalScope{}
-}
-
-func (c lexicalContext) dump() {
-	for i, ns := range c {
-		fmt.Printf("NS %d:\n", i)
-		for name, tr := range ns.reg {
-			fmt.Printf("  %s: %s\n", name, tr.reg)
+// capturedRegsInRange returns the captured registers in localEntries[start:end]
+// sorted in ascending register order so emitted code is deterministic.
+func (c *lexicalContext) capturedRegsInRange(start, end int) []Register {
+	var regs []Register
+	for i := start; i < end; i++ {
+		if c.localEntries[i].tags&regHasUpvalue != 0 {
+			regs = append(regs, c.localEntries[i].reg)
 		}
-		// TODO: dump labels
+	}
+	if len(regs) > 1 {
+		slices.Sort(regs)
+	}
+	return regs
+}
+
+// pop closes the topmost lexical scope and restores active bindings.
+func (c *lexicalContext) pop() (prevHeight int, oldHeight int, clearedRegs []Register) {
+	if len(c.scopes) == 0 {
+		panic("Cannot pop empty context")
+	}
+	top := c.scopes[len(c.scopes)-1]
+	oldHeight = top.height
+	if len(c.scopes) > 1 {
+		prevHeight = c.scopes[len(c.scopes)-2].height
+	}
+	if c.capturedCount > 0 {
+		clearedRegs = c.capturedRegsInRange(top.localStart, len(c.localEntries))
+		c.capturedCount -= len(clearedRegs)
+	}
+	for i := len(c.bindingUndos) - 1; i >= top.bindingUndoStart; i-- {
+		undo := c.bindingUndos[i]
+		if undo.hasPrev {
+			c.activeBindings[undo.name] = undo.prev
+		} else {
+			delete(c.activeBindings, undo.name)
+		}
+	}
+	for i := len(c.globalEntries) - 1; i >= top.globalStart; i-- {
+		entry := c.globalEntries[i]
+		if entry.hasPrevDecl {
+			c.activeGlobals[entry.name] = entry.prevDecl
+		} else {
+			delete(c.activeGlobals, entry.name)
+		}
+	}
+	for i := len(c.labelEntries) - 1; i >= top.labelStart; i-- {
+		entry := c.labelEntries[i]
+		if entry.hasPrev {
+			c.activeLabels[entry.name] = entry.prev
+		} else {
+			delete(c.activeLabels, entry.name)
+		}
+	}
+	if top.hasWildcard {
+		c.activeWildcard = top.prevWildcard
+	}
+	c.localEntries = c.localEntries[:top.localStart]
+	c.bindingUndos = c.bindingUndos[:top.bindingUndoStart]
+	c.globalEntries = c.globalEntries[:top.globalStart]
+	c.labelEntries = c.labelEntries[:top.labelStart]
+	c.scopes = c.scopes[:len(c.scopes)-1]
+	return prevHeight, oldHeight, clearedRegs
+}
+
+func (c *lexicalContext) dump() {
+	for i := range c.scopes {
+		fmt.Printf("NS %d:\n", i)
+		start := c.scopes[i].localStart
+		end := len(c.localEntries)
+		if i+1 < len(c.scopes) {
+			end = c.scopes[i+1].localStart
+		}
+		for j := start; j < end; j++ {
+			entry := c.localEntries[j]
+			fmt.Printf("  %s: %s\n", entry.name, entry.reg)
+		}
 	}
 }

@@ -102,6 +102,7 @@ func scanLong(comment bool) stateFn {
 				break OpeningLoop
 			default:
 				if comment {
+					l.backup()
 					l.ignore()
 					return scanShortComment
 				}

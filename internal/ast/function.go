@@ -17,10 +17,6 @@ var _ ExpNode = Function{}
 
 // NewFunction returns a Function instance built from the given arguments.
 func NewFunction(startTok, endTok *token.Token, parList ParList, body BlockStat) Function {
-	// Make sure we return at the end of the function
-	if body.Return == nil {
-		body.Return = []ExpNode{}
-	}
 	return Function{
 		Location: LocFromTokens(startTok, endTok),
 		ParList:  parList,
