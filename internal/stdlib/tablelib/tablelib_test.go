@@ -165,14 +165,24 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 		table.sort(outer, nestedComparator)
 		assert(outer[1] == 1 and outer[2] == 2 and nestedDepth == 20)
 
-		-- Two-element list where only one entry defines __lt must still sort.
-		local plainEntry = { rank = 2 }
-		local metaEntry = setmetatable({ rank = 1 }, {
+		-- Two-element and three-element lists where a plain entry lacks __lt
+		-- must still sort when other entries define __lt.
+		local rankMeta = {
 			__lt = function(x, y) return x.rank < y.rank end,
-		})
+		}
+		local plainEntry = { rank = 2 }
+		local metaEntry = setmetatable({ rank = 1 }, rankMeta)
 		local pair = { plainEntry, metaEntry }
 		table.sort(pair)
 		assert(pair[1].rank == 1 and pair[2].rank == 2)
+
+		local triple = {
+			setmetatable({ rank = 3 }, rankMeta),
+			{ rank = 2 },
+			setmetatable({ rank = 1 }, rankMeta),
+		}
+		table.sort(triple)
+		assert(triple[1].rank == 1 and triple[2].rank == 2 and triple[3].rank == 3)
 		return true
 	`)
 	ok, valid := result.First().AsBool()
@@ -283,6 +293,31 @@ func TestSortCorrectnessAndQuota(t *testing.T) {
 		MaxMemoryBytes:    1 << 20,
 	})
 	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+
+	// In-place sorting of a prebuilt table with index 5 in the hash part must
+	// update existing slots without growing the array and exhausting tight memory.
+	runtime := rt.New(io.Discard)
+	base.Load(runtime, runtime.GlobalEnv())
+	tablePkg := tablelib.Load(runtime)
+	prebuilt := rt.NewTable()
+	prebuilt.Set(rt.IntValue(5), rt.IntValue(0))
+	for index := int64(1); index <= 4; index++ {
+		prebuilt.Set(rt.IntValue(index), rt.IntValue(index))
+	}
+	sortFn := tablePkg.Get(rt.StringValue("sort"))
+	_, err = runtime.MainThread().CallContext(rt.RuntimeContextDef{
+		HardLimits: rt.RuntimeResources{
+			Cpu:    10_000,
+			Memory: 256,
+		},
+	}, func() error {
+		_, callErr := rt.Call1(runtime.MainThread(), sortFn, rt.TableValue(prebuilt))
+		return callErr
+	})
+	require.NoError(t, err)
+	for index := int64(1); index <= 5; index++ {
+		assert.Equal(t, index-1, prebuilt.Get(rt.IntValue(index)).AsInt())
+	}
 }
 
 func TestUnpackBoundaryAndOptionalNil(t *testing.T) {

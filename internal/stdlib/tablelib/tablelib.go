@@ -363,10 +363,19 @@ func (s *tableSorter) get(index int) (rt.Value, error) {
 }
 
 func (s *tableSorter) set(index int, value rt.Value) error {
+	key := rt.IntValue(int64(index + 1))
 	if s.table != nil && s.table.Metatable() == nil {
-		return s.thread.SetTableCheck(s.table, rt.IntValue(int64(index+1)), value)
+		if !s.table.IsFrozen() {
+			s.thread.RequireCPU(1)
+			if s.table.Reset(key, value) {
+				return nil
+			}
+			s.thread.RequireMem(s.table.Set(key, value))
+			return nil
+		}
+		return s.thread.SetTableCheck(s.table, key, value)
 	}
-	return rt.SetIndex(s.thread, s.tableValue, rt.IntValue(int64(index+1)), value)
+	return rt.SetIndex(s.thread, s.tableValue, key, value)
 }
 
 func (s *tableSorter) swap(first, second int) error {
@@ -445,15 +454,25 @@ func (s *tableSorter) partition(low, high int) (int, error) {
 	for {
 		for {
 			left++
+			if left == pivotIndex {
+				// Avoid comparing the pivot with itself so plain entries without __lt
+				// remain sortable against entries that provide __lt; verify the high
+				// sentinel instead.
+				smaller, err := s.less(high, pivotIndex)
+				if err != nil {
+					return 0, err
+				}
+				if smaller {
+					return 0, errInvalidOrder
+				}
+				break
+			}
 			smaller, err := s.less(left, pivotIndex)
 			if err != nil {
 				return 0, err
 			}
 			if !smaller {
 				break
-			}
-			if left == pivotIndex {
-				return 0, errInvalidOrder
 			}
 		}
 		for {

@@ -198,6 +198,36 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	total, okInt := tailResult.First().AsInt()
 	require.True(t, okInt)
 	assert.Equal(t, int64(7), total)
+
+	// Repeated pairs calls whose __pairs returns fewer than 4 values must not
+	// leak memory charges for unused normalizer result slots.
+	leakChunk, err := luascript.Compile("pairs_mem.lua", []byte(`
+		local shortProxy = setmetatable({}, {
+			__pairs = function(self)
+				return next, self
+			end,
+		})
+		for i = 1, 2000 do
+			pairs(shortProxy)
+		end
+		return true
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	tightVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 500_000,
+			MaxMemoryBytes:    16 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	leakResult, err := tightVM.Eval(leakChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	leakOK, okBool := leakResult.First().AsBool()
+	require.True(t, okBool)
+	assert.True(t, leakOK)
 }
 
 func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {

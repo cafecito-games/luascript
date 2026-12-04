@@ -1,8 +1,17 @@
 package base
 
-import rt "github.com/cafecito-games/luascript/internal/runtime"
+import (
+	"unsafe"
+
+	rt "github.com/cafecito-games/luascript/internal/runtime"
+)
 
 func pairsNormalizer(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	// NewGoCont charges 4 Value slots while GoCont.RunInThread only releases
+	// c.NArgs() slots; release the unused slots so memory accounting stays balanced.
+	if unused := 4 - c.NArgs(); unused > 0 {
+		t.ReleaseArrSize(unsafe.Sizeof(rt.Value{}), unused)
+	}
 	next := c.Next()
 	var results [4]rt.Value
 	for index := 0; index < 4 && index < c.NArgs(); index++ {
