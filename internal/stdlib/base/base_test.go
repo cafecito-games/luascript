@@ -160,6 +160,44 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	ok, valid := result.First().AsBool()
 	require.True(t, valid)
 	assert.True(t, ok)
+
+	// Deep tail delegation through __pairs (> 1000 hops) must not overflow the stack.
+	chunk, err := luascript.Compile("pairs_tail.lua", []byte(`
+		local remaining = 1100
+		local proxy
+		proxy = setmetatable({}, {
+			__pairs = function(self)
+				if remaining == 0 then
+					return next, { 7 }
+				end
+				remaining = remaining - 1
+				return pairs(self)
+			end,
+		})
+		assert(select("#", pairs(proxy)) == 4)
+		remaining = 1100
+		local total = 0
+		for _, v in pairs(proxy) do
+			total = total + v
+		end
+		return total
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 1_000_000,
+			MaxMemoryBytes:    16 << 20,
+		},
+	})
+	require.NoError(t, err)
+
+	tailResult, err := vm.Eval(chunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	total, okInt := tailResult.First().AsInt()
+	require.True(t, okInt)
+	assert.Equal(t, int64(7), total)
 }
 
 func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {

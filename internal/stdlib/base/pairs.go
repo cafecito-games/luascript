@@ -2,6 +2,18 @@ package base
 
 import rt "github.com/cafecito-games/luascript/internal/runtime"
 
+func pairsNormalizer(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	next := c.Next()
+	var results [4]rt.Value
+	for index := 0; index < 4 && index < c.NArgs(); index++ {
+		results[index] = c.Arg(index)
+	}
+	t.Push(next, results[0], results[1], results[2], results[3])
+	return next, nil
+}
+
+var pairsNormalizerGoFunc = rt.NewGoFunction(pairsNormalizer, "pairs", 4, false, rt.NoYieldAcross)
+
 func pairs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
@@ -9,18 +21,16 @@ func pairs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	collection := c.Arg(0)
 	next := c.Next()
 	if pairsMeta := rt.RawGet(t.RawMetatable(collection), pairsMetaName); !pairsMeta.IsNil() {
-		var results [4]rt.Value
-		termination := rt.NewTermination(c, results[:], nil)
-		metaCont, err := rt.Continue(t, pairsMeta, termination)
+		resultCont := next
+		if existing, ok := next.(*rt.GoCont); !ok || existing.GoFunction != pairsNormalizerGoFunc {
+			resultCont = rt.NewGoCont(t, pairsNormalizerGoFunc, next)
+		}
+		metaCont, err := rt.Continue(t, pairsMeta, resultCont)
 		if err != nil {
 			return nil, err
 		}
 		t.Push1(metaCont, collection)
-		if err := t.RunContinuation(metaCont); err != nil {
-			return nil, err
-		}
-		t.Push(next, termination.Get(0), termination.Get(1), termination.Get(2), termination.Get(3))
-		return next, nil
+		return metaCont, nil
 	}
 	t.Push(next, rt.FunctionValue(nextGoFunc), collection, rt.NilValue, rt.NilValue)
 	return next, nil

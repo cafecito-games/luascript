@@ -246,8 +246,9 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		if destinationStart > math.MaxInt64-offset {
 			return nil, errors.New("destination would wrap around")
 		}
-		if destinationStart > sourceStart && destinationStart <= sourceEnd && destinationValue.Equals(sourceValue) {
-			// Move in descending order to avoid overwriting unread elements.
+		if destinationStart > sourceStart {
+			// Move in descending order to avoid overwriting unread elements even when
+			// source and destination are distinct proxies over shared backing storage.
 			destinationEnd := destinationStart + offset
 			for sourceEnd >= sourceStart {
 				// rt.Index and rt.SetIndex charge CPU on every iteration.
@@ -613,12 +614,14 @@ func sortf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if hasComparator {
 		sorter.termination = rt.NewTerminationWith(c, 1, false)
 	}
-	reflexive, err := sorter.less(0, 0)
-	if err != nil {
-		return nil, err
-	}
-	if reflexive {
-		return nil, errInvalidOrder
+	if hasComparator {
+		reflexive, err := sorter.less(0, 0)
+		if err != nil {
+			return nil, err
+		}
+		if reflexive {
+			return nil, errInvalidOrder
+		}
 	}
 	maxDepth := 2 * bits.Len(uint(size))
 	if err := sorter.sortRange(0, size-1, maxDepth); err != nil {

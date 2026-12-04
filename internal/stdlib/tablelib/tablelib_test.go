@@ -164,6 +164,15 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 		local outer = {2, 1}
 		table.sort(outer, nestedComparator)
 		assert(outer[1] == 1 and outer[2] == 2 and nestedDepth == 20)
+
+		-- Two-element list where only one entry defines __lt must still sort.
+		local plainEntry = { rank = 2 }
+		local metaEntry = setmetatable({ rank = 1 }, {
+			__lt = function(x, y) return x.rank < y.rank end,
+		})
+		local pair = { plainEntry, metaEntry }
+		table.sort(pair)
+		assert(pair[1].rank == 1 and pair[2].rank == 2)
 		return true
 	`)
 	ok, valid := result.First().AsBool()
@@ -433,6 +442,18 @@ func TestOptionalNilInConcatAndMove(t *testing.T) {
 		})
 		assert(table.move(proxy2, 1, 1, 1) == proxy2)
 		assert(rawget(proxy2, 1) == 11)
+
+		-- Overlapping move across distinct proxies sharing backing storage and __eq.
+		local shared = {10, 20, 30}
+		local sharedMeta = {
+			__index = function(_, key) return shared[key] end,
+			__newindex = function(_, key, value) shared[key] = value end,
+			__eq = function() return true end,
+		}
+		local srcProxy = setmetatable({}, sharedMeta)
+		local dstProxy = setmetatable({}, sharedMeta)
+		assert(table.move(srcProxy, 1, 2, 2, dstProxy) == dstProxy)
+		assert(shared[1] == 10 and shared[2] == 10 and shared[3] == 20)
 		return true
 	`)
 	ok, valid := result.First().AsBool()
