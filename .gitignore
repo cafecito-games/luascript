@@ -22,3 +22,5 @@ mem.out
 .vscode/
 *.swp
 *.swo
+
+.worktrees/
