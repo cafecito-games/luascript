@@ -46,7 +46,7 @@ jobs:
       # entry, and falling back to an older go.sum's modules would make it save
       # that older set alongside the current one, growing the entry on every
       # dependency change.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: go-mod-cache
         with:
           path: ~/go/pkg/mod
@@ -55,7 +55,7 @@ jobs:
       # Restored on every run, saved only from main: a pull request reuses the
       # default branch's warm build cache without spending the repository's
       # cache budget on an entry nobody else will read.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-build-vet-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -91,7 +91,7 @@ jobs:
       # go.sum alone, so every job and both workflows read it, and a go.sum
       # change that so far exists only on a branch would otherwise leave every
       # job downloading the module set cold on every push to that branch.
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: >-
           always() && steps.go-mod-download.outcome == 'success'
           && steps.go-mod-cache.outputs.cache-hit != 'true'
@@ -104,7 +104,7 @@ jobs:
       # The key carries the commit, so each push to main writes a fresh entry
       # rather than hitting its own primary key and keeping a stale one forever.
       # always() so a failing step still publishes the compilation it paid for.
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         # A key another run already reserved must never fail main's checks.
         continue-on-error: true
@@ -128,7 +128,7 @@ jobs:
       # Shared with every other job; see build-vet. This job never saves the
       # entry, so it can fall back to an older go.sum's modules and download
       # only the difference instead of the whole set.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
@@ -137,7 +137,7 @@ jobs:
       # Its own entry rather than a shared key, falling back to build-vet's,
       # which already holds the dependencies' object code, when this job has no
       # history of its own.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-race-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -161,7 +161,7 @@ jobs:
       - name: Test (race)
         run: task test:race
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         # A key another run already reserved must never fail main's checks.
         continue-on-error: true
@@ -183,13 +183,13 @@ jobs:
           cache: false
 
       # Shared with every other job; see build-vet.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-lint-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -220,7 +220,7 @@ jobs:
       - name: Lint
         run: task lint
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         # A key another run already reserved must never fail main's checks.
         continue-on-error: true
@@ -242,7 +242,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"

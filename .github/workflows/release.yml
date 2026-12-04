@@ -46,13 +46,13 @@ jobs:
       # pr-checks.yml for why they cannot be restored as one. This job saves
       # neither, so the module restore falls back to an older go.sum's modules
       # rather than letting the release gate go cold on a dependency change.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
           key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
           restore-keys: go-mod-${{ runner.os }}-
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
           key: go-build-${{ runner.os }}-build-vet-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
@@ -164,7 +164,7 @@ jobs:
             echo "Commit: \`${head_sha}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
