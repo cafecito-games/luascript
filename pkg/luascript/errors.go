@@ -22,6 +22,8 @@ var (
 	ErrNotCallable = errors.New("luascript: chunk did not return a function")
 	// ErrNestingTooDeep is returned when a Go or Lua value exceeds the maximum nesting depth.
 	ErrNestingTooDeep = errors.New("luascript: value nesting depth exceeded")
+	// ErrUnsupportedValue is returned when strict marshaling cannot represent a Lua value without loss.
+	ErrUnsupportedValue = errors.New("luascript: unsupported Lua value")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.
@@ -46,6 +48,21 @@ func (compileErr *CompileError) Error() string {
 type RuntimeError struct {
 	Message   string
 	Traceback string
+}
+
+// HostArgumentError reports a Lua argument that could not cross the strict host callback boundary.
+type HostArgumentError struct {
+	Function string
+	Index    int
+	Err      error
+}
+
+func (argErr *HostArgumentError) Error() string {
+	return fmt.Sprintf("%s argument %d: %v", argErr.Function, argErr.Index, argErr.Err)
+}
+
+func (argErr *HostArgumentError) Unwrap() error {
+	return argErr.Err
 }
 
 func (runtimeErr *RuntimeError) Error() string {

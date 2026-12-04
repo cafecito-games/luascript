@@ -50,6 +50,11 @@ type Error struct {
 }
 
 func (e Error) Error() string {
+	return fmt.Sprintf("%d:%d: %s", e.Got.Line, e.Got.Column, e.Description())
+}
+
+// Description reports the parse failure without the source coordinates.
+func (e Error) Description() string {
 	expected := e.Expected
 	if e.Message != "" {
 		expected = e.Message
@@ -68,7 +73,7 @@ func (e Error) Error() string {
 	} else {
 		tok = luastrings.Quote(string(e.Got.Lit), '\'')
 	}
-	return fmt.Sprintf("%d:%d: %s near %s", e.Got.Line, e.Got.Column, expected, tok)
+	return fmt.Sprintf("%s near %s", expected, tok)
 }
 
 // ParseExp takes in a function that returns tokens and builds an ExpNode for it

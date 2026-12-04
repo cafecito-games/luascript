@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
@@ -21,79 +26,234 @@ func main() {
 }
 
 func run(arguments []string) int {
-	flags := flag.NewFlagSet("luascript", flag.ContinueOnError)
+	return runCLI(arguments, os.Stdin, os.Stdout, os.Stderr)
+}
 
-	defaults := luascript.DefaultLimits()
-	expression := flags.String("e", "", "Lua source string to execute")
-	maxSourceBytes := flags.Int("max-source-bytes", defaults.MaxSourceBytes, "Maximum Lua source size in bytes")
-	maxExecutionUnits := flags.Uint64("max-execution-units", defaults.MaxExecutionUnits, "Maximum metered execution units")
-	maxMemoryBytes := flags.Uint64("max-memory-bytes", defaults.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
-	reservedGlobal := flags.Bool("reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
-	showVersion := flags.Bool("version", false, "Print version information and exit")
+type options struct {
+	expression     string
+	limits         luascript.Limits
+	reservedGlobal bool
+	json           bool
+	version        bool
+	casesPath      string
+}
 
+func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
+	command, arguments, legacy := selectCommand(arguments)
+	report := newReport(command)
+	var flagOutput bytes.Buffer
+	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
+	flags.SetOutput(&flagOutput)
+	opts := options{limits: luascript.DefaultLimits()}
+	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
+	if command != "describe" {
+		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
+		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
+		flags.BoolVar(&opts.reservedGlobal, "reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
+	}
+	if command == "run" || command == "test" {
+		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
+		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
+	}
+	if command == "test" {
+		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
+	}
+	if legacy {
+		flags.BoolVar(&opts.version, "version", false, "Print version information and exit")
+	}
+	flags.Usage = func() {
+		fmt.Fprintln(&flagOutput, usageText(command, legacy))
+		flags.PrintDefaults()
+	}
+
+	var jsonRequested bool
+	if !legacy {
+		arguments, jsonRequested = intersperseFlags(flags, arguments)
+	}
 	if err := flags.Parse(arguments); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			if _, err := io.Copy(output, &flagOutput); err != nil {
+				_, _ = fmt.Fprintf(stderr, "luascript: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		report.fail("usage", "", err)
+		return renderReport(report, opts.json || jsonRequested, 2, output, stderr)
+	}
+	if opts.version {
+		printVersion(output)
+		return 0
+	}
+	if command == "describe" {
+		if flags.NArg() != 0 {
+			report.fail("usage", "", errors.New("describe takes no positional arguments"))
+			return renderReport(report, opts.json, 2, output, stderr)
+		}
+		report.Capabilities = describe()
+		return renderReport(report, opts.json, 0, output, stderr)
+	}
+
+	exitCode := execute(command, opts, flags, legacy, input, &report)
+	return renderReport(report, opts.json, exitCode, output, stderr)
+}
+
+func selectCommand(arguments []string) (command string, remaining []string, legacy bool) {
+	if len(arguments) > 0 {
+		switch arguments[0] {
+		case "run", "check", "test", "describe":
+			return arguments[0], arguments[1:], false
+		}
+	}
+	return "run", arguments, true
+}
+
+func usageText(command string, legacy bool) string {
+	if legacy {
+		return "Usage: luascript [flags] <script.lua | ->\n" +
+			"       luascript [flags] -e <source>\n" +
+			"       luascript <run | check | test | describe> --help"
+	}
+	switch command {
+	case "describe":
+		return "Usage: luascript describe [--json]"
+	case "test":
+		return "Usage: luascript test [flags] <script.lua | -> --cases <cases.json | ->"
+	default:
+		return fmt.Sprintf("Usage: luascript %s [flags] <script.lua | ->\n       luascript %s [flags] -e <source>", command, command)
+	}
+}
+
+// The flag package stops at the first operand. Move flags and their values
+// ahead of operands for subcommands while respecting the '--' delimiter.
+func intersperseFlags(flags *flag.FlagSet, arguments []string) ([]string, bool) {
+	var reordered, operands []string
+	var jsonRequested bool
+	for i := 0; i < len(arguments); i++ {
+		arg := arguments[i]
+		if arg == "--" {
+			operands = append(operands, arguments[i+1:]...)
+			break
+		}
+		if arg == "-" || !strings.HasPrefix(arg, "-") {
+			operands = append(operands, arg)
+			continue
+		}
+		reordered = append(reordered, arg)
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if name == "json" {
+			if hasValue {
+				jsonRequested, _ = strconv.ParseBool(value)
+			} else {
+				jsonRequested = true
+			}
+		}
+		if option := flags.Lookup(name); option != nil && !hasValue {
+			if boolean, ok := option.Value.(interface{ IsBoolFlag() bool }); !ok || !boolean.IsBoolFlag() {
+				if i+1 == len(arguments) {
+					return reordered, jsonRequested
+				}
+				i++
+				reordered = append(reordered, arguments[i])
+			}
+		}
+	}
+	if len(operands) == 0 {
+		return reordered, jsonRequested
+	}
+	return append(append(reordered, "--"), operands...), jsonRequested
+}
+
+func execute(command string, opts options, flags *flag.FlagSet, legacy bool, input io.Reader, report *commandReport) int {
+	report.Limits = limitsReport(opts.limits)
+	if err := opts.limits.Validate(); err != nil {
+		report.fail("invalid_limits", "", err)
 		return 2
 	}
 
-	if *showVersion {
-		printVersion(os.Stdout)
-		return 0
-	}
-
-	chunkName, source, err := loadSource(*expression, flags.Args())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "luascript: %v\n", err)
-		return 1
-	}
-
-	limits := luascript.Limits{
-		MaxSourceBytes:    *maxSourceBytes,
-		MaxExecutionUnits: *maxExecutionUnits,
-		MaxMemoryBytes:    *maxMemoryBytes,
-	}
-
-	chunk, err := luascript.Compile(chunkName, source, luascript.CompileOptions{
-		MaxSourceBytes: limits.MaxSourceBytes,
-		ReservedGlobal: *reservedGlobal,
+	var expressionSet bool
+	flags.Visit(func(option *flag.Flag) {
+		if option.Name == "e" {
+			expressionSet = true
+		}
 	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "luascript: compile error: %v\n", err)
-		return 1
+	paths := flags.Args()
+	if !legacy && (len(paths) > 1 || (expressionSet && len(paths) > 0)) {
+		report.fail("usage", "", errors.New("provide exactly one script path, - for stdin, or -e <source>"))
+		return 2
+	}
+	if !expressionSet && len(paths) == 0 {
+		report.fail("usage", "", errors.New("provide a script path, - for stdin, or -e <source>"))
+		if legacy {
+			return 1
+		}
+		return 2
 	}
 
-	instance, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "luascript: %v\n", err)
-		return 1
+	var path string
+	if len(paths) > 0 {
+		path = paths[0]
 	}
-
-	result, err := instance.Eval(chunk, luascript.CallOptions{})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "luascript: runtime error: %v\n", err)
-		return 1
-	}
-
-	for _, value := range result.Values {
-		switch value.Kind() {
-		case luascript.KindNil:
-			fmt.Println("nil")
-		case luascript.KindBool:
-			val, _ := value.AsBool()
-			fmt.Println(val)
-		case luascript.KindInt:
-			val, _ := value.AsInt()
-			fmt.Println(val)
-		case luascript.KindFloat:
-			val, _ := value.AsFloat()
-			fmt.Println(val)
-		case luascript.KindString:
-			val, _ := value.AsString()
-			fmt.Println(val)
-		default:
-			fmt.Println(value.Kind())
+	if command == "test" {
+		if opts.casesPath == "" {
+			report.fail("usage", "", errors.New("test requires --cases <cases.json>"))
+			return 2
+		}
+		if !expressionSet && path == "-" && opts.casesPath == "-" {
+			report.fail("usage", "", errors.New("stdin can supply either Lua source or test cases"))
+			return 2
 		}
 	}
+	name, source, err := loadSource(input, path, opts.expression, expressionSet, opts.limits.MaxSourceBytes)
+	if err != nil {
+		report.fail("read_source", name, err)
+		return 1
+	}
+	report.Source = &sourceReport{File: name, Bytes: len(source)}
+	chunk, err := luascript.Compile(name, source, luascript.CompileOptions{
+		MaxSourceBytes: opts.limits.MaxSourceBytes,
+		ReservedGlobal: opts.reservedGlobal,
+	})
+	if err != nil {
+		report.fail("compile_error", name, err)
+		return 1
+	}
+	switch command {
+	case "check":
+		return 0
+	case "test":
+		return executeTests(input, opts, chunk, report)
+	default:
+		return executeRun(chunk, opts, report)
+	}
+}
 
+func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int {
+	newVM := luascript.NewVM
+	if opts.json {
+		newVM = luascript.NewStrictVM
+	}
+	instance, err := newVM(luascript.VMOptions{Limits: opts.limits})
+	if err != nil {
+		report.fail("runtime_error", chunk.Name(), err)
+		return 1
+	}
+	result, err := instance.Eval(chunk, luascript.CallOptions{})
+	report.Usage = usageReport(result.Usage)
+	if err != nil {
+		report.fail("runtime_error", chunk.Name(), err)
+		return 1
+	}
+	if !opts.json {
+		report.plainValues = result.Values
+		return 0
+	}
+	returns, err := encodeValues(result.Values)
+	if err != nil {
+		report.fail("unsupported_value", chunk.Name(), err)
+		return 1
+	}
+	report.Returns = &returns
 	return 0
 }
 
@@ -101,17 +261,59 @@ func printVersion(output io.Writer) {
 	_, _ = fmt.Fprintf(output, "luascript %s (commit %s, built %s)\n", version, commit, date)
 }
 
-func loadSource(expression string, positional []string) (string, []byte, error) {
-	if expression != "" {
+func loadSource(input io.Reader, path, expression string, expressionSet bool, limit int) (string, []byte, error) {
+	if expressionSet {
+		if len(expression) > limit {
+			return "<expr>", nil, sourceTooLarge(limit)
+		}
 		return "<expr>", []byte(expression), nil
 	}
-	if len(positional) == 0 {
-		return "", nil, fmt.Errorf("provide a script path or -e <source>")
+	if path == "-" {
+		source, err := readSource(input, limit)
+		return "<stdin>", source, err
 	}
-	path := positional[0]
-	source, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
-		return "", nil, err
+		return path, nil, err
 	}
-	return path, source, nil
+	defer func() { _ = file.Close() }()
+	source, err := readSource(file, limit)
+	return path, source, err
+}
+
+func readSource(input io.Reader, limit int) ([]byte, error) {
+	reader := &io.LimitedReader{R: input, N: int64(limit)}
+	source, err := io.ReadAll(reader)
+	if err != nil || reader.N > 0 {
+		return source, err
+	}
+	// Probe one more byte without overflowing limit+1 or buffering excess source.
+	var probe [1]byte
+	n, err := io.ReadFull(input, probe[:])
+	if n != 0 {
+		return nil, sourceTooLarge(limit)
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return source, err
+}
+
+func sourceTooLarge(limit int) error {
+	return fmt.Errorf("%w: limit %d bytes", luascript.ErrSourceTooLarge, limit)
+}
+
+func renderReport(report commandReport, asJSON bool, exitCode int, output, stderr io.Writer) int {
+	if asJSON {
+		if err := json.NewEncoder(output).Encode(report); err != nil {
+			_, _ = fmt.Fprintf(stderr, "luascript: writing report: %v\n", err)
+			return 1
+		}
+		return exitCode
+	}
+	if err := report.writeText(output, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "luascript: writing report: %v\n", err)
+		return 1
+	}
+	return exitCode
 }

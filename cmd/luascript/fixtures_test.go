@@ -1,0 +1,122 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
+	script := `return function(ctx, args)
+		previous = (previous or 0) + 1
+		if ctx.hp < args.retreat_hp and ctx.retreat(ctx.hp, nil, args.opts) then
+			return status, previous, nil
+		end
+		return "failure", previous, nil
+	end`
+	const fixtures = `{"cases":[
+		{"name":"low HP","globals":{"status":"running"},
+		 "args":[{"hp":20,"retreat":{"$mock":"retreat"}},{"retreat_hp":30,"opts":[true]}],
+		 "calls":[{"mock":"retreat","args":[20,null,[true]],"returns":[true],
+		           "execution_units":150,"memory_bytes":1000}],
+		 "returns":["running",1,null]},
+		{"name":"healthy","args":[{"hp":80,"retreat":{"$mock":"retreat"}},{"retreat_hp":30}],
+		 "returns":["failure",1,null]},
+		{"name":"quota at callback","limits":{"execution_units":50},
+		 "args":[{"hp":20,"retreat":{"$mock":"retreat"}},{"retreat_hp":30,"opts":[true]}],
+		 "calls":[{"mock":"retreat","args":[20,null,[true]],"execution_units":100}],
+		 "error":"execution_limit_exceeded"}
+	]}`
+	path := filepath.Join(t.TempDir(), "cases.json")
+	require.NoError(t, os.WriteFile(path, []byte(fixtures), 0o600))
+	result := invokeJSON(t, script, "test", "-", "--cases", path)
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 3)
+	low, healthy, quota := result.Cases[0], result.Cases[1], result.Cases[2]
+	assert.Equal(t, "low HP", low.Name)
+	assert.GreaterOrEqual(t, low.Usage.ExecutionUnits, healthy.Usage.ExecutionUnits+150)
+	assert.GreaterOrEqual(t, low.Usage.MemoryBytes, healthy.Usage.MemoryBytes+1000)
+	assert.Equal(t, uint64(50), quota.Limits.ExecutionUnits)
+	require.NotNil(t, quota.Error)
+	assert.Equal(t, "execution_limit_exceeded", quota.Error.Code)
+}
+
+func TestFixturesReportMultipleFailuresAndContinue(t *testing.T) {
+	script := `return function(first, second, mode)
+		if mode == "wrong order" then pcall(second, "hello")
+		elseif mode == "unexpected" then pcall(first)
+		elseif mode == "wrong args" then pcall(first, 1.0)
+		elseif mode == "invalid args" then pcall(first, function() end) end
+		return 1
+	end`
+	fixtures := `{"cases":[
+		{"name":"wrong order","args":[{"$mock":"a"},{"$mock":"b"},"wrong order"],
+		 "returns":[1],"calls":[{"mock":"a"},{"mock":"b"}]},
+		{"name":"unexpected","args":[{"$mock":"a"},null,"unexpected"],"returns":[1]},
+		{"name":"wrong args","args":[{"$mock":"a"},null,"wrong args"],"returns":[1],
+		 "calls":[{"mock":"a","args":[1]}]},
+		{"name":"invalid args","args":[{"$mock":"a"},null,"invalid args"],"returns":[1]},
+		{"name":"missing","args":[{"$mock":"a"}],"returns":[1],"calls":[{"mock":"a"}]},
+		{"name":"mismatch","returns":[1.0]},
+		{"name":"pass","returns":[1]}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, result.code)
+	require.Len(t, result.Cases, 7)
+	for i, code := range []string{
+		"unexpected_mock_call", "unexpected_mock_call", "unexpected_mock_call",
+		"unexpected_mock_call", "missing_mock_call", "return_mismatch",
+	} {
+		entry := result.Cases[i]
+		require.NotEmpty(t, entry.Diagnostics)
+		assert.False(t, entry.OK)
+		assert.Equal(t, code, entry.Diagnostics[0].Code)
+	}
+	assert.True(t, result.Cases[6].OK)
+}
+
+func TestExpectedQuotaErrorStillRejectsInvalidMockArguments(t *testing.T) {
+	script := `return function(mock)
+		pcall(mock, function() end)
+		while true do end
+	end`
+	fixtures := `{"cases":[{"name":"loop after invalid call","args":[{"$mock":"m"}],
+		"limits":{"execution_units":100},"error":"execution_limit_exceeded"}]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, result.code)
+	require.Len(t, result.Cases, 1)
+	entry := result.Cases[0]
+	require.NotNil(t, entry.Error)
+	assert.Equal(t, "execution_limit_exceeded", entry.Error.Code)
+	require.Len(t, entry.Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+}
+
+func TestFixtureExpectationsFollowLuaNilTableSemantics(t *testing.T) {
+	script := `return function() return {x = nil}, {}, {42, nil}, nil end`
+	fixtures := `{"cases":[{"name":"table shapes","returns":[{"x":null},[],[42,null],null]}]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+}
+
+func TestFixturesRejectInvalidInput(t *testing.T) {
+	for _, fixtures := range []string{
+		`{"cases":[]}`,
+		`{"cases":[{"name":"x","return":[]}]}`,
+		`{"cases":[{"name":"x","returns":[]},{"name":"x","returns":[]}]}`,
+		`{"cases":[{"name":"x","returns":[],"error":"runtime_error"}]}`,
+		`{"cases":[{"name":"x","returns":[],"calls":[{"mock":"missing"}]}]}`,
+		`{"cases":[{"name":"x","returns":[9223372036854775808]}]}`,
+		`{"cases":[{"name":"x","returns":[[null,1]]}]}`,
+		`{"cases":[{"name":"x","returns":[]}]} {}`,
+	} {
+		result := invokeJSON(t, fixtures, "test", "-e", "return function() end", "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Diagnostics, 1)
+		assert.Equal(t, "invalid_cases", result.Diagnostics[0].Code)
+		assert.Empty(t, result.Cases)
+	}
+}

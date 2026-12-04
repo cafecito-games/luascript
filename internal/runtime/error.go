@@ -15,6 +15,7 @@ type Error struct {
 	handled bool
 	lineno  int
 	source  string
+	trace   string
 }
 
 // NewError returns a new error with the given message and no context.
@@ -134,6 +135,43 @@ func (e *Error) Location() string {
 	return shortSource(e.source)
 }
 
+// Traceback returns the stack captured when an uncaught error left Lua.
+func (e *Error) Traceback() string {
+	if e.trace != "" {
+		return e.trace
+	}
+	return e.Location()
+}
+
+func (e *Error) captureTraceback(c Cont) {
+	const maxFrames = 32
+	var trace strings.Builder
+	for range maxFrames {
+		if c == nil {
+			break
+		}
+		if info := c.DebugInfo(); info != nil {
+			if trace.Len() > 0 {
+				trace.WriteByte('\n')
+			}
+			trace.WriteString(formatTraceFrame(info))
+		}
+		c = c.Parent()
+	}
+	if c != nil {
+		trace.WriteString("\n...")
+	}
+	e.trace = trace.String()
+}
+
+func formatTraceFrame(info *DebugInfo) string {
+	source := shortSource(info.Source)
+	if info.CurrentLine > 0 {
+		source = fmt.Sprintf("%s:%d", source, info.CurrentLine)
+	}
+	return fmt.Sprintf("in function %s (file %s)", info.Name, source)
+}
+
 // Traceback produces a traceback string of the continuation, requiring memory
 // for the string.
 func (r *Runtime) Traceback(pfx string, c Cont) string {
@@ -151,11 +189,7 @@ func (r *Runtime) Traceback(pfx string, c Cont) string {
 				r.RequireBytes(1)
 				sb.WriteByte('\n')
 			}
-			sourceInfo := shortSource(info.Source)
-			if info.CurrentLine > 0 {
-				sourceInfo = fmt.Sprintf("%s:%d", sourceInfo, info.CurrentLine)
-			}
-			line := fmt.Sprintf("in function %s (file %s)", info.Name, sourceInfo)
+			line := formatTraceFrame(info)
 			r.RequireBytes(len(line))
 			sb.WriteString(line)
 			needNewline = true

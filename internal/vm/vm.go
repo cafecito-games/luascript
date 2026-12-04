@@ -291,7 +291,7 @@ func translateRuntimeError(err error) error {
 		message, _ := rtErr.Value().ToString()
 		return &RuntimeError{
 			Message:   message,
-			Traceback: rtErr.Location(),
+			Traceback: rtErr.Traceback(),
 		}
 	}
 	return &RuntimeError{Message: err.Error()}

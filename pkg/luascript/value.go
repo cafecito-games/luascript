@@ -233,11 +233,17 @@ func (value Value) AsList() ([]Value, bool) {
 	return value.listVal, true
 }
 
-func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, error) {
+type valueBridge struct {
+	machine       *vm.Machine
+	strict        bool
+	argumentError *HostArgumentError
+}
+
+func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, error) {
 	if depth > vm.MaxValueDepth() {
 		return rt.NilValue, ErrNestingTooDeep
 	}
-	runtimeInstance := machine.Runtime()
+	runtimeInstance := bridge.machine.Runtime()
 	switch value.kind {
 	case KindNil:
 		return rt.NilValue, nil
@@ -255,7 +261,7 @@ func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, erro
 		// Sort keys so table layout and nested object IDs are 100% deterministic.
 		keys := slices.Sorted(maps.Keys(value.tableVal))
 		for _, key := range keys {
-			entry, err := toRuntimeValue(machine, value.tableVal[key], depth+1)
+			entry, err := bridge.toRuntimeValue(value.tableVal[key], depth+1)
 			if err != nil {
 				return rt.NilValue, err
 			}
@@ -268,7 +274,7 @@ func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, erro
 	case KindList:
 		table := runtimeInstance.NewTable()
 		for idx, item := range value.listVal {
-			entry, err := toRuntimeValue(machine, item, depth+1)
+			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {
 				return rt.NilValue, err
 			}
@@ -283,12 +289,16 @@ func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, erro
 			return rt.NilValue, nil
 		}
 		callback := value.funcVal
-		goFunction := machine.NewHostFunction(value.funcName, func(call *vm.HostCall) ([]rt.Value, error) {
+		goFunction := bridge.machine.NewHostFunction(value.funcName, func(call *vm.HostCall) ([]rt.Value, error) {
 			rawArgs := call.Arguments()
 			goArgs := make([]Value, len(rawArgs))
+			decoder := newValueDecoder(bridge.strict)
 			for idx, rawArg := range rawArgs {
-				converted, err := fromRuntimeValue(rawArg, 0)
+				converted, err := decoder.convert(rawArg, 0)
 				if err != nil {
+					if bridge.strict && bridge.argumentError == nil {
+						bridge.argumentError = &HostArgumentError{Function: value.funcName, Index: idx + 1, Err: err}
+					}
 					return nil, err
 				}
 				goArgs[idx] = converted
@@ -302,7 +312,7 @@ func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, erro
 			}
 			rawResults := make([]rt.Value, len(results))
 			for idx, res := range results {
-				converted, err := toRuntimeValue(machine, res, 0)
+				converted, err := bridge.toRuntimeValue(res, 0)
 				if err != nil {
 					return nil, err
 				}
@@ -316,7 +326,18 @@ func toRuntimeValue(machine *vm.Machine, value Value, depth int) (rt.Value, erro
 	}
 }
 
-func fromRuntimeValue(value rt.Value, depth int) (Value, error) {
+type valueDecoder struct {
+	seen map[*rt.Table]struct{}
+}
+
+func newValueDecoder(strict bool) valueDecoder {
+	if strict {
+		return valueDecoder{seen: make(map[*rt.Table]struct{})}
+	}
+	return valueDecoder{}
+}
+
+func (decoder valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 	if depth > vm.MaxValueDepth() {
 		return Value{}, ErrNestingTooDeep
 	}
@@ -333,10 +354,13 @@ func fromRuntimeValue(value rt.Value, depth int) (Value, error) {
 		return String(value.AsString()), nil
 	case rt.TableType:
 		table := value.AsTable()
+		if decoder.seen != nil {
+			return decoder.strictTable(table, depth)
+		}
 		fields := make(map[string]Value)
 		key, val, ok := table.Next(rt.NilValue)
 		for ok && !key.IsNil() {
-			converted, err := fromRuntimeValue(val, depth+1)
+			converted, err := decoder.convert(val, depth+1)
 			if err != nil {
 				return Value{}, err
 			}
@@ -346,6 +370,66 @@ func fromRuntimeValue(value rt.Value, depth int) (Value, error) {
 		}
 		return Table(fields), nil
 	default:
+		if decoder.seen != nil {
+			return Value{}, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+		}
 		return Nil(), nil
 	}
+}
+
+func (decoder valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {
+	if _, seen := decoder.seen[table]; seen {
+		return Value{}, fmt.Errorf("%w: cyclic or shared table", ErrUnsupportedValue)
+	}
+	decoder.seen[table] = struct{}{}
+
+	var fields map[string]Value
+	var items map[int64]Value
+	var lastIndex int64
+	for key, val, ok := table.Next(rt.NilValue); ok && !key.IsNil(); key, val, ok = table.Next(key) {
+		switch key.Type() {
+		case rt.StringType:
+			if items != nil {
+				return Value{}, fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
+			}
+			if fields == nil {
+				fields = make(map[string]Value)
+			}
+			converted, err := decoder.convert(val, depth+1)
+			if err != nil {
+				return Value{}, fmt.Errorf("table key %q: %w", key.AsString(), err)
+			}
+			fields[key.AsString()] = converted
+		case rt.IntType:
+			if fields != nil {
+				return Value{}, fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
+			}
+			index := key.AsInt()
+			if index < 1 {
+				return Value{}, fmt.Errorf("%w: table index %d must be positive", ErrUnsupportedValue, index)
+			}
+			if items == nil {
+				items = make(map[int64]Value)
+			}
+			converted, err := decoder.convert(val, depth+1)
+			if err != nil {
+				return Value{}, fmt.Errorf("table index %d: %w", index, err)
+			}
+			items[index] = converted
+			lastIndex = max(lastIndex, index)
+		default:
+			return Value{}, fmt.Errorf("%w: table key of type %s", ErrUnsupportedValue, key.TypeName())
+		}
+	}
+	if items == nil {
+		return Table(fields), nil
+	}
+	if lastIndex != int64(len(items)) {
+		return Value{}, fmt.Errorf("%w: table has sparse integer keys", ErrUnsupportedValue)
+	}
+	list := make([]Value, len(items))
+	for index, val := range items {
+		list[index-1] = val
+	}
+	return List(list), nil
 }

@@ -108,10 +108,23 @@ func (result EvalResult) First() Value {
 type VM struct {
 	limits  Limits
 	machine *vm.Machine
+	strict  bool
 }
 
 // NewVM constructs a VM with validated resource limits and frozen pure standard libraries.
 func NewVM(options VMOptions) (*VM, error) {
+	return newVM(options, false)
+}
+
+// NewStrictVM creates a VM that rejects Lua values the detached Value API cannot
+// represent. Lua tables cross as string-keyed tables or dense 1-indexed lists.
+// Cycles, shared table references, and functions cannot cross this boundary.
+// A bad host callback argument fails the run even when Lua catches the error.
+func NewStrictVM(options VMOptions) (*VM, error) {
+	return newVM(options, true)
+}
+
+func newVM(options VMOptions, strict bool) (*VM, error) {
 	limits := options.Limits
 	if limits == (Limits{}) {
 		limits = DefaultLimits()
@@ -128,6 +141,7 @@ func NewVM(options VMOptions) (*VM, error) {
 	return &VM{
 		limits:  limits,
 		machine: machine,
+		strict:  strict,
 	}, nil
 }
 
@@ -156,11 +170,12 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		return EvalResult{}, ErrNilChunk
 	}
 
+	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
 	rawResults, usage, err := instance.machine.Eval(
 		chunk.unit,
-		instance.globalsBuilder(options.Globals),
+		bridge.globalsBuilder(options.Globals),
 	)
-	return instance.finalizeResult(rawResults, usage, err)
+	return bridge.finalizeResult(rawResults, usage, err)
 }
 
 // Call executes a precompiled chunk that returns a Lua function (such as
@@ -171,13 +186,14 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		return EvalResult{}, ErrNilChunk
 	}
 
+	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
 	rawResults, usage, err := instance.machine.Call(
 		chunk.unit,
-		instance.globalsBuilder(options.Globals),
+		bridge.globalsBuilder(options.Globals),
 		func() ([]rt.Value, error) {
 			converted := make([]rt.Value, len(arguments))
 			for idx, arg := range arguments {
-				rtVal, err := toRuntimeValue(instance.machine, arg, 0)
+				rtVal, err := bridge.toRuntimeValue(arg, 0)
 				if err != nil {
 					return nil, err
 				}
@@ -186,18 +202,18 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 			return converted, nil
 		},
 	)
-	return instance.finalizeResult(rawResults, usage, err)
+	return bridge.finalizeResult(rawResults, usage, err)
 }
 
-func (instance *VM) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {
+func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {
 	if len(globals) == 0 {
 		return nil
 	}
 	return func(env *rt.Table) error {
 		keys := slices.Sorted(maps.Keys(globals))
-		runtimeInstance := instance.machine.Runtime()
+		runtimeInstance := bridge.machine.Runtime()
 		for _, key := range keys {
-			val, err := toRuntimeValue(instance.machine, globals[key], 0)
+			val, err := bridge.toRuntimeValue(globals[key], 0)
 			if err != nil {
 				return err
 			}
@@ -207,21 +223,31 @@ func (instance *VM) globalsBuilder(globals map[string]Value) func(env *rt.Table)
 	}
 }
 
-func (instance *VM) finalizeResult(rawResults []rt.Value, usage vm.Usage, err error) (EvalResult, error) {
+func (bridge *valueBridge) finalizeResult(rawResults []rt.Value, usage vm.Usage, err error) (EvalResult, error) {
 	result := EvalResult{
 		Usage: Usage{
 			ExecutionUnits: usage.ExecutionUnits,
 			MemoryBytes:    usage.MemoryBytes,
 		},
 	}
+	if bridge.argumentError != nil {
+		if errors.Is(err, vm.ErrExecutionLimitExceeded) || errors.Is(err, vm.ErrMemoryLimitExceeded) {
+			return result, errors.Join(translateVMError(err), bridge.argumentError)
+		}
+		return result, bridge.argumentError
+	}
 	if err != nil {
 		return result, translateVMError(err)
 	}
 	if len(rawResults) > 0 {
 		values := make([]Value, len(rawResults))
+		decoder := newValueDecoder(bridge.strict)
 		for idx, rawVal := range rawResults {
-			converted, convErr := fromRuntimeValue(rawVal, 0)
+			converted, convErr := decoder.convert(rawVal, 0)
 			if convErr != nil {
+				if bridge.strict {
+					return result, fmt.Errorf("return value %d: %w", idx+1, convErr)
+				}
 				return result, convErr
 			}
 			values[idx] = converted
