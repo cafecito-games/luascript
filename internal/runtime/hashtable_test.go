@@ -439,6 +439,27 @@ func TestHashTableUpdateExistingKeyDuringIterationDoesNotRehash(t *testing.T) {
 	if !ok || secondKey != otherKey || secondVal != IntValue(99) {
 		t.Fatalf("Next(%v) = (%v, %v, %v), want (%v, 99, true)", firstKey, secondKey, secondVal, ok, otherKey)
 	}
+
+	// Updating an existing integer key at arraySize+1 in the hash part during
+	// iteration must update in place rather than growing the array and skipping it.
+	mixed := NewTableWithCapacity(2, 2)
+	mixed.Set(IntValue(3), IntValue(3))
+	mixed.Set(IntValue(4), IntValue(4))
+	mixed.Set(IntValue(1), IntValue(1))
+	mixed.Set(IntValue(4), IntValue(40))
+
+	seen := map[int64]int64{}
+	for k, val, ok := mixed.Next(NilValue); ok && !k.IsNil(); k, val, ok = mixed.Next(k) {
+		seen[k.AsInt()] = val.AsInt()
+		if k == IntValue(4) {
+			if alloc := mixed.Set(IntValue(3), IntValue(30)); alloc != 0 {
+				t.Fatalf("updating existing hash key 3 allocated %d bytes", alloc)
+			}
+		}
+	}
+	if len(seen) != 3 || seen[1] != 1 || seen[3] != 30 || seen[4] != 40 {
+		t.Fatalf("traversal saw %v, want {1:1, 3:30, 4:40}", seen)
+	}
 }
 
 func (v Value) StringForTest() string {

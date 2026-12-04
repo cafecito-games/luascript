@@ -112,24 +112,10 @@ func (t *mixedTable) get(k Value) Value {
 // Set k => v.
 func (t *mixedTable) insert(k, v Value) {
 	i, ok := ToIntNoString(k)
-	if ok && t.setValue(i, v) {
-		return
-	}
-	// Appending: the key is the one after the last that the array part has
-	// room for.  The array part doubles to take it, rather than the value
-	// going to the hash part to be moved to the array part when that fills
-	// up.  That is only right for an array that is in use: when less than
-	// half of it holds values (a queue, say, filled at one end and emptied
-	// at the other) the key goes the ordinary way, which grows the array
-	// part by what the table holds, not by where it is written.
-	if sz := t.size(); ok && uint64(i) == uint64(sz)+1 && 2*t.itemCount() >= sz {
-		if t.growArray(max(2*sz, minArraySize)) {
-			t.cleanup()
-		}
-		t.setValue(i, v)
-		return
-	}
 	if ok {
+		if t.setValue(i, v) {
+			return
+		}
 		k = IntValue(i)
 	}
 	if t.hashTable != nil {
@@ -144,6 +130,20 @@ func (t *mixedTable) insert(k, v Value) {
 			}
 			return
 		}
+	}
+	// Appending: the key is the one after the last that the array part has
+	// room for.  The array part doubles to take it, rather than the value
+	// going to the hash part to be moved to the array part when that fills
+	// up.  That is only right for an array that is in use: when less than
+	// half of it holds values (a queue, say, filled at one end and emptied
+	// at the other) the key goes the ordinary way, which grows the array
+	// part by what the table holds, not by where it is written.
+	if sz := t.size(); ok && uint64(i) == uint64(sz)+1 && 2*t.itemCount() >= sz {
+		if t.growArray(max(2*sz, minArraySize)) {
+			t.cleanup()
+		}
+		t.setValue(i, v)
+		return
 	}
 	if t.full() {
 		t.grow()
