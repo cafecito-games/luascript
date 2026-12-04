@@ -1,0 +1,158 @@
+package luascript_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func TestDefaultLimitsAreValid(t *testing.T) {
+	limits := luascript.DefaultLimits()
+	require.NoError(t, limits.Validate())
+	assert.Equal(t, luascript.DefaultMaxSourceBytes, limits.MaxSourceBytes)
+	assert.Equal(t, luascript.DefaultMaxExecutionUnits, limits.MaxExecutionUnits)
+	assert.Equal(t, luascript.DefaultMaxMemoryBytes, limits.MaxMemoryBytes)
+}
+
+func TestLimitsValidation(t *testing.T) {
+	testCases := []struct {
+		name   string
+		limits luascript.Limits
+	}{
+		{
+			name: "zero max source bytes",
+			limits: luascript.Limits{
+				MaxSourceBytes:    0,
+				MaxExecutionUnits: 100,
+				MaxMemoryBytes:    1024,
+			},
+		},
+		{
+			name: "negative max source bytes",
+			limits: luascript.Limits{
+				MaxSourceBytes:    -1,
+				MaxExecutionUnits: 100,
+				MaxMemoryBytes:    1024,
+			},
+		},
+		{
+			name: "zero max execution units",
+			limits: luascript.Limits{
+				MaxSourceBytes:    1024,
+				MaxExecutionUnits: 0,
+				MaxMemoryBytes:    1024,
+			},
+		},
+		{
+			name: "zero max memory bytes",
+			limits: luascript.Limits{
+				MaxSourceBytes:    1024,
+				MaxExecutionUnits: 100,
+				MaxMemoryBytes:    0,
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := testCase.limits.Validate()
+			require.ErrorIs(t, err, luascript.ErrInvalidLimits)
+		})
+	}
+}
+
+func TestCompileValidation(t *testing.T) {
+	t.Run("empty chunk name", func(t *testing.T) {
+		chunk, err := luascript.Compile("", []byte("return 1"), luascript.CompileOptions{})
+		assert.Nil(t, chunk)
+		require.ErrorIs(t, err, luascript.ErrEmptyChunkName)
+	})
+
+	t.Run("negative source size limit", func(t *testing.T) {
+		chunk, err := luascript.Compile("test.lua", []byte("return 1"), luascript.CompileOptions{
+			MaxSourceBytes: -10,
+		})
+		assert.Nil(t, chunk)
+		require.ErrorIs(t, err, luascript.ErrInvalidLimits)
+	})
+
+	t.Run("source exceeds explicit limit", func(t *testing.T) {
+		chunk, err := luascript.Compile("test.lua", []byte("return 123456789"), luascript.CompileOptions{
+			MaxSourceBytes: 4,
+		})
+		assert.Nil(t, chunk)
+		require.ErrorIs(t, err, luascript.ErrSourceTooLarge)
+	})
+
+	t.Run("source exceeds default limit", func(t *testing.T) {
+		oversized := make([]byte, luascript.DefaultMaxSourceBytes+1)
+		chunk, err := luascript.Compile("big.lua", oversized, luascript.CompileOptions{})
+		assert.Nil(t, chunk)
+		require.ErrorIs(t, err, luascript.ErrSourceTooLarge)
+	})
+
+	t.Run("valid input compiles cleanly", func(t *testing.T) {
+		source := []byte("return 'success'")
+		chunk, err := luascript.Compile("leaf.lua", source, luascript.CompileOptions{})
+		require.NoError(t, err)
+		require.NotNil(t, chunk)
+		assert.Equal(t, "leaf.lua", chunk.Name())
+		assert.Equal(t, len(source), chunk.SourceSize())
+	})
+}
+
+func TestNewVMAndReset(t *testing.T) {
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, luascript.DefaultLimits(), instance.Limits())
+
+	customLimits := luascript.Limits{
+		MaxSourceBytes:    4096,
+		MaxExecutionUnits: 5000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	require.NoError(t, instance.Reset(customLimits))
+	assert.Equal(t, customLimits, instance.Limits())
+
+	err = instance.Reset(luascript.Limits{})
+	require.ErrorIs(t, err, luascript.ErrInvalidLimits)
+	assert.Equal(t, customLimits, instance.Limits())
+
+	_, err = instance.Eval(nil, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrNilChunk)
+
+	_, err = instance.Call(nil, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrNilChunk)
+}
+
+func TestErrorFormatting(t *testing.T) {
+	withLineAndColumn := &luascript.CompileError{
+		ChunkName: "retreat.lua",
+		Line:      12,
+		Column:    4,
+		Message:   "unexpected symbol",
+	}
+	assert.Equal(t, "retreat.lua:12:4: unexpected symbol", withLineAndColumn.Error())
+
+	withLineOnly := &luascript.CompileError{
+		ChunkName: "retreat.lua",
+		Line:      12,
+		Message:   "unexpected symbol",
+	}
+	assert.Equal(t, "retreat.lua:12: unexpected symbol", withLineOnly.Error())
+
+	withoutLocation := &luascript.CompileError{
+		ChunkName: "retreat.lua",
+		Message:   "too many constants",
+	}
+	assert.Equal(t, "retreat.lua: too many constants", withoutLocation.Error())
+
+	runtimeErr := &luascript.RuntimeError{
+		Message:   "attempt to index nil",
+		Traceback: "in function leaf (retreat.lua:5)",
+	}
+	assert.Equal(t, "attempt to index nil\nin function leaf (retreat.lua:5)", runtimeErr.Error())
+}

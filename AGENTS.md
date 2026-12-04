@@ -1,0 +1,29 @@
+# Repository Guidelines
+
+## Project Structure and Module Organization
+
+- `pkg/luascript/` exposes the embedding API for compilation, VM execution, values, and quotas.
+- `cmd/luascript/` contains the CLI for running Lua snippets and files locally.
+- `internal/compiler/` coordinates compilation across packages such as `scanner`, `parsing`, `astcomp`, and `ircomp`. The interpreter lives in `internal/runtime/`, the VM harness in `internal/vm/`, and the sandboxed standard libraries in `internal/stdlib/`.
+- Tests live alongside Go source in `*_test.go` files. Lua test snippets are typically embedded as Go strings.
+
+## Build, Test, and Development Commands
+
+Use Go 1.26 or later, Task, and golangci-lint v2. Run these commands from the repository root.
+
+- `task ci` runs formatting checks, vet, lint, race tests, and a CGO-disabled build.
+- `task build` compiles all packages with `CGO_ENABLED=0`. Run a local snippet with `go run ./cmd/luascript -e 'return 1 + 2'`.
+- `task test` runs the full test suite without caching. Use `task test:race` for race detection and `task bench` for benchmarks with allocation counts.
+- `task format` formats Go files and tidies module dependencies. Use `task format:check` to check formatting and `task lint` to run the linter.
+
+## Coding Style and Naming
+
+Use tabs for Go indentation and follow standard Go naming. Use MixedCaps for identifiers and capitalize exported API names. The formatter applies simplified `gofmt` and `goimports`, with module-local imports grouped separately. Keep runtime code pure Go and dependency-free beyond the standard library. Preserve deterministic execution, quota accounting, and isolation between VM calls.
+
+## Testing Guidelines
+
+Use Go's `testing` package and existing Testify assertions. Name tests `Test<Behavior>`, benchmarks `Benchmark<Behavior>`, and fuzz targets `Fuzz<Behavior>`. Test public behavior through the embedding API and put internal regressions in the affected package. For VM changes, cover relevant quota, isolation, or replay behavior. CI runs race tests and has no coverage threshold.
+
+## Commits and Pull Requests
+
+Git history is empty, so use short, imperative commit subjects such as “Preserve VM limits after reset.” In pull requests, explain the behavior change, link any related issue, and record the checks you ran.

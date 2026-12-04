@@ -1,0 +1,11 @@
+LuaScript
+Copyright 2026 Cafecito Games
+
+This product includes software derived from GoLua
+(https://github.com/arnodel/golua),
+Copyright Arnaud Delobelle, licensed under the Apache License, Version 2.0.
+
+Upstream base revision: e37bc41 (lua5.5 branch).
+Modifications include stripping host I/O, OS, dynamic plugin, and coroutine
+subsystems, enforcing deterministic execution and frozen environments, and
+hardening quota accounting and compiler safety for embedded scripting.

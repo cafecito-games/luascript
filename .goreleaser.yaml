@@ -1,0 +1,89 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: luascript
+
+builds:
+  - id: luascript
+    main: ./cmd/luascript
+    binary: luascript
+    # The runtime is pure Go by design, so every target cross-compiles from one
+    # runner without a C toolchain.
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - >-
+        -s -w
+        -X main.version={{ .Version }}
+        -X main.commit={{ .ShortCommit }}
+        -X main.date={{ .CommitDate }}
+
+archives:
+  - id: binaries
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      # Setting files replaces GoReleaser's defaults, so the upstream
+      # attribution travels with every archive alongside the usual documents.
+      - README.md
+      - LICENSE
+      - NOTICE
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^chore:'
+      - '^ci:'
+
+homebrew_casks:
+  - name: luascript
+    repository:
+      owner: cafecito-games
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: "https://github.com/cafecito-games/luascript"
+    description: "Deterministic, quota-bounded Lua 5.5 runtime for embedding in Go"
+    # The release binaries are not notarized, so strip the quarantine attribute
+    # on install to keep Gatekeeper from blocking the executable.
+    #
+    # This uses custom_block rather than hooks.post.install because GoReleaser
+    # renders hook bodies inside Homebrew's deprecated `postflight` stanza,
+    # which now warns on every install. custom_block emits the declarative
+    # `postflight_steps` replacement directly.
+    #
+    # custom_block is templated exactly once, so {{staged_path}} is escaped to
+    # survive that pass and reach Homebrew's step runner literally.
+    custom_block: |
+      postflight_steps do
+        on_macos do
+          if_path_exists "/usr/bin/xattr" do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ "{{staged_path}}" }}/luascript"]
+          end
+        end
+      end
+
+release:
+  draft: false
+  prerelease: auto
