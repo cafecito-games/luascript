@@ -11,6 +11,7 @@ import (
 // that this function uses.  It can be turned into a closure by adding upvalues.
 type Code struct {
 	id           uint64
+	contentHash  uint64
 	source, name string
 	code         []code.Opcode
 	lines        []int32
@@ -35,6 +36,41 @@ type Code struct {
 
 func (c *Code) objectID() uint64 {
 	return c.id
+}
+
+func (c *Code) hashKey() uint64 {
+	if c == nil {
+		return 0
+	}
+	if c.contentHash != 0 {
+		return c.contentHash
+	}
+	return c.id
+}
+
+func computeCodeHash(source, name string, constIdx int, startOffset, endOffset uint, ops []code.Opcode, regCount, upvalueCount int16) uint64 {
+	h := hashStringBytes(source)
+	h ^= hashStringBytes(name) + 0x9e3779b97f4a7c15
+	h = mixUint64(h ^ uint64(constIdx))
+	h = mixUint64(h ^ uint64(startOffset))
+	h = mixUint64(h ^ uint64(endOffset))
+	h = mixUint64(h ^ (uint64(uint16(regCount))<<16 | uint64(uint16(upvalueCount))))
+	for _, op := range ops {
+		h = mixUint64(h ^ uint64(op))
+	}
+	if h == 0 {
+		return 1
+	}
+	return h
+}
+
+func mixUint64(x uint64) uint64 {
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	x *= 0xc4ceb9fe1a85ec53
+	x ^= x >> 33
+	return x
 }
 
 // RefactorConsts returns an equivalent *Code this consts "refactored", which
@@ -142,6 +178,7 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 			}
 			c := &Code{
 				id:           r.nextID(),
+				contentHash:  computeCodeHash(unit.Source, k.Name, i, k.StartOffset, k.EndOffset, unit.Code[k.StartOffset:k.EndOffset], k.RegCount, k.UpvalueCount),
 				source:       unit.Source,
 				name:         k.Name,
 				code:         unit.Code[k.StartOffset:k.EndOffset],

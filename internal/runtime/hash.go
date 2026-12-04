@@ -45,13 +45,10 @@ func hashClosure(c *Closure, seed uintptr) uintptr {
 	if c == nil {
 		return hashScalar(0, seed)
 	}
-	var h uint64
-	if c.Code != nil {
-		h = c.Code.id
-	}
+	h := c.hashKey()
 	for idx, upvalue := range c.Upvalues {
 		h ^= upvalue.id + 0x9e3779b97f4a7c15 + uint64(idx)
-		h = uint64(hashScalar(h, 0))
+		h = mixUint64(h)
 	}
 	return hashScalar(h, seed)
 }

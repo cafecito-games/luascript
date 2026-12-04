@@ -176,3 +176,40 @@ func TestSetEnvGoFuncAssignsDistinctDeterministicIDs(t *testing.T) {
 		t.Fatalf("expected distinct hashes for distinct GoFunctions")
 	}
 }
+
+func TestClosureHashIndependentOfObjectIDOffsetAtLoad(t *testing.T) {
+	const src = `
+		local key = function() return 1 end
+		local t = {a=nil,b=nil,c=nil,d=nil,e=nil,f=nil,g=nil,h=nil,first=2}
+		t[key] = 1
+		return key, t
+	`
+	loadAndRun := func(idOffset uint64) (uintptr, Value) {
+		r := New(nil)
+		r.ResetObjectIDs(idOffset)
+		chunk, err := r.CompileAndLoadLuaChunk("chunk", []byte(src), TableValue(r.GlobalEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		term := NewTerminationWith(nil, 2, false)
+		if err := Call(r.MainThread(), FunctionValue(chunk), nil, term); err != nil {
+			t.Fatal(err)
+		}
+		key := term.Get(0)
+		tbl := term.Get(1).AsTable()
+		_, firstVal, ok := tbl.Next(NilValue)
+		if !ok {
+			t.Fatal("Next(nil) failed")
+		}
+		return key.Hash(), firstVal
+	}
+
+	h1, v1 := loadAndRun(1 << 20)
+	h2, v2 := loadAndRun((1 << 20) + 17)
+	if h1 != h2 {
+		t.Fatalf("closure hash depended on load-time object ID counter: %#x != %#x", h1, h2)
+	}
+	if v1 != v2 {
+		t.Fatalf("table iteration order depended on load-time object ID counter: %v != %v", v1, v2)
+	}
+}
