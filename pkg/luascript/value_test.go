@@ -422,6 +422,19 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(1003), gapVal)
 
+	// Appending to a mutable list of 1,000 items must fit within 64 KiB without doubling to 2,000.
+	appendChunk, err := luascript.Compile("list_append.lua", []byte(`return function(t) t[1001] = 7 return t[1001] end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	thousandItems := make([]luascript.Value, 1_000)
+	for index := range thousandItems {
+		thousandItems[index] = luascript.Int(int64(index + 1))
+	}
+	appendResult, err := instance.Call(appendChunk, luascript.CallOptions{}, luascript.List(thousandItems))
+	require.NoError(t, err)
+	appendedVal, ok := appendResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(7), appendedVal)
+
 	// A huge host list returned from a callback must not pre-scan past the CPU limit.
 	tightCPU, err := luascript.NewVM(luascript.VMOptions{
 		Limits: luascript.Limits{
@@ -514,6 +527,28 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 
 	_, err = boundedVM.Eval(chunk, luascript.CallOptions{Globals: nonNilGlobals})
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Overriding _G alongside 1,023 other globals leaves 1,024 total keys and must not size for 2,048.
+	envChunk, err := luascript.Compile("return_g.lua", []byte(`return _G`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	globalsWithG := make(map[string]luascript.Value, 1_024)
+	globalsWithG["_G"] = luascript.Int(42)
+	for index := range 1_023 {
+		globalsWithG[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
+	}
+	envVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: luascript.DefaultMaxExecutionUnits,
+			MaxMemoryBytes:    117_000,
+		},
+	})
+	require.NoError(t, err)
+	envResult, err := envVM.Eval(envChunk, luascript.CallOptions{Globals: globalsWithG})
+	require.NoError(t, err)
+	envVal, ok := envResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), envVal)
 }
 
 func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {

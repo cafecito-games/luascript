@@ -176,7 +176,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
 	usage, err := instance.machine.Eval(
 		chunk.unit,
-		countNonNilFields(options.Globals),
+		countExtraGlobals(options.Globals),
 		bridge.globalsBuilder(options.Globals),
 		bridge.decodeResults,
 	)
@@ -215,12 +215,23 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	}
 	usage, err := instance.machine.Call(
 		chunk.unit,
-		countNonNilFields(options.Globals),
+		countExtraGlobals(options.Globals),
 		bridge.globalsBuilder(options.Globals),
 		buildArguments,
 		bridge.decodeResults,
 	)
 	return bridge.finalizeResult(usage, err)
+}
+
+func countExtraGlobals(globals map[string]Value) int {
+	count := 0
+	for key, value := range globals {
+		if key == "_G" || value.marshalsAsNil() {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {

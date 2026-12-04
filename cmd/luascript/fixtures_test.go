@@ -213,6 +213,10 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 			pcall(mock, function() end)
 			error("normalization failed: luascript: unsupported Lua value: function", 0)
 		end`,
+		`return function(mock)
+			pcall(tostring, setmetatable({}, {__tostring = function() mock(function() end) end}))
+			error("normalization failed: luascript: unsupported Lua value: function", 0)
+		end`,
 	} {
 		fixtures := `{"cases":[
 			{"name":"invalid mock call then unrelated error",

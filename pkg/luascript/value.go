@@ -3,6 +3,7 @@ package luascript
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"unsafe"
@@ -370,8 +371,14 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 				}
 			}
 			if denseLength > 0 && !hasSparseTail {
-				vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
-				table = runtimeInstance.NewTableWithCapacity(denseLength, 0)
+				capacity := denseLength
+				if !value.frozen {
+					// Match the runtime's power-of-two array sizing so appending to a mutable
+					// list does not trigger an oversized non-power-of-two reallocation.
+					capacity = max(4, 1<<bits.Len(uint(denseLength-1)))
+				}
+				vm.EnsureTableCapacityBudget(runtimeInstance, capacity, 0)
+				table = runtimeInstance.NewTableWithCapacity(capacity, 0)
 			}
 		}
 		if table == nil {
@@ -644,7 +651,7 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 }
 
 func isInsideProtectedCall(continuation rt.Cont) bool {
-	for current := continuation.Next(); current != nil; current = current.Next() {
+	for current := continuation.Parent(); current != nil; current = current.Parent() {
 		info := current.DebugInfo()
 		if info != nil && info.Source == "[Go]" && (info.Name == "pcall" || info.Name == "xpcall") {
 			return true
