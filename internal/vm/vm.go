@@ -17,6 +17,22 @@ const (
 	maxValueDepth                      = 32
 	maxCompiledCodeCacheEntries        = 256
 	maxResultSliceCacheCap             = 64
+
+	runtimeValueSizeBytes = uint64(unsafe.Sizeof(rt.Value{}))
+	tableArrayHeaderBytes = uint64(unsafe.Sizeof(struct {
+		values []rt.Value
+		length uintptr
+	}{}))
+	tableHashHeaderBytes = uint64(unsafe.Sizeof(struct {
+		slots      []byte
+		nextFree   uintptr
+		base       uint8
+		metaAbsent uint32
+	}{}))
+	tableHashSlotBytes = uint64(unsafe.Sizeof(struct {
+		key, value rt.Value
+		next       uintptr
+	}{}))
 )
 
 var (
@@ -107,6 +123,7 @@ type Machine struct {
 	chunkTermination  *rt.Termination
 	resultValues      []rt.Value
 	resultTermination *rt.Termination
+	capturedUsage     Usage
 }
 
 // New creates a new Machine with frozen standard libraries and validated limits.
@@ -167,9 +184,26 @@ func (machine *Machine) NewGoFunction(
 	return goFunction
 }
 
+// CaptureUsage snapshots the active runtime context's metered resource usage.
+// Host function wrappers call this before re-panicking so recovered panics retain
+// accurate usage even when raised during to-be-closed cleanup.
+func (machine *Machine) CaptureUsage() {
+	used := machine.runtime.UsedResources()
+	machine.capturedUsage = Usage{
+		ExecutionUnits: used.Cpu,
+		MemoryBytes:    used.Memory,
+	}
+}
+
 // NewHostFunction wraps a HostFunc as a compliant, no-yield-across Lua GoFunction.
 func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFunction {
 	return machine.NewGoFunction(name, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				machine.CaptureUsage()
+				panic(recovered)
+			}
+		}()
 		call := NewHostCall(thread.Runtime, continuation.Etc())
 		results, err := callback(&call)
 		if err != nil {
@@ -223,8 +257,8 @@ func (machine *Machine) executeGuarded(
 
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
+	machine.capturedUsage = Usage{}
 
-	var capturedUsage Usage
 	defer func() {
 		clear(machine.chunkResultBuffer[:])
 		clear(machine.argumentBuffer[:])
@@ -235,9 +269,10 @@ func (machine *Machine) executeGuarded(
 			machine.resultValues = machine.resultValues[:0]
 		}
 		if recovered := recover(); recovered != nil {
-			usage = capturedUsage
+			usage = machine.capturedUsage
 			err = translatePanic(recovered)
 		}
+		machine.capturedUsage = Usage{}
 	}()
 
 	contextDefinition := rt.RuntimeContextDef{
@@ -250,13 +285,7 @@ func (machine *Machine) executeGuarded(
 
 	var hostError error
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
-		defer func() {
-			used := machine.runtime.UsedResources()
-			capturedUsage = Usage{
-				ExecutionUnits: used.Cpu,
-				MemoryBytes:    used.Memory,
-			}
-		}()
+		defer machine.CaptureUsage()
 
 		env := machine.newCallEnv(extraGlobals)
 		if buildGlobals != nil {
@@ -332,17 +361,40 @@ func (machine *Machine) executeGuarded(
 	return usage, nil
 }
 
+// EnsureTableCapacityBudget checks whether preallocating guest table storage for
+// sequenceLen array entries and recordCount hash entries would exhaust the active
+// memory quota before allocating backing slices.
+func EnsureTableCapacityBudget(runtimeInstance *rt.Runtime, sequenceLen, recordCount int) {
+	unused := runtimeInstance.UnusedMem()
+	if unused == 0 {
+		return
+	}
+	needed := rt.TableHeaderSize
+	if sequenceLen > 0 {
+		needed += tableArrayHeaderBytes
+		if needed >= unused || uint64(sequenceLen) > (unused-needed)/runtimeValueSizeBytes {
+			runtimeInstance.RequireMem(unused)
+			return
+		}
+		needed += uint64(sequenceLen) * runtimeValueSizeBytes
+	}
+	if recordCount > 0 {
+		needed += tableHashHeaderBytes
+		shift := bits.Len(uint(recordCount - 1))
+		if needed >= unused || shift >= 60 || (uint64(1)<<shift) > (unused-needed)/tableHashSlotBytes {
+			runtimeInstance.RequireMem(unused)
+			return
+		}
+		needed += (uint64(1) << shift) * tableHashSlotBytes
+	}
+	if needed >= unused {
+		runtimeInstance.RequireMem(needed)
+	}
+}
+
 func (machine *Machine) newCallEnv(extraGlobals int) *rt.Table {
 	recordCount := 1 + extraGlobals
-	if unused := machine.runtime.UnusedMem(); unused > 0 && recordCount > 0 {
-		const hashSlotEstimateBytes = 2 * uint64(unsafe.Sizeof(rt.Value{}))
-		shift := bits.Len(uint(recordCount - 1))
-		if shift >= 60 || (uint64(1)<<shift) >= unused/hashSlotEstimateBytes+1 {
-			machine.runtime.RequireMem(unused)
-		} else if needed := rt.TableHeaderSize + (uint64(1)<<shift)*hashSlotEstimateBytes; needed >= unused {
-			machine.runtime.RequireMem(needed)
-		}
-	}
+	EnsureTableCapacityBudget(machine.runtime, 0, recordCount)
 	env := machine.runtime.NewTableWithCapacity(0, recordCount)
 	env.SetMetatable(machine.baseEnvMeta)
 	machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))

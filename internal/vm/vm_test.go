@@ -152,6 +152,35 @@ func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
 	assert.GreaterOrEqual(t, usage.MemoryBytes, uint64(256))
 }
 
+func TestMachineRecoveredHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
+	unit := compileTestUnit(t, "close_panic.lua", `
+		local guard <close> = setmetatable({}, {
+			__close = function()
+				boom()
+			end,
+		})
+		error("trigger close")
+	`)
+	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+	boomFunction := machine.NewHostFunction("boom", func(call *HostCall) ([]rt.Value, error) {
+		call.ChargeExecution(3_000)
+		call.ChargeMemory(32_768)
+		panic("close callback panic")
+	})
+
+	usage, err := machine.Eval(unit, 1, func(env *rt.Table) error {
+		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
+		return nil
+	}, nil)
+
+	require.Error(t, err)
+	var runtimeErr *RuntimeError
+	require.ErrorAs(t, err, &runtimeErr)
+	assert.Contains(t, runtimeErr.Message, "close callback panic")
+	assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(3_000))
+	assert.GreaterOrEqual(t, usage.MemoryBytes, uint64(32_768))
+}
+
 func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
 

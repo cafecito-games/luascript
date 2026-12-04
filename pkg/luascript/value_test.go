@@ -2,6 +2,7 @@ package luascript_test
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 
@@ -331,4 +332,86 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	}
 	_, err = instance.Call(chunk, luascript.CallOptions{}, luascript.List(nonNilItems))
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	sparseChunk, err := luascript.Compile("list_sparse.lua", []byte(`return function(items) return items[20000] end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	sparseItems := make([]luascript.Value, 20_000)
+	sparseItems[19_999] = luascript.Int(99)
+	sparseResult, err := instance.Call(sparseChunk, luascript.CallOptions{}, luascript.List(sparseItems))
+	require.NoError(t, err)
+	sparseVal, ok := sparseResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(99), sparseVal)
+}
+
+func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
+	chunk, err := luascript.Compile("globals.lua", []byte(`return 1`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	nilGlobals := make(map[string]luascript.Value, 2_047)
+	nonNilGlobals := make(map[string]luascript.Value, 2_047)
+	for index := range 2_047 {
+		name := fmt.Sprintf("g%04d", index)
+		nilGlobals[name] = luascript.Nil()
+		nonNilGlobals[name] = luascript.Int(int64(index))
+	}
+
+	tightVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 10_000,
+			MaxMemoryBytes:    64 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	result, err := tightVM.Eval(chunk, luascript.CallOptions{Globals: nilGlobals})
+	require.NoError(t, err)
+	val, ok := result.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), val)
+
+	boundedVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 10_000,
+			MaxMemoryBytes:    100_000,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = boundedVM.Eval(chunk, luascript.CallOptions{Globals: nonNilGlobals})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
+	chunk, err := luascript.Compile("public_close_panic.lua", []byte(`
+		local guard <close> = setmetatable({}, {
+			__close = function()
+				boom()
+			end,
+		})
+		error("trigger")
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	result, evalErr := instance.Eval(chunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"boom": luascript.Func("boom", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				call.ChargeExecution(3_000)
+				call.ChargeMemory(32_768)
+				panic("host close panic")
+			}),
+		},
+	})
+	require.Error(t, evalErr)
+	var runtimeErr *luascript.RuntimeError
+	require.ErrorAs(t, evalErr, &runtimeErr)
+	assert.Contains(t, runtimeErr.Message, "host close panic")
+	assert.GreaterOrEqual(t, result.Usage.ExecutionUnits, uint64(3_000))
+	assert.GreaterOrEqual(t, result.Usage.MemoryBytes, uint64(32_768))
 }

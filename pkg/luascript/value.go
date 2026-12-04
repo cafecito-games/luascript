@@ -3,7 +3,6 @@ package luascript
 import (
 	"fmt"
 	"math"
-	"math/bits"
 	"slices"
 	"strings"
 	"unsafe"
@@ -294,7 +293,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.StringValue(value.text), nil
 	case KindTable:
 		if frozen, ok := value.ref.(*frozenTableData); ok {
-			ensureTableCapacityBudget(runtimeInstance, 0, frozen.nonNilCount)
+			vm.EnsureTableCapacityBudget(runtimeInstance, 0, frozen.nonNilCount)
 			table := runtimeInstance.NewTableWithCapacity(0, frozen.nonNilCount)
 			for _, key := range frozen.keys {
 				keyName := key.AsString()
@@ -309,13 +308,8 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			return rt.TableValue(table), nil
 		}
 		fields, _ := value.ref.(map[string]Value)
-		nonNilCount := 0
-		for _, fieldValue := range fields {
-			if !fieldValue.IsNil() {
-				nonNilCount++
-			}
-		}
-		ensureTableCapacityBudget(runtimeInstance, 0, nonNilCount)
+		nonNilCount := countNonNilFields(fields)
+		vm.EnsureTableCapacityBudget(runtimeInstance, 0, nonNilCount)
 		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
 		if len(fields) > 0 {
 			// Sort keys so table layout and nested object IDs are 100% deterministic.
@@ -343,14 +337,24 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.TableValue(table), nil
 	case KindList:
 		items, _ := value.ref.([]Value)
-		effectiveLength := 0
+		nonNilCount := 0
+		lastNonNil := 0
 		for index, item := range items {
 			if !item.IsNil() {
-				effectiveLength = index + 1
+				nonNilCount++
+				lastNonNil = index + 1
 			}
 		}
-		ensureTableCapacityBudget(runtimeInstance, effectiveLength, 0)
-		table := runtimeInstance.NewTableWithCapacity(effectiveLength, 0)
+		var sequenceCapacity, recordCapacity int
+		if nonNilCount > 0 {
+			if nonNilCount*2 >= lastNonNil {
+				sequenceCapacity = lastNonNil
+			} else {
+				recordCapacity = nonNilCount
+			}
+		}
+		vm.EnsureTableCapacityBudget(runtimeInstance, sequenceCapacity, recordCapacity)
+		table := runtimeInstance.NewTableWithCapacity(sequenceCapacity, recordCapacity)
 		for index, item := range items {
 			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {
@@ -369,6 +373,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		}
 		functionName := value.text
 		goFunction := bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					bridge.machine.CaptureUsage()
+					panic(recovered)
+				}
+			}()
 			rawArgs := continuation.Etc()
 			var goArgs []Value
 			if len(rawArgs) > 0 {
@@ -430,36 +440,16 @@ const (
 	decodedTableHeaderBytes uint64 = 64
 	decodedValueSizeBytes          = uint64(unsafe.Sizeof(Value{}))
 	decodedEntryOverhead    uint64 = 48
-	runtimeValueSizeBytes          = uint64(unsafe.Sizeof(rt.Value{}))
-	hashSlotEstimateBytes          = 2 * runtimeValueSizeBytes
 )
 
-// ensureTableCapacityBudget checks whether preallocating guest table storage would
-// exceed the active memory quota before allocating the backing slice.
-func ensureTableCapacityBudget(runtimeInstance *rt.Runtime, sequenceLen, recordCount int) {
-	unused := runtimeInstance.UnusedMem()
-	if unused == 0 {
-		return
-	}
-	needed := rt.TableHeaderSize
-	if sequenceLen > 0 {
-		if uint64(sequenceLen) >= unused/runtimeValueSizeBytes+1 {
-			runtimeInstance.RequireMem(unused)
-			return
+func countNonNilFields(fields map[string]Value) int {
+	count := 0
+	for _, value := range fields {
+		if !value.IsNil() {
+			count++
 		}
-		needed += uint64(sequenceLen) * runtimeValueSizeBytes
 	}
-	if recordCount > 0 {
-		shift := bits.Len(uint(recordCount - 1))
-		if shift >= 60 || (uint64(1)<<shift) >= unused/hashSlotEstimateBytes+1 {
-			runtimeInstance.RequireMem(unused)
-			return
-		}
-		needed += (uint64(1) << shift) * hashSlotEstimateBytes
-	}
-	if needed >= unused {
-		runtimeInstance.RequireMem(needed)
-	}
+	return count
 }
 
 type valueDecoder struct {

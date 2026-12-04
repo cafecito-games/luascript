@@ -172,7 +172,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
 	usage, err := instance.machine.Eval(
 		chunk.unit,
-		len(options.Globals),
+		countNonNilFields(options.Globals),
 		bridge.globalsBuilder(options.Globals),
 		bridge.decodeResults,
 	)
@@ -211,7 +211,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	}
 	usage, err := instance.machine.Call(
 		chunk.unit,
-		len(options.Globals),
+		countNonNilFields(options.Globals),
 		bridge.globalsBuilder(options.Globals),
 		buildArguments,
 		bridge.decodeResults,
