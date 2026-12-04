@@ -64,8 +64,9 @@ type Usage struct {
 
 // RuntimeError carries a Lua execution error message and traceback.
 type RuntimeError struct {
-	Message   string
-	Traceback string
+	Message         string
+	Traceback       string
+	ReplacedInClose bool
 }
 
 func (runtimeErr *RuntimeError) Error() string {
@@ -302,6 +303,7 @@ func (machine *Machine) executeGuarded(
 	}
 
 	var hostError error
+	var bodyError error
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
 		defer machine.CaptureUsage()
 
@@ -323,6 +325,7 @@ func (machine *Machine) executeGuarded(
 		if buildArguments == nil {
 			machine.resultValues = machine.resultValues[:0]
 			if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.resultTermination); err != nil {
+				bodyError = err
 				return err
 			}
 			if consumeResults != nil {
@@ -336,6 +339,7 @@ func (machine *Machine) executeGuarded(
 
 		machine.chunkTermination.Reset()
 		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
+			bodyError = err
 			return err
 		}
 		functionValue := machine.chunkTermination.Get(0)
@@ -352,6 +356,7 @@ func (machine *Machine) executeGuarded(
 
 		machine.resultValues = machine.resultValues[:0]
 		if err := rt.Call(thread, functionValue, arguments, machine.resultTermination); err != nil {
+			bodyError = err
 			return err
 		}
 		if consumeResults != nil {
@@ -371,7 +376,14 @@ func (machine *Machine) executeGuarded(
 		}
 	}
 	if callErr != nil {
-		return usage, translateRuntimeError(callErr)
+		translated := translateRuntimeError(callErr)
+		if bodyError != nil && callErr != bodyError {
+			var runtimeErr *RuntimeError
+			if errors.As(translated, &runtimeErr) {
+				runtimeErr.ReplacedInClose = true
+			}
+		}
+		return usage, translated
 	}
 	if hostError != nil {
 		return usage, hostError

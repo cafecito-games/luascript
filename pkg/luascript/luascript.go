@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -294,7 +293,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		if err != nil && (bridge.argumentErrorInPcall || !isMatchingArgumentRuntimeError(err, bridge.argumentError)) {
+		if err != nil && !isDirectArgumentRuntimeError(err, bridge) {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)
@@ -316,13 +315,12 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	return result, nil
 }
 
-func isMatchingArgumentRuntimeError(err error, argumentError *HostArgumentError) bool {
-	var runtimeErr *vm.RuntimeError
-	if !errors.As(err, &runtimeErr) || argumentError == nil || argumentError.Err == nil {
+func isDirectArgumentRuntimeError(err error, bridge *valueBridge) bool {
+	if bridge.argumentErrorInPcall || bridge.argumentError == nil {
 		return false
 	}
-	cause := argumentError.Err.Error()
-	return runtimeErr.Message == cause || strings.HasSuffix(runtimeErr.Message, ": "+cause)
+	var runtimeErr *vm.RuntimeError
+	return errors.As(err, &runtimeErr) && !runtimeErr.ReplacedInClose
 }
 
 func translateVMError(err error) error {
