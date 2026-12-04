@@ -284,6 +284,7 @@ type valueBridge struct {
 	strict               bool
 	argumentError        *HostArgumentError
 	argumentErrorInPcall bool
+	argumentErrorCPU     uint64
 	secondArgumentError  *HostArgumentError
 	subsequentHostCall   string
 	results              []Value
@@ -421,6 +422,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 							if bridge.argumentError == nil {
 								bridge.argumentError = argErr
 								bridge.argumentErrorInPcall = isInsideProtectedCall(continuation)
+								bridge.argumentErrorCPU = thread.Runtime.UsedResources().Cpu
 							} else if bridge.secondArgumentError == nil {
 								bridge.secondArgumentError = argErr
 							}

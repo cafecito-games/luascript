@@ -325,20 +325,26 @@ func isDirectArgumentRuntimeError(err error, bridge *valueBridge) bool {
 	if !errors.As(err, &runtimeErr) || runtimeErr.ReplacedInClose {
 		return false
 	}
+	if !hasMatchingArgumentMessage(runtimeErr.Message, bridge.argumentError.Err.Error()) {
+		return false
+	}
+	if runtimeErr.BodyExecutionUnits == bridge.argumentErrorCPU {
+		return true
+	}
 	name := bridge.argumentError.Function
 	if name == "" {
 		name = "<go function>"
 	}
 	expectedFrame := fmt.Sprintf("in function %s (file [Go])", name)
 	firstFrame, _, _ := strings.Cut(runtimeErr.Traceback, "\n")
-	if firstFrame != expectedFrame {
-		return false
-	}
-	cause := bridge.argumentError.Err.Error()
-	if runtimeErr.Message == cause {
+	return firstFrame == expectedFrame
+}
+
+func hasMatchingArgumentMessage(message, cause string) bool {
+	if message == cause {
 		return true
 	}
-	prefix, found := strings.CutSuffix(runtimeErr.Message, ": "+cause)
+	prefix, found := strings.CutSuffix(message, ": "+cause)
 	if !found {
 		return false
 	}

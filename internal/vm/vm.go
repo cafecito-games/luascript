@@ -64,9 +64,10 @@ type Usage struct {
 
 // RuntimeError carries a Lua execution error message and traceback.
 type RuntimeError struct {
-	Message         string
-	Traceback       string
-	ReplacedInClose bool
+	Message            string
+	Traceback          string
+	ReplacedInClose    bool
+	BodyExecutionUnits uint64
 }
 
 func (runtimeErr *RuntimeError) Error() string {
@@ -377,9 +378,10 @@ func (machine *Machine) executeGuarded(
 	}
 	if callErr != nil {
 		translated := translateRuntimeError(callErr)
-		if bodyError != nil && callErr != bodyError {
-			var runtimeErr *RuntimeError
-			if errors.As(translated, &runtimeErr) {
+		var runtimeErr *RuntimeError
+		if errors.As(translated, &runtimeErr) {
+			runtimeErr.BodyExecutionUnits = machine.capturedUsage.ExecutionUnits
+			if bodyError != nil && callErr != bodyError {
 				runtimeErr.ReplacedInClose = true
 			}
 		}
