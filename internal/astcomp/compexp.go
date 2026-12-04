@@ -223,28 +223,36 @@ func (c *expCompiler) ProcessTableConstructorExp(t ast.TableConstructor) {
 				break
 			}
 		}
-		valReg := c.compileExpNoDestHint(field.Value)
 		if noKey {
-			keyExp = ast.Int{Val: uint64(currImplicitKey)}
+			valReg := c.compileExpNoDestHint(field.Value)
+			keyReg := c.compileExpNoDestHint(ast.Int{Val: uint64(currImplicitKey)})
 			currImplicitKey++
-		}
-		if s, ok := keyExp.(ast.String); ok {
-			c.emitInstr(field.Value, ir.SetIndexK{
-				Table: c.dst,
-				Kidx:  c.GetConstantIndex(ir.String(s.Val)),
-				Src:   valReg,
-			})
-		} else {
-			if !c.isPureExp(keyExp) {
-				valReg = c.stable(field.Value, valReg)
-			}
-			keyReg := c.compileExpNoDestHint(keyExp)
 			c.emitInstr(field.Value, ir.SetIndex{
 				Table: c.dst,
 				Index: keyReg,
 				Src:   valReg,
 			})
+			continue
 		}
+		if s, ok := keyExp.(ast.String); ok {
+			valReg := c.compileExpNoDestHint(field.Value)
+			c.emitInstr(field.Value, ir.SetIndexK{
+				Table: c.dst,
+				Kidx:  c.GetConstantIndex(ir.String(s.Val)),
+				Src:   valReg,
+			})
+			continue
+		}
+		keyReg := c.compileExpNoDestHint(keyExp)
+		if !c.isPureExp(field.Value) {
+			keyReg = c.stable(keyExp, keyReg)
+		}
+		valReg := c.compileExpNoDestHint(field.Value)
+		c.emitInstr(field.Value, ir.SetIndex{
+			Table: c.dst,
+			Index: keyReg,
+			Src:   valReg,
+		})
 	}
 }
 

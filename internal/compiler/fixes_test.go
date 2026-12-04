@@ -174,6 +174,27 @@ func TestStabilizedCellOperands(t *testing.T) {
 		assertInt(t, values[1], 2)
 		assertInt(t, values[2], 3)
 	})
+
+	t.Run("table constructor evaluates computed key before value and stabilizes key", func(t *testing.T) {
+		values := evalLua(t, `
+			local x = 1
+			local function key()
+				x = 2
+				return 1
+			end
+			local t1 = { [key()] = x }
+
+			local k = 1
+			local t2 = { [k] = (function() k = 2; return "ok" end)() }
+			return t1[1], x, t2[1], t2[2], k
+		`, nil)
+		require.Len(t, values, 5)
+		assertInt(t, values[0], 2)
+		assertInt(t, values[1], 2)
+		assertString(t, values[2], "ok")
+		assert.True(t, values[3].IsNil())
+		assertInt(t, values[4], 2)
+	})
 }
 
 func TestLua55GlobalScoping(t *testing.T) {
