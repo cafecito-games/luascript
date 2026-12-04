@@ -206,6 +206,38 @@ func TestNonStrictTableKeysDoNotCollideOnEmptyString(t *testing.T) {
 	assert.Equal(t, int64(5), emptyVal)
 }
 
+func TestNonStrictTableKeyWithCyclicMetatableNameDoesNotOverflow(t *testing.T) {
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	cyclicChunk, err := luascript.Compile("cyclic_meta_key.lua", []byte(`
+		local key = {}
+		setmetatable(key, { __name = key })
+		local tbl = {}
+		tbl[key] = tbl
+		return tbl
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = instance.Eval(cyclicChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrUnsupportedValue)
+
+	plainChunk, err := luascript.Compile("plain_meta_key.lua", []byte(`
+		local key = {}
+		setmetatable(key, { __name = key })
+		return { [key] = 42 }
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	result, err := instance.Eval(plainChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	fields, ok := result.First().AsTable()
+	require.True(t, ok)
+	val, ok := fields["table#1"].AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), val)
+}
+
 func TestToBeClosedRunsOnUncaughtErrorThroughPublicAPI(t *testing.T) {
 	source := []byte(`
 		return function(notify)

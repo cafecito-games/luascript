@@ -467,6 +467,8 @@ const (
 	decodedEntryOverhead    uint64 = 48
 )
 
+var metatableNameKey = rt.StringValue("__name")
+
 func countNonNilFields(fields map[string]Value) int {
 	count := 0
 	for _, value := range fields {
@@ -478,10 +480,11 @@ func countNonNilFields(fields map[string]Value) int {
 }
 
 type valueDecoder struct {
-	runtime *rt.Runtime
-	strict  bool
-	seen    map[*rt.Table]struct{}
-	active  map[*rt.Table]struct{}
+	runtime           *rt.Runtime
+	strict            bool
+	seen              map[*rt.Table]struct{}
+	active            map[*rt.Table]struct{}
+	nonScalarKeyCount uint64
 }
 
 func newValueDecoder(runtimeInstance *rt.Runtime, strict bool) valueDecoder {
@@ -553,22 +556,71 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 
 	fields := make(map[string]Value)
 	for key, val, ok := table.Next(rt.NilValue); ok && !key.IsNil(); key, val, ok = table.Next(key) {
-		var keyString string
-		var extraBytes int
-		if key.Type() == rt.StringType {
-			keyString = key.AsString()
-		} else {
-			keyString, _ = key.ToString()
-			extraBytes = len(keyString)
-		}
-		decoder.chargeEntry(extraBytes)
+		decoder.chargeEntry(0)
 		converted, err := decoder.convert(val, depth+1)
 		if err != nil {
 			return Value{}, err
 		}
+		keyString, extraBytes := decoder.formatLooseKey(key)
+		if extraBytes > 0 && decoder.runtime != nil {
+			decoder.runtime.RequireBytes(extraBytes)
+		}
 		fields[keyString] = converted
 	}
 	return Table(fields), nil
+}
+
+func (decoder *valueDecoder) formatLooseKey(key rt.Value) (string, int) {
+	switch key.Type() {
+	case rt.StringType:
+		return key.AsString(), 0
+	case rt.TableType:
+		if meta := key.AsTable().Metatable(); meta != nil {
+			if nameValue := rt.RawGet(meta, metatableNameKey); !nameValue.IsNil() {
+				if !isScalarMetatableName(nameValue) {
+					decoder.nonScalarKeyCount++
+					formatted := fmt.Sprintf("table#%d", decoder.nonScalarKeyCount)
+					return formatted, len(formatted)
+				}
+				if nameValue.Type() == rt.StringType && decoder.runtime != nil {
+					decoder.runtime.RequireBytes(len(nameValue.AsString()))
+					formatted, _ := key.ToString()
+					return formatted, 0
+				}
+			}
+		}
+		formatted, _ := key.ToString()
+		return formatted, len(formatted)
+	case rt.UserDataType:
+		if meta := key.AsUserData().Metatable(); meta != nil {
+			if nameValue := rt.RawGet(meta, metatableNameKey); !nameValue.IsNil() {
+				if !isScalarMetatableName(nameValue) {
+					decoder.nonScalarKeyCount++
+					formatted := fmt.Sprintf("userdata#%d", decoder.nonScalarKeyCount)
+					return formatted, len(formatted)
+				}
+				if nameValue.Type() == rt.StringType && decoder.runtime != nil {
+					decoder.runtime.RequireBytes(len(nameValue.AsString()))
+					formatted, _ := key.ToString()
+					return formatted, 0
+				}
+			}
+		}
+		formatted, _ := key.ToString()
+		return formatted, len(formatted)
+	default:
+		formatted, _ := key.ToString()
+		return formatted, len(formatted)
+	}
+}
+
+func isScalarMetatableName(value rt.Value) bool {
+	switch value.Type() {
+	case rt.StringType, rt.IntType, rt.FloatType, rt.BoolType:
+		return true
+	default:
+		return false
+	}
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -282,7 +283,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		if errors.Is(err, vm.ErrExecutionLimitExceeded) || errors.Is(err, vm.ErrMemoryLimitExceeded) {
+		if err != nil && !isMatchingArgumentRuntimeError(err, bridge.argumentError) {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)
@@ -302,6 +303,15 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	result.Values = bridge.results
 	return result, nil
+}
+
+func isMatchingArgumentRuntimeError(err error, argumentError *HostArgumentError) bool {
+	var runtimeErr *vm.RuntimeError
+	if !errors.As(err, &runtimeErr) || argumentError == nil || argumentError.Err == nil {
+		return false
+	}
+	cause := argumentError.Err.Error()
+	return runtimeErr.Message == cause || strings.HasSuffix(runtimeErr.Message, ": "+cause)
 }
 
 func translateVMError(err error) error {
