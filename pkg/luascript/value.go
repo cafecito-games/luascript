@@ -168,7 +168,7 @@ func FrozenTable(fields map[string]Value) Value {
 	nonNilCount := 0
 	for key, val := range fields {
 		keys = append(keys, rt.StringValue(key))
-		if !val.IsNil() {
+		if !val.marshalsAsNil() {
 			nonNilCount++
 		}
 	}
@@ -205,6 +205,17 @@ func (value Value) Kind() ValueKind {
 // IsNil reports whether the value is nil.
 func (value Value) IsNil() bool {
 	return value.kind == KindNil
+}
+
+func (value Value) marshalsAsNil() bool {
+	if value.kind == KindNil {
+		return true
+	}
+	if value.kind == KindFunc {
+		callback, _ := value.ref.(HostFunc)
+		return callback == nil
+	}
+	return false
 }
 
 // AsBool returns the boolean value and true if value is KindBool.
@@ -272,6 +283,7 @@ type valueBridge struct {
 	strict              bool
 	argumentError       *HostArgumentError
 	secondArgumentError *HostArgumentError
+	subsequentHostCall  string
 	results             []Value
 }
 
@@ -343,12 +355,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 	case KindList:
 		items, _ := value.ref.([]Value)
 		denseLength := 0
-		for denseLength < len(items) && !items[denseLength].IsNil() {
+		for denseLength < len(items) && !items[denseLength].marshalsAsNil() {
 			denseLength++
 		}
 		hasSparseTail := false
 		for index := denseLength; index < len(items); index++ {
-			if !items[index].IsNil() {
+			if !items[index].marshalsAsNil() {
 				hasSparseTail = true
 				break
 			}
@@ -405,6 +417,9 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 					goArgs[index] = converted
 				}
 			}
+			if bridge.strict && bridge.argumentError != nil && bridge.subsequentHostCall == "" {
+				bridge.subsequentHostCall = functionName
+			}
 			hostCall := HostCall{
 				internal: vm.NewHostCall(thread.Runtime, rawArgs),
 				args:     goArgs,
@@ -455,7 +470,7 @@ const (
 func countNonNilFields(fields map[string]Value) int {
 	count := 0
 	for _, value := range fields {
-		if !value.IsNil() {
+		if !value.marshalsAsNil() {
 			count++
 		}
 	}

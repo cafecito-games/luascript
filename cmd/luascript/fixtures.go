@@ -202,9 +202,9 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 		diagnostic := errorDiagnostic("runtime_error", chunk.Name(), err)
 		result.Error = &diagnostic
 	}
-	argumentError, argumentErrorCount := hostArgumentErrors(err)
-	invalidMockArg := argumentErrorCount > 0
-	expectedArgumentError := argumentErrorCount == 1 && test.errorCode != "" &&
+	var argumentError *luascript.HostArgumentError
+	invalidMockArg := errors.As(err, &argumentError)
+	expectedArgumentError := isStandaloneHostArgumentError(err) && test.errorCode != "" &&
 		result.Error != nil && result.Error.Code == test.errorCode &&
 		errorCode(argumentError, "") == test.errorCode
 
@@ -232,26 +232,16 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	return result
 }
 
-func hostArgumentErrors(err error) (first *luascript.HostArgumentError, count int) {
+func isStandaloneHostArgumentError(err error) bool {
 	if err == nil {
-		return nil, 0
+		return false
 	}
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
-		for _, sub := range joined.Unwrap() {
-			subFirst, subCount := hostArgumentErrors(sub)
-			if first == nil {
-				first = subFirst
-			}
-			count += subCount
-		}
-		return first, count
+		return false
 	}
 	var argErr *luascript.HostArgumentError
-	if errors.As(err, &argErr) {
-		return argErr, 1
-	}
-	return nil, 0
+	return errors.As(err, &argErr)
 }
 
 func (result *caseReport) fail(code, message string) {

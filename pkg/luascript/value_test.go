@@ -409,10 +409,12 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	require.NoError(t, err)
 
 	nilGlobals := make(map[string]luascript.Value, 2_047)
+	nilFuncGlobals := make(map[string]luascript.Value, 2_047)
 	nonNilGlobals := make(map[string]luascript.Value, 2_047)
 	for index := range 2_047 {
 		name := fmt.Sprintf("g%04d", index)
 		nilGlobals[name] = luascript.Nil()
+		nilFuncGlobals[name] = luascript.Func(name, nil)
 		nonNilGlobals[name] = luascript.Int(int64(index))
 	}
 
@@ -430,6 +432,12 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	val, ok := result.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(1), val)
+
+	nilFuncResult, err := tightVM.Eval(chunk, luascript.CallOptions{Globals: nilFuncGlobals})
+	require.NoError(t, err)
+	nilFuncVal, ok := nilFuncResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), nilFuncVal)
 
 	boundedVM, err := luascript.NewVM(luascript.VMOptions{
 		Limits: luascript.Limits{

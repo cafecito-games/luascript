@@ -281,16 +281,21 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 		},
 	}
 	if bridge.argumentError != nil {
+		var joined []error
 		if errors.Is(err, vm.ErrExecutionLimitExceeded) || errors.Is(err, vm.ErrMemoryLimitExceeded) {
-			if bridge.secondArgumentError != nil {
-				return result, errors.Join(translateVMError(err), bridge.argumentError, bridge.secondArgumentError)
-			}
-			return result, errors.Join(translateVMError(err), bridge.argumentError)
+			joined = append(joined, translateVMError(err))
 		}
+		joined = append(joined, bridge.argumentError)
 		if bridge.secondArgumentError != nil {
-			return result, errors.Join(bridge.argumentError, bridge.secondArgumentError)
+			joined = append(joined, bridge.secondArgumentError)
 		}
-		return result, bridge.argumentError
+		if bridge.subsequentHostCall != "" {
+			joined = append(joined, fmt.Errorf("host function %q called after invalid host argument", bridge.subsequentHostCall))
+		}
+		if len(joined) == 1 {
+			return result, bridge.argumentError
+		}
+		return result, errors.Join(joined...)
 	}
 	if err != nil {
 		return result, translateVMError(err)
