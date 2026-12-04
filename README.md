@@ -11,7 +11,7 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/cafecito-games/luascript)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Quotas](#quotas) · [Host values](#host-values) · [CLI](#cli) · [Lua surface](#lua-surface)
+[Install](#install) · [Agent skill](#agent-skill) · [Quick start](#quick-start) · [Quotas](#quotas) · [Host values](#host-values) · [CLI](#cli) · [Lua surface](#lua-surface)
 
 </div>
 
@@ -81,6 +81,19 @@ go install github.com/cafecito-games/luascript/cmd/luascript@latest
 
 Prebuilt macOS, Linux, and Windows binaries for `amd64` and `arm64` are
 attached to every [release](https://github.com/cafecito-games/luascript/releases/latest).
+
+### Agent skill
+
+Install the [luascript skill](skills/luascript/SKILL.md) from the project where
+your coding agent writes Lua. It covers idiomatic Lua, the sandboxed runtime,
+and how to validate scripts and mock host calls with the CLI.
+
+```sh
+npx skills add cafecito-games/luascript --skill luascript
+```
+
+For a local checkout, pass its path as the source to `npx skills add`. Install
+the CLI separately using the instructions above to run the skill's checks.
 
 ## Quick start
 
