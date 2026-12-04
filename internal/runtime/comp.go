@@ -46,21 +46,32 @@ func isPositive(x Value) bool {
 	return false
 }
 
-func numIsLessThan(x, y Value) bool {
+// isNegative returns true if x is a number and is < 0.
+func isNegative(x Value) bool {
+	switch x.iface.(type) {
+	case int64:
+		return x.AsInt() < 0
+	case float64:
+		return x.AsFloat() < 0
+	}
+	return false
+}
+
+func numIsLessOrEqual(x, y Value) bool {
 	switch x.iface.(type) {
 	case int64:
 		switch y.iface.(type) {
 		case int64:
-			return x.AsInt() < y.AsInt()
+			return x.AsInt() <= y.AsInt()
 		case float64:
-			return ltIntAndFloat(x.AsInt(), y.AsFloat())
+			return leIntAndFloat(x.AsInt(), y.AsFloat())
 		}
 	case float64:
 		switch y.iface.(type) {
 		case int64:
-			return ltFloatAndInt(x.AsFloat(), y.AsInt())
+			return leFloatAndInt(x.AsFloat(), y.AsInt())
 		case float64:
-			return x.AsFloat() < y.AsFloat()
+			return x.AsFloat() <= y.AsFloat()
 		}
 	}
 	return false
@@ -87,6 +98,9 @@ func isLessThan(x, y Value) (bool, bool) {
 }
 
 func equalIntAndFloat(n int64, f float64) bool {
+	if f != f || f < int64LowerBound || f >= int64UpperBound {
+		return false
+	}
 	nf := int64(f)
 	return float64(nf) == f && nf == n
 }

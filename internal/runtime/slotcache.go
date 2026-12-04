@@ -76,9 +76,21 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	// one table per site, like the class, so __index is hinted in it too.
 	var idxVal Value
 	if isTable && tbl.meta != nil && tbl.meta.hashTable != nil {
-		idxVal = hintedString(tbl.meta.hashTable, metaNames[metaIndex], &hint.metaSlot)
+		mh := tbl.meta.hashTable
+		if mh.metaAbsent&(1<<metaIndex) == 0 {
+			idxVal = hintedString(mh, metaNames[metaIndex], &hint.metaSlot)
+			if idxVal.IsNil() {
+				mh.metaAbsent |= 1 << metaIndex
+			}
+		}
 	} else {
 		idxVal = t.metaGet(coll, metaIndex)
+	}
+	if idxVal.IsNil() {
+		if isTable {
+			return NilValue, nil
+		}
+		return NilValue, indexError(coll)
 	}
 	if idx, ok := idxVal.TryTable(); ok {
 		t.RequireCPU(1)
@@ -89,7 +101,11 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 		}
 		return indexChainFrom(t, TableValue(idx), k, idx, stringKey, 2)
 	}
-	return indexChain(t, coll, k, tbl, stringKey)
+	res := NewTerminationWith(t.CurrentCont(), 1, false)
+	if err := Call(t, idxVal, []Value{coll, k}, res); err != nil {
+		return NilValue, err
+	}
+	return res.Get(0), nil
 }
 
 // keySlot returns the slot holding key k in h, nil if k has none, trying the
@@ -130,6 +146,12 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 			}
 			if it.value.IsNil() {
 				tbl.metaAbsent = 0 // the key is added back
+				if !v.IsNil() {
+					tbl.live++
+					tbl.firstLive = 0
+				}
+			} else if v.IsNil() {
+				tbl.live--
 			}
 			it.value = v
 			return nil

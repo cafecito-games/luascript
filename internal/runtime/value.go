@@ -150,10 +150,26 @@ func (v Value) equalsSlow(v2 Value) bool {
 
 // Hash returns a hash for the value.
 func (v Value) Hash() uintptr {
-	if v.scalar != 0 {
+	if v.scalar&^signBit != 0 {
 		return hashScalar(v.scalar, 0)
 	}
-	return hashInterface(v.iface, 0)
+	return v.hashZeroOrIface()
+}
+
+func (v Value) hashZeroOrIface() uintptr {
+	switch v.iface.(type) {
+	case int64:
+		return hashScalar(v.scalar, 1)
+	case float64:
+		// Positive and negative zero are equal and must produce the same hash.
+		return hashScalar(0, 2)
+	case bool:
+		return hashScalar(0, 3)
+	case string:
+		return hashScalar(0, 4)
+	default:
+		return hashInterface(v.iface, 0)
+	}
 }
 
 // IntValue returns a Value holding the given arg.
@@ -192,7 +208,7 @@ func StringValue(s string) (v Value) {
 		bs[7] = byte(ls)
 		v.scalar = *(*uint64)(unsafe.Pointer(&bs[0]))
 	} else {
-		v.scalar = hashedStringTag | uint64(hashInterface(v.iface, 0))
+		v.scalar = hashedStringTag | hashStringBytes(s)
 	}
 	return
 }

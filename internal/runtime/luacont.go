@@ -52,7 +52,22 @@ func NewLuaCont(t *Thread, clos *Closure, next Cont) *LuaCont {
 	return cont
 }
 
+var (
+	emptyStringValue       = StringValue("")
+	singleByteStringValues [256]Value
+)
+
+func init() {
+	for i := range singleByteStringValues {
+		singleByteStringValues[i] = StringValue(string([]byte{byte(i)}))
+	}
+}
+
 func (c *LuaCont) release(r *Runtime) {
+	if len(c.acc) > 0 {
+		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
+		c.acc = nil
+	}
 	r.regPool.releaseIn(c.regClass, c.regSize, c.registers)
 	r.ReleaseArrSize(unsafe.Sizeof(Value{}), int(c.RegCount))
 	r.luaContPool.release(c)
@@ -131,23 +146,27 @@ RunLoop:
 			// Arithmetic
 
 			case code.OpAdd:
-				res, ok = Add(x, y)
-				if !ok {
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					res = Value{x.scalar + y.scalar, dummyInt64}
+				} else if res, ok = Add(x, y); !ok {
 					res, err = binaryArithFallback(t, metaAdd, x, y)
 				}
 			case code.OpSub:
-				res, ok = Sub(x, y)
-				if !ok {
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					res = Value{x.scalar - y.scalar, dummyInt64}
+				} else if res, ok = Sub(x, y); !ok {
 					res, err = binaryArithFallback(t, metaSub, x, y)
 				}
 			case code.OpMul:
-				res, ok = Mul(x, y)
-				if !ok {
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					res = Value{x.scalar * y.scalar, dummyInt64}
+				} else if res, ok = Mul(x, y); !ok {
 					res, err = binaryArithFallback(t, metaMul, x, y)
 				}
 			case code.OpDiv:
-				res, ok = Div(x, y)
-				if !ok {
+				if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					res = FloatValue(x.AsFloat() / y.AsFloat())
+				} else if res, ok = Div(x, y); !ok {
 					res, err = binaryArithFallback(t, metaDiv, x, y)
 				}
 			case code.OpFloorDiv:
@@ -279,7 +298,8 @@ RunLoop:
 			case code.OpInt16:
 				val = IntValue(int64(int16(n)))
 			case code.OpStr2:
-				val = StringValue(string(code.Lit16(n).ToStr2()))
+				bytes := [2]byte{byte(n), byte(n >> 8)}
+				val = StringValue(string(bytes[:]))
 			case code.OpK:
 				val = constAt(consts, uintptr(n))
 			case code.OpClosureK:
@@ -360,11 +380,15 @@ RunLoop:
 				case code.OpEtcId:
 					cont := getReg(regs, dst).AsCont()
 					var etc []Value
-					etc, err = expandVarargs(t, val)
+					var etcMem uint64
+					etc, etcMem, err = expandVarargs(t, val)
 					if err != nil {
 						break
 					}
 					cont.PushEtc(t.Runtime, etc)
+					if etcMem > 0 {
+						t.ReleaseMem(etcMem)
+					}
 					pc++
 					continue RunLoop
 				case code.OpTruth:
@@ -372,7 +396,12 @@ RunLoop:
 				case code.OpNot:
 					res = BoolValue(!Truth(val))
 				case code.OpMkVarargTable:
-					tbl := TableValue(t.newVarargTable(val.AsArray()))
+					arr := val.AsArray()
+					if len(arr) > 0 && len(c.acc) > 0 && &arr[0] == &c.acc[0] {
+						// Backing slice ownership moves to the vararg table.
+						c.acc = nil
+					}
+					tbl := TableValue(t.newVarargTable(arr))
 					// Overwrite the etc register so ... expansion reads from
 					// the table (respecting t.n modifications).
 					setReg(regs, opcode.GetB(), tbl)
@@ -404,16 +433,16 @@ RunLoop:
 				case code.OpTable:
 					res = TableValue(t.NewTableWithCapacity(opcode.GetL().TableCapacity()))
 				case code.OpStr0:
-					res = StringValue("")
+					res = emptyStringValue
 				case code.OpStr1:
-					res = StringValue(string(opcode.GetL().ToStr1()))
+					res = singleByteStringValues[opcode.GetL()]
 				case code.OpBool:
 					res = BoolValue(opcode.GetL().ToBool())
 				case code.OpNil:
 					res = NilValue
 				case code.OpNewBox:
 					t.RequireSize(unsafe.Sizeof(Value{}))
-					res = BoxValue(newCell(NilValue))
+					res = BoxValue(newCellWithID(t.nextID(), NilValue))
 				default:
 					panic("unsupported")
 				}
@@ -515,7 +544,10 @@ RunLoop:
 					}
 				}
 				c.pc = pc
-				c.acc = nil
+				if len(c.acc) > 0 {
+					t.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
+					c.acc = nil
+				}
 				c.running = false
 
 				if isTail && t.size() > c.closeStackBase {
@@ -577,7 +609,7 @@ RunLoop:
 			}
 		case code.Type6Pfx:
 			dst := opcode.GetA()
-			etc, etcErr := expandVarargs(t, getReg(regs, opcode.GetB()))
+			etc, etcMem, etcErr := expandVarargs(t, getReg(regs, opcode.GetB()))
 			if etcErr != nil {
 				c.pc = pc
 				return nil, etcErr
@@ -594,6 +626,9 @@ RunLoop:
 					val = etc[idx]
 				}
 				setReg(regs, dst, val)
+			}
+			if etcMem > 0 {
+				t.ReleaseMem(etcMem)
 			}
 			pc++
 			continue RunLoop
@@ -732,13 +767,16 @@ func jumpAfter(opcodes []code.Opcode, pc int32, taken bool) int32 {
 }
 
 // forPassed returns whether v has passed the limit of a for loop with the
-// given step: it is beyond the limit in the direction of the step.  The
-// values must be numbers.
+// given step: it is beyond the limit in the direction of the step, or any
+// operand is NaN. The values must be numbers.
 func forPassed(v, limit, step Value) bool {
 	if isPositive(step) {
-		return numIsLessThan(limit, v)
+		return !numIsLessOrEqual(v, limit)
 	}
-	return numIsLessThan(v, limit)
+	if isNegative(step) {
+		return !numIsLessOrEqual(limit, v)
+	}
+	return true
 }
 
 // forPassedInt is forPassed for an integer loop.
@@ -756,14 +794,15 @@ func forPassedInt(v, limit, step int64) bool {
 // up for a negative one.  A limit beyond the integer range in the direction
 // of the loop is replaced by the end of the range, as the loop stops at
 // overflow anyway; one beyond the range in the other direction can never be
-// reached, so ok is false and the loop does not run.  NaN compares false
-// with everything and is treated as below the range, which matches the
-// reference interpreter.
+// reached, so ok is false and the loop does not run.  NaN never runs.
 func forLimit(limit Value, tlimit NumberType, step int64) (Value, bool) {
 	if tlimit == IsInt {
 		return limit, true
 	}
 	f := limit.AsFloat()
+	if math.IsNaN(f) {
+		return limit, false
+	}
 	if step > 0 {
 		f = math.Floor(f)
 	} else {

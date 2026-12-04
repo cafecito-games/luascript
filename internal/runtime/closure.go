@@ -32,6 +32,12 @@ func NewClosure(r *Runtime, c *Code) *Closure {
 // Equals returns a true if it can assert that c and c1 implement the same
 // function.
 func (c *Closure) Equals(c1 *Closure) bool {
+	if c == c1 {
+		return true
+	}
+	if c == nil || c1 == nil {
+		return false
+	}
 	if c.Code != c1.Code || len(c.Upvalues) != len(c1.Upvalues) {
 		return false
 	}

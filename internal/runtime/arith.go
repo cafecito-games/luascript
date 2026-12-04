@@ -22,21 +22,21 @@ func Unm(x Value) (Value, bool) {
 // Add returns (z, true) where z is the value representing x+y if x and y are
 // numbers, else (NilValue, false).
 func Add(x, y Value) (Value, bool) {
-	switch x.iface.(type) {
-	case int64:
-		switch y.iface.(type) {
-		case int64:
-			return IntValue(x.AsInt() + y.AsInt()), true
-		case float64:
-			return FloatValue(float64(x.AsInt()) + y.AsFloat()), true
-		}
-	case float64:
-		switch y.iface.(type) {
-		case int64:
-			return FloatValue(x.AsFloat() + float64(y.AsInt())), true
-		case float64:
-			return FloatValue(x.AsFloat() + y.AsFloat()), true
-		}
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return Value{x.scalar + y.scalar, dummyInt64}, true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(x.AsFloat() + y.AsFloat()), true
+	}
+	return addSlow(x, y)
+}
+
+func addSlow(x, y Value) (Value, bool) {
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(float64(x.AsInt()) + y.AsFloat()), true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return FloatValue(x.AsFloat() + float64(y.AsInt())), true
 	}
 	return NilValue, false
 }
@@ -44,21 +44,21 @@ func Add(x, y Value) (Value, bool) {
 // Sub returns (z, true) where z is the value representing x-y if x and y are
 // numbers, else (NilValue, false).
 func Sub(x, y Value) (Value, bool) {
-	switch x.iface.(type) {
-	case int64:
-		switch y.iface.(type) {
-		case int64:
-			return IntValue(x.AsInt() - y.AsInt()), true
-		case float64:
-			return FloatValue(float64(x.AsInt()) - y.AsFloat()), true
-		}
-	case float64:
-		switch y.iface.(type) {
-		case int64:
-			return FloatValue(x.AsFloat() - float64(y.AsInt())), true
-		case float64:
-			return FloatValue(x.AsFloat() - y.AsFloat()), true
-		}
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return Value{x.scalar - y.scalar, dummyInt64}, true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(x.AsFloat() - y.AsFloat()), true
+	}
+	return subSlow(x, y)
+}
+
+func subSlow(x, y Value) (Value, bool) {
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(float64(x.AsInt()) - y.AsFloat()), true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return FloatValue(x.AsFloat() - float64(y.AsInt())), true
 	}
 	return NilValue, false
 }
@@ -66,21 +66,21 @@ func Sub(x, y Value) (Value, bool) {
 // Mul returns (z, true) where z is the value representing x*y if x and y are
 // numbers, else (NilValue, false).
 func Mul(x, y Value) (Value, bool) {
-	switch x.iface.(type) {
-	case int64:
-		switch y.iface.(type) {
-		case int64:
-			return IntValue(x.AsInt() * y.AsInt()), true
-		case float64:
-			return FloatValue(float64(x.AsInt()) * y.AsFloat()), true
-		}
-	case float64:
-		switch y.iface.(type) {
-		case int64:
-			return FloatValue(x.AsFloat() * float64(y.AsInt())), true
-		case float64:
-			return FloatValue(x.AsFloat() * y.AsFloat()), true
-		}
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return Value{x.scalar * y.scalar, dummyInt64}, true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(x.AsFloat() * y.AsFloat()), true
+	}
+	return mulSlow(x, y)
+}
+
+func mulSlow(x, y Value) (Value, bool) {
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(float64(x.AsInt()) * y.AsFloat()), true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return FloatValue(x.AsFloat() * float64(y.AsInt())), true
 	}
 	return NilValue, false
 }
@@ -88,21 +88,21 @@ func Mul(x, y Value) (Value, bool) {
 // Div returns (z, true) where z is the (float) value representing x/y if x and
 // y are numbers, else (NilValue, false).
 func Div(x, y Value) (Value, bool) {
-	switch x.iface.(type) {
-	case int64:
-		switch y.iface.(type) {
-		case int64:
-			return FloatValue(float64(x.AsInt()) / float64(y.AsInt())), true
-		case float64:
-			return FloatValue(float64(x.AsInt()) / y.AsFloat()), true
-		}
-	case float64:
-		switch y.iface.(type) {
-		case int64:
-			return FloatValue(x.AsFloat() / float64(y.AsInt())), true
-		case float64:
-			return FloatValue(x.AsFloat() / y.AsFloat()), true
-		}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(x.AsFloat() / y.AsFloat()), true
+	}
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return FloatValue(float64(x.AsInt()) / float64(y.AsInt())), true
+	}
+	return divSlow(x, y)
+}
+
+func divSlow(x, y Value) (Value, bool) {
+	if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == float64IfaceType {
+		return FloatValue(float64(x.AsInt()) / y.AsFloat()), true
+	}
+	if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == int64IfaceType {
+		return FloatValue(x.AsFloat() / float64(y.AsInt())), true
 	}
 	return NilValue, false
 }

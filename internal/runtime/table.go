@@ -1,6 +1,9 @@
 package runtime
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // Table implements a Lua table.
 type Table struct {
@@ -38,19 +41,65 @@ func (r *Runtime) NewTable() *Table {
 
 // NewTableWithCapacity returns an empty table with preallocated array/hash capacity.
 func (r *Runtime) NewTableWithCapacity(nvalues, nfields int) *Table {
+	r.RequireMem(tableCapacityMem(nvalues, nfields))
 	t := NewTableWithCapacity(nvalues, nfields)
 	t.id = r.nextID()
-	r.RequireMem(TableHeaderSize + t.storage().allocatedSince(tableStorage{}))
 	return t
+}
+
+func tableCapacityMem(nseq, nrec int) uint64 {
+	mem := TableHeaderSize
+	if nseq > 0 {
+		arrMem := uint64(unsafe.Sizeof(array{}))
+		valSize := uint64(unsafe.Sizeof(Value{}))
+		n := uint64(nseq)
+		if n > (^uint64(0)-arrMem)/valSize {
+			return ^uint64(0)
+		}
+		add := arrMem + n*valSize
+		if add > ^uint64(0)-mem {
+			return ^uint64(0)
+		}
+		mem += add
+	}
+	if nrec > 0 {
+		base := uint(bits.Len(uint(nrec - 1)))
+		if base >= 64 {
+			return ^uint64(0)
+		}
+		sz := uint64(1) << base
+		hashMem := uint64(unsafe.Sizeof(hashTable{}))
+		slotSize := uint64(unsafe.Sizeof(hashTableSlot{}))
+		if sz > (^uint64(0)-hashMem)/slotSize {
+			return ^uint64(0)
+		}
+		add := hashMem + sz*slotSize
+		if add > ^uint64(0)-mem {
+			return ^uint64(0)
+		}
+		mem += add
+	}
+	return mem
 }
 
 // NewTableFromSlice creates a table whose array part references the given slice.
 func NewTableFromSlice(values []Value) *Table {
+	length := len(values)
+	for length > 0 && values[length-1].IsNil() {
+		length--
+	}
+	var count uintptr
+	for _, value := range values[:length] {
+		if !value.IsNil() {
+			count++
+		}
+	}
 	return &Table{
 		mixedTable: &mixedTable{
 			array: &array{
 				values: values,
-				len:    uintptr(len(values)),
+				len:    uintptr(length),
+				count:  count,
 			},
 		},
 	}
@@ -151,10 +200,20 @@ func (t *Table) Reset(k, v Value) (wasSet bool) {
 
 // Len returns a length for t.
 func (t *Table) Len() int64 {
-	return int64(t.len())
+	return t.len()
 }
 
 // Next returns the key-value pair that comes after k in table t.
 func (t *Table) Next(k Value) (next Value, val Value, ok bool) {
 	return t.next(k)
+}
+
+// TableNext returns the key-value pair that comes after k in table t, charging
+// CPU for any holes or tombstones skipped during the scan.
+func (r *Runtime) TableNext(t *Table, k Value) (next Value, val Value, ok bool) {
+	next, val, ok, steps := t.nextWithSteps(k)
+	if steps > 0 {
+		r.RequireCPU(steps)
+	}
+	return next, val, ok
 }

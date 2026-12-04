@@ -21,6 +21,7 @@ func (r *Runtime) newVarargTable(values []Value) *Table {
 	// table and its new array wrapper are allocated here.
 	r.RequireMem(TableHeaderSize + uint64(unsafe.Sizeof(array{})))
 	t := NewTableFromSlice(values)
+	t.id = r.nextID()
 	r.RequireMem(t.Set(varargN, IntValue(int64(len(values)))))
 	return t
 }
@@ -30,30 +31,30 @@ func (r *Runtime) newVarargTable(values []Value) *Table {
 // For a table, it validates t.n and returns the elements t[1]..t[n].
 // When the table's underlying array is large enough, it returns a sub-slice
 // of that array to avoid allocation. Otherwise it charges t the CPU and memory
-// for n values before it allocates them: a script sets n (up to maxVarargN),
-// so an uncharged expansion could allocate gigabytes.
-func expandVarargs(t *Thread, v Value) ([]Value, error) {
+// for n values before it allocates them and returns the charged memory size so
+// the caller can release it once the transient slice is consumed.
+func expandVarargs(t *Thread, v Value) ([]Value, uint64, error) {
 	tbl, ok := v.TryTable()
 	if !ok {
-		return v.AsArray(), nil
+		return v.AsArray(), 0, nil
 	}
 	n, err := varargTableN(tbl)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Fast path: if the table's array part covers all n elements,
 	// return a sub-slice directly (no allocation).
 	if tbl.array != nil && int64(len(tbl.values)) >= n {
-		return tbl.values[:n], nil
+		return tbl.values[:n], 0, nil
 	}
 	// Slow path: some elements are in the hash part, build a new slice.
 	t.RequireCPU(uint64(n))
-	t.RequireArrSize(unsafe.Sizeof(Value{}), int(n))
+	mem := t.RequireArrSize(unsafe.Sizeof(Value{}), int(n))
 	vals := make([]Value, n)
 	for i := int64(1); i <= n; i++ {
 		vals[i-1] = tbl.Get(IntValue(i))
 	}
-	return vals, nil
+	return vals, mem, nil
 }
 
 // varargTableN reads and validates the n field from a vararg table.

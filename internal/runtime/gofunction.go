@@ -17,7 +17,13 @@ type GoFunction struct {
 }
 
 func (f *GoFunction) objectID() uint64 {
-	return f.id
+	if f == nil {
+		return 0
+	}
+	if f.id != 0 {
+		return f.id
+	}
+	return hashStringBytes(f.name)
 }
 
 // A GoFunctionOption says something more about a GoFunction when it is

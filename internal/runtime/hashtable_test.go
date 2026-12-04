@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"math"
 	"testing"
 )
 
@@ -346,5 +347,146 @@ func TestQueueDoesNotGrowArrayPart(t *testing.T) {
 		if v := tbl.Get(IntValue(i)); v.AsInt() != i {
 			t.Errorf("t[%d] = %v", i, v)
 		}
+	}
+}
+
+func TestMixedTableNextDeleteDuringIteration(t *testing.T) {
+	tbl := NewTable()
+	tbl.Set(IntValue(1), StringValue("a"))
+	tbl.Set(IntValue(2), StringValue("b"))
+	tbl.Set(IntValue(3), StringValue("c"))
+	tbl.Set(StringValue("hashKey"), IntValue(99))
+
+	seen := map[Value]Value{}
+	k := NilValue
+	for {
+		var val Value
+		var ok bool
+		k, val, ok = tbl.Next(k)
+		if !ok {
+			t.Fatalf("Next failed during deletion iteration at key %v", k)
+		}
+		if k.IsNil() {
+			break
+		}
+		seen[k] = val
+		// Delete current element while iterating (including shrinking a.len on last array key).
+		tbl.Set(k, NilValue)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("saw %d entries, want 4: %v", len(seen), seen)
+	}
+	if seen[StringValue("hashKey")] != IntValue(99) {
+		t.Fatalf("hash entry missed after array deletion: %v", seen)
+	}
+}
+
+func TestMixedTableNextNonPositiveFloatKeys(t *testing.T) {
+	tbl := NewTable()
+	tbl.Set(IntValue(0), StringValue("zero"))
+	tbl.Set(IntValue(-1), StringValue("minusOne"))
+	tbl.Set(StringValue("other"), IntValue(7))
+
+	for _, key := range []Value{
+		FloatValue(0.0),
+		FloatValue(math.Copysign(0, -1)),
+		FloatValue(-1.0),
+	} {
+		_, _, ok := tbl.Next(key)
+		if !ok {
+			t.Errorf("Next(%v) failed; expected normalized integer key lookup", key)
+		}
+	}
+}
+
+func TestHashTableChurnCompaction(t *testing.T) {
+	tbl := NewTable()
+	for i := int64(1); i <= 10000; i++ {
+		key := StringValue("key_" + string(rune('a'+i%26)) + "_" + IntValue(i).StringForTest())
+		tbl.Set(key, IntValue(i))
+		tbl.Set(key, NilValue)
+	}
+	if tbl.hashTable != nil && len(tbl.slots) > 8 {
+		t.Fatalf("hash table grew to %d slots under 1-key churn, expected compaction", len(tbl.slots))
+	}
+}
+
+func (v Value) StringForTest() string {
+	s, _ := v.ToString()
+	return s
+}
+
+func TestMixedTableLenBinarySearchHashPart(t *testing.T) {
+	// Populate 10,000 sequential integer keys directly in the hash part.
+	mt := &mixedTable{}
+	for i := int64(1); i <= 10000; i++ {
+		if mt.full() {
+			mt.hashTable = mt.hashTable.grow()
+		}
+		mt.set(IntValue(i), IntValue(i))
+	}
+	if got := mt.len(); got != 10000 {
+		t.Fatalf("mt.len() = %d, want 10000", got)
+	}
+	// Remove a middle key; len() must still return a valid Lua border.
+	mt.removeKey(IntValue(5000))
+	border := mt.len()
+	if border > 0 && mt.get(IntValue(border)).IsNil() {
+		t.Fatalf("invalid border %d: t[%d] is nil", border, border)
+	}
+	if !mt.get(IntValue(border + 1)).IsNil() {
+		t.Fatalf("invalid border %d: t[%d] is non-nil", border, border+1)
+	}
+}
+
+func TestArrayRemoveBoundedScanAndBorder(t *testing.T) {
+	tbl := NewTableWithCapacity(10000, 0)
+	tbl.Set(IntValue(1), IntValue(10))
+	tbl.Set(IntValue(10000), IntValue(20))
+
+	// Removing tail over a large nil hole must remain O(1) and preserve valid border semantics.
+	for range 200 {
+		tbl.Set(IntValue(10000), NilValue)
+		border := tbl.Len()
+		if border != 1 {
+			t.Fatalf("after removing tail, Len() = %d, want 1", border)
+		}
+		if tbl.itemCount() != 1 {
+			t.Fatalf("itemCount() = %d, want 1", tbl.itemCount())
+		}
+		tbl.Set(IntValue(10000), IntValue(20))
+		if tbl.Len() != 10000 {
+			t.Fatalf("after restoring tail, Len() = %d, want 10000", tbl.Len())
+		}
+	}
+}
+
+func TestTableNextCachesLeadingHolesAndChargesCPU(t *testing.T) {
+	r := New(nil)
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
+	defer r.PopContext()
+
+	tbl := r.NewTableWithCapacity(500, 0)
+	r.SetTable(tbl, IntValue(500), StringValue("tail"))
+
+	beforeFirst := r.UsedResources().Cpu
+	k, val, ok := r.TableNext(tbl, NilValue)
+	afterFirst := r.UsedResources().Cpu
+	if !ok || k != IntValue(500) || val != StringValue("tail") {
+		t.Fatalf("first TableNext = (%v, %v, %v), want (500, tail, true)", k, val, ok)
+	}
+	if afterFirst-beforeFirst < 400 {
+		t.Fatalf("expected CPU charge for skipped holes on first scan, got %d", afterFirst-beforeFirst)
+	}
+
+	// Subsequent call starts from cached firstNonNil with zero skipped holes.
+	beforeSecond := r.UsedResources().Cpu
+	k2, val2, ok2 := r.TableNext(tbl, NilValue)
+	afterSecond := r.UsedResources().Cpu
+	if !ok2 || k2 != IntValue(500) || val2 != StringValue("tail") {
+		t.Fatalf("second TableNext = (%v, %v, %v), want (500, tail, true)", k2, val2, ok2)
+	}
+	if afterSecond-beforeSecond != 0 {
+		t.Fatalf("expected 0 skipped steps on cached second scan, got %d", afterSecond-beforeSecond)
 	}
 }

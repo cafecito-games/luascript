@@ -39,8 +39,7 @@ func ToNumber(v Value) (int64, float64, NumberType) {
 	case float64:
 		return 0, v.AsFloat(), IsFloat
 	case string:
-		s := v.AsString()
-		return StringToNumber(strings.TrimSpace(s))
+		return StringToNumber(v.AsString())
 	}
 	return 0, 0, NaN
 }
@@ -55,7 +54,7 @@ func ToNumberValue(v Value) (Value, NumberType) {
 		return v, IsFloat
 	}
 	if s, ok := v.TryString(); ok {
-		n, f, tp := StringToNumber(strings.TrimSpace(s))
+		n, f, tp := StringToNumber(s)
 		switch tp {
 		case IsInt:
 			return IntValue(n), IsInt
@@ -156,10 +155,30 @@ func stringToInt(s string) (int64, NumberType) {
 	return 0, NaN
 }
 
+func isLuaSpace(b byte) bool {
+	return b == ' ' || b == '\f' || b == '\n' || b == '\r' || b == '\t' || b == '\v'
+}
+
+func trimLuaSpace(s string) string {
+	start := 0
+	for start < len(s) && isLuaSpace(s[start]) {
+		start++
+	}
+	end := len(s)
+	for end > start && isLuaSpace(s[end-1]) {
+		end--
+	}
+	return s[start:end]
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 func StringToNumber(s string) (n int64, f float64, tp NumberType) {
-	s = strings.TrimSpace(s)
+	s = trimLuaSpace(s)
 	var err error
-	if len(s) == 0 {
+	if len(s) == 0 || strings.IndexByte(s, '_') >= 0 {
 		tp = NaN
 		return
 	}
@@ -168,8 +187,16 @@ func StringToNumber(s string) (n int64, f float64, tp NumberType) {
 	switch s[0] {
 	case '+':
 		s = s[1:]
+		if len(s) == 0 || s[0] == '+' || s[0] == '-' {
+			tp = NaN
+			return
+		}
 	case '-':
 		i0++
+		if len(s) == 1 || s[1] == '+' || s[1] == '-' {
+			tp = NaN
+			return
+		}
 	}
 	var isHex = len(s) >= 2+i0 && s[i0] == '0' && (s[i0+1] == 'x' || s[i0+1] == 'X')
 	var isFloat = isHex && strings.ContainsAny(s, ".pP") || !isHex && strings.ContainsAny(s, ".eE")
@@ -191,6 +218,13 @@ func StringToNumber(s string) (n int64, f float64, tp NumberType) {
 	if isHex {
 		us := s[2+i0:]
 		if len(us) > 16 {
+			prefix := us[:len(us)-16]
+			for idx := range len(prefix) {
+				if !isHexDigit(prefix[idx]) {
+					tp = NaN
+					return
+				}
+			}
 			us = us[len(us)-16:]
 		}
 		un, err := strconv.ParseUint(us, 16, 64)

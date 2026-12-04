@@ -89,7 +89,7 @@ func (p *slicePool[T]) releaseIn(class, size int, s []T) {
 	} else {
 		clear(s)
 	}
-	if class < 0 || cap(s) != size || len(p.free[class]) >= max(p.max>>class, 1) {
+	if p.max <= 0 || class < 0 || cap(s) != size || len(p.free[class]) >= max(p.max>>class, 1) {
 		return
 	}
 	p.free[class] = append(p.free[class], s[:0])

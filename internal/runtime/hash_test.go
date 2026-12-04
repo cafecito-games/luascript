@@ -11,8 +11,8 @@ func TestValueHashConsistentWithEquals(t *testing.T) {
 	tbl := NewTable()
 	values := []Value{
 		NilValue,
-		IntValue(0), IntValue(1), IntValue(-1), IntValue(1 << 40),
-		FloatValue(0), FloatValue(1.5), FloatValue(-1.5), FloatValue(math.Inf(1)),
+		IntValue(0), IntValue(1), IntValue(-1), IntValue(1 << 40), IntValue(math.MinInt64),
+		FloatValue(0), FloatValue(math.Copysign(0, -1)), FloatValue(1.5), FloatValue(-1.5), FloatValue(math.Inf(1)),
 		BoolValue(true), BoolValue(false),
 		StringValue(""), StringValue("a"), StringValue("abcdefg"),
 		StringValue("a slightly longer string used as a key"),
@@ -84,5 +84,95 @@ func TestHashScalarBucketing(t *testing.T) {
 		if c < expected/2 || c > expected*3/2 {
 			t.Errorf("bucket %d got %d keys, expected ~%d", b, c, expected)
 		}
+	}
+}
+
+func TestClosureTableKeyHashEqualsContract(t *testing.T) {
+	r := New(nil)
+	codeBlock := &Code{id: r.nextID(), RegCount: 1, UpvalueCount: 1, UpNames: []string{"x"}}
+	sharedBox := newCellWithID(r.nextID(), IntValue(42))
+	otherBox := newCellWithID(r.nextID(), IntValue(42))
+
+	f1 := NewClosure(r, codeBlock)
+	f1.AddUpvalue(sharedBox)
+	f2 := NewClosure(r, codeBlock)
+	f2.AddUpvalue(sharedBox)
+	f3 := NewClosure(r, codeBlock)
+	f3.AddUpvalue(otherBox)
+
+	if !f1.Equals(f2) {
+		t.Fatal("expected f1.Equals(f2) to be true")
+	}
+	if FunctionValue(f1).Hash() != FunctionValue(f2).Hash() {
+		t.Fatalf("equal closures hashed differently: %#x != %#x", FunctionValue(f1).Hash(), FunctionValue(f2).Hash())
+	}
+	if f1.Equals(f3) {
+		t.Fatal("expected f1.Equals(f3) to be false for distinct upvalue cells")
+	}
+
+	// Verify table lookup in a large (> smallHashTableSize) hash table.
+	tbl := NewTable()
+	for i := range 32 {
+		tbl.Set(IntValue(int64(100+i)), IntValue(int64(i)))
+	}
+	tbl.Set(FunctionValue(f1), StringValue("found"))
+	if got := tbl.Get(FunctionValue(f2)); got != StringValue("found") {
+		t.Fatalf("tbl[f2] = %v, want \"found\"", got)
+	}
+	if got := tbl.Get(FunctionValue(f3)); !got.IsNil() {
+		t.Fatalf("tbl[f3] = %v, want nil", got)
+	}
+
+	// Nil closure comparison and hashing must not panic.
+	if !FunctionValue((*Closure)(nil)).Equals(FunctionValue((*Closure)(nil))) {
+		t.Fatal("nil closure should equal nil closure")
+	}
+	if FunctionValue((*Closure)(nil)).Equals(FunctionValue(f1)) {
+		t.Fatal("nil closure should not equal non-nil closure")
+	}
+	_ = FunctionValue((*Closure)(nil)).Hash()
+}
+
+func TestZeroScalarHashesDistinctAndAllocFree(t *testing.T) {
+	zeros := []Value{
+		NilValue,
+		IntValue(0),
+		FloatValue(0),
+		BoolValue(false),
+		StringValue(""),
+	}
+	seen := make(map[uintptr]Value, len(zeros))
+	for _, val := range zeros {
+		h := val.Hash()
+		if prev, dup := seen[h]; dup {
+			t.Errorf("zero values %v and %v collided on hash %#x", prev, val, h)
+		}
+		seen[h] = val
+	}
+	if FloatValue(0).Hash() != FloatValue(math.Copysign(0, -1)).Hash() {
+		t.Fatal("+0.0 and -0.0 must have identical hashes")
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = IntValue(0).Hash()
+		_ = FloatValue(0).Hash()
+		_ = FloatValue(math.Copysign(0, -1)).Hash()
+		_ = BoolValue(false).Hash()
+		_ = StringValue("").Hash()
+	})
+	if allocs != 0 {
+		t.Errorf("zero scalar hashing allocated %.2f times per run, want 0", allocs)
+	}
+}
+
+func TestSetEnvGoFuncAssignsDistinctDeterministicIDs(t *testing.T) {
+	r := New(nil)
+	env := r.GlobalEnv()
+	fn1 := r.SetEnvGoFunc(env, "alpha", func(_ *Thread, c *GoCont) (Cont, error) { return c.Next(), nil }, 0, false)
+	fn2 := r.SetEnvGoFunc(env, "beta", func(_ *Thread, c *GoCont) (Cont, error) { return c.Next(), nil }, 0, false)
+	if fn1.id == 0 || fn2.id == 0 || fn1.id == fn2.id {
+		t.Fatalf("expected distinct non-zero IDs, got %d and %d", fn1.id, fn2.id)
+	}
+	if FunctionValue(fn1).Hash() == FunctionValue(fn2).Hash() {
+		t.Fatalf("expected distinct hashes for distinct GoFunctions")
 	}
 }

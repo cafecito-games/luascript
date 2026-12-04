@@ -16,16 +16,16 @@ import "errors"
 // and newbox opcodes are the only ones that touch its contents.
 type Cell struct {
 	ref *Value
+	id  uint64
 }
 
 // NewCell returns a new Cell containing the given value.
 func NewCell(v Value) Cell {
-	return Cell{&v}
+	return Cell{ref: &v}
 }
 
-// newCell returns a new Cell instance containing the given value.
-func newCell(v Value) Cell {
-	return NewCell(v)
+func newCellWithID(id uint64, v Value) Cell {
+	return Cell{ref: &v, id: id}
 }
 
 // get returns the value that the cell c contains.

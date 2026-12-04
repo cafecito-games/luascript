@@ -106,7 +106,7 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (err error) {
 func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
 	rtErr := ToError(err)
 	if !rtErr.Handled() {
-		rtErr = rtErr.AddContext(c, -1)
+		rtErr = rtErr.addNearestLuaContext(c)
 		handler, handlerDepth := t.messageHandlerFor(c)
 		switch {
 		case handlerDepth >= maxErrorsInMessageHandler:
@@ -142,15 +142,16 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	protectedCallDepth := t.protectedCallDepth
 	defer func() {
 		t.protectedCallDepth = protectedCallDepth
-		ctx = t.PopContext()
 		if r := recover(); r != nil {
 			t.truncate(h)
 			termErr, ok := r.(ContextTerminationError)
 			if !ok {
+				t.popContextUnchecked()
 				panic(r)
 			}
 			err = termErr
 		}
+		ctx = t.PopContext()
 	}()
 	err = t.cleanupCloseStack(c, h, f())
 	if err != nil {
@@ -178,6 +179,7 @@ func (s *closeStack) pop() (Value, bool) {
 	}
 	sz--
 	v := s.stack[sz]
+	s.stack[sz] = NilValue
 	s.stack = s.stack[:sz]
 	return v, true
 }
@@ -185,6 +187,7 @@ func (s *closeStack) pop() (Value, bool) {
 func (s *closeStack) truncate(h int) {
 	sz := len(s.stack)
 	if sz > h {
+		clear(s.stack[h:sz])
 		s.stack = s.stack[:h]
 	}
 }
@@ -212,9 +215,8 @@ func (t *Thread) cleanupCloseStack(c Cont, h int, err error) error {
 			}
 			closeErr, ok := metacall(t, v, metaClose, args, NewTerminationWith(c, 0, false))
 			if !ok {
-				return errors.New("to be closed value missing a __close metamethod")
-			}
-			if closeErr != nil {
+				err = errors.New("to be closed value missing a __close metamethod")
+			} else if closeErr != nil {
 				err = closeErr
 			}
 		}
