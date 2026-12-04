@@ -904,17 +904,20 @@ func (a *array) grow(sz uintptr) *array {
 	if a == nil {
 		return &array{values: values}
 	}
+	oldLen := len(a.values)
 	copy(values, a.values)
 	a.values = values
 	if a.external {
 		a.external = false
-		var count uintptr
-		for _, v := range a.values[:a.len] {
+		var count, maxLen uintptr
+		for idx, v := range a.values[:oldLen] {
 			if !v.IsNil() {
 				count++
+				maxLen = uintptr(idx + 1)
 			}
 		}
 		a.count = count
+		a.len = maxLen
 		a.firstNonNil = 0
 	}
 	return a

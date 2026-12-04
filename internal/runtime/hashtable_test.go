@@ -513,6 +513,18 @@ func TestNewTableFromSliceReflectsExternalUpdates(t *testing.T) {
 	if len(seen) != 2 || seen[1] != IntValue(1) || seen[2] != IntValue(2) {
 		t.Fatalf("Next() saw %v, want {1:1, 2:2}", seen)
 	}
+
+	// Deleting key 2, restoring it through the backing slice, growing via key 3,
+	// and deleting keys 1 and 3 must keep key 2 visible to Next().
+	tbl.Set(IntValue(2), NilValue)
+	backing[1] = IntValue(2)
+	tbl.Set(IntValue(3), IntValue(3))
+	tbl.Set(IntValue(1), NilValue)
+	tbl.Set(IntValue(3), NilValue)
+	k, val, ok := tbl.Next(NilValue)
+	if !ok || k != IntValue(2) || val != IntValue(2) {
+		t.Fatalf("after grow+deletes, Next(nil) = (%v, %v, %v), want (2, 2, true)", k, val, ok)
+	}
 }
 
 func TestTableNextEnforcesCPULimitDuringScan(t *testing.T) {
