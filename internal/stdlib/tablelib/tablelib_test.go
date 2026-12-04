@@ -128,6 +128,14 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 	assert.Contains(t, err.Error(), "#2 must be a callable")
 	err = evalLuaError(t, `table.sort({1}, {})`)
 	assert.Contains(t, err.Error(), "#2 must be a callable")
+	err = evalLuaError(t, `table.sort({1}, setmetatable({}, { __call = {} }))`)
+	assert.Contains(t, err.Error(), "#2 must be a callable")
+	err = evalLuaError(t, `
+		local cycle = {}
+		cycle.__call = setmetatable({}, cycle)
+		table.sort({1}, setmetatable({}, cycle))
+	`)
+	assert.Contains(t, err.Error(), "#2 must be a callable")
 
 	// Explicit nil comparator and callable table with __call work.
 	result := evalLua(t, `

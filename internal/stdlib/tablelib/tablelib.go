@@ -68,12 +68,26 @@ func checkTable(t *rt.Thread, c *rt.GoCont, argIndex int, access tableAccess) (*
 	return nil, fmt.Errorf("#%d must be a table", argIndex+1)
 }
 
+const maxCallChainLength = 15
+
 func isCallable(t *rt.Thread, value rt.Value) bool {
-	if _, ok := value.TryCallable(); ok {
-		return true
+	for depth := 0; depth <= maxCallChainLength; depth++ {
+		if _, ok := value.TryCallable(); ok {
+			return true
+		}
+		if depth == maxCallChainLength {
+			return false
+		}
+		meta := t.RawMetatable(value)
+		if meta == nil {
+			return false
+		}
+		value = rt.RawGet(meta, callMetaName)
+		if value.IsNil() {
+			return false
+		}
 	}
-	meta := t.RawMetatable(value)
-	return meta != nil && !rt.RawGet(meta, callMetaName).IsNil()
+	return false
 }
 
 func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {

@@ -31,11 +31,17 @@ func pairs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	next := c.Next()
 	if pairsMeta := rt.RawGet(t.RawMetatable(collection), pairsMetaName); !pairsMeta.IsNil() {
 		resultCont := next
+		allocatedNormalizer := false
 		if existing, ok := next.(*rt.GoCont); !ok || existing.GoFunction != pairsNormalizerGoFunc {
 			resultCont = rt.NewGoCont(t, pairsNormalizerGoFunc, next)
+			allocatedNormalizer = true
 		}
 		metaCont, err := rt.Continue(t, pairsMeta, resultCont)
 		if err != nil {
+			if allocatedNormalizer {
+				t.ReleaseArrSize(unsafe.Sizeof(rt.Value{}), 4)
+				t.ReleaseSize(unsafe.Sizeof(rt.GoCont{}))
+			}
 			return nil, err
 		}
 		t.Push1(metaCont, collection)
