@@ -338,24 +338,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.TableValue(table), nil
 	case KindList:
 		items, _ := value.ref.([]Value)
-		nonNilCount := 0
-		lastNonNil := 0
-		for index, item := range items {
-			if !item.IsNil() {
-				nonNilCount++
-				lastNonNil = index + 1
-			}
+		denseLength := 0
+		for denseLength < len(items) && !items[denseLength].IsNil() {
+			denseLength++
 		}
-		var sequenceCapacity, recordCapacity int
-		if nonNilCount > 0 {
-			if nonNilCount*2 >= lastNonNil {
-				sequenceCapacity = lastNonNil
-			} else {
-				recordCapacity = nonNilCount
-			}
-		}
-		vm.EnsureTableCapacityBudget(runtimeInstance, sequenceCapacity, recordCapacity)
-		table := runtimeInstance.NewTableWithCapacity(sequenceCapacity, recordCapacity)
+		vm.EnsureTableCapacityBudget(runtimeInstance, denseLength, 0)
+		table := runtimeInstance.NewTableWithCapacity(denseLength, 0)
 		for index, item := range items {
 			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {

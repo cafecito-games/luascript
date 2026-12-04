@@ -343,6 +343,26 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	sparseVal, ok := sparseResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(99), sparseVal)
+
+	// Dense prefix with a distant entry must still fit within 128 KiB.
+	prefixVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 100_000,
+			MaxMemoryBytes:    128 * 1024,
+		},
+	})
+	require.NoError(t, err)
+	prefixAndDistant := make([]luascript.Value, 20_000)
+	for index := range 2_048 {
+		prefixAndDistant[index] = luascript.Int(int64(index + 1))
+	}
+	prefixAndDistant[19_999] = luascript.Int(777)
+	prefixResult, err := prefixVM.Call(sparseChunk, luascript.CallOptions{}, luascript.List(prefixAndDistant))
+	require.NoError(t, err)
+	distantVal, ok := prefixResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(777), distantVal)
 }
 
 func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
