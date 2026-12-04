@@ -120,6 +120,18 @@ func TestStringGsubFixes(t *testing.T) {
 	val, ok := res.First().AsBool()
 	require.True(t, ok)
 	assert.True(t, val)
+
+	// Direct single-buffer replacement expansion fits under 64KB for a 25KB subject.
+	gsubMemLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	res, err = evalLua(t, `local r, n = string.gsub(string.rep("a", 25000), "^.*", "%0", 1); return #r, n`, gsubMemLimits)
+	require.NoError(t, err)
+	gsubLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(25000), gsubLen)
 }
 
 func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {

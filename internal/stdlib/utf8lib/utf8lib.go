@@ -83,7 +83,7 @@ func codesLaxIteratorF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
-	if err := c.Check1Arg(); err != nil {
+	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
 	s, err := c.StringArg(0)
@@ -91,7 +91,10 @@ func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
 		return nil, err
 	}
 	var position int64
-	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+	if !c.Arg(1).IsNil() {
+		if posStr, ok := c.Arg(1).TryString(); ok {
+			t.RequireCPU(uint64(len(posStr)/64 + 1))
+		}
 		position, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
@@ -141,7 +144,12 @@ func codes(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if lax {
 		iterator = codesLaxIterator
 	}
-	return c.PushingNext(t.Runtime, rt.FunctionValue(iterator), rt.StringValue(s), rt.IntValue(0)), nil
+	state := c.Arg(0)
+	if state.Type() != rt.StringType {
+		t.RequireBytes(len(s))
+		state = rt.StringValue(s)
+	}
+	return c.PushingNext(t.Runtime, rt.FunctionValue(iterator), state, rt.IntValue(0)), nil
 }
 
 func codepoint(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {

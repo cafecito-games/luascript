@@ -211,16 +211,16 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext(t.Runtime, rt.FunctionValue(iterGof)), nil
 }
 
-func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures []pattern.Capture) (string, uint64, error) {
+func writeGsubReplacement(t *rt.Thread, out *strings.Builder, replacementString, s string, captures []pattern.Capture) (uint64, error) {
 	if strings.IndexByte(replacementString, '%') == -1 {
 		t.RequireCPU(uint64(len(replacementString)/16 + 1))
 		mem := t.RequireBytes(len(replacementString))
-		return replacementString, mem, nil
+		out.WriteString(replacementString)
+		return mem, nil
 	}
 
 	t.RequireCPU(uint64(len(replacementString)/16 + 1))
 	var (
-		out        strings.Builder
 		chargedMem uint64
 		lastCopied int
 		maxIndex   = len(captures) - 1
@@ -235,7 +235,7 @@ func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures [
 		}
 		if i+1 >= len(replacementString) {
 			t.ReleaseMem(chargedMem)
-			return "", 0, errInvalidReplPct
+			return 0, errInvalidReplPct
 		}
 		if i > lastCopied {
 			chargedMem += t.RequireBytes(i - lastCopied)
@@ -251,7 +251,7 @@ func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures [
 			index := int(b - '0')
 			if index > maxIndex {
 				t.ReleaseMem(chargedMem)
-				return "", 0, pattern.ErrInvalidCaptureIdx(index)
+				return 0, pattern.ErrInvalidCaptureIdx(index)
 			}
 			captureIndex := index
 			if len(captures) == 1 && index == 1 {
@@ -270,7 +270,7 @@ func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures [
 			}
 		default:
 			t.ReleaseMem(chargedMem)
-			return "", 0, errInvalidReplPct
+			return 0, errInvalidReplPct
 		}
 		lastCopied = i + 1
 	}
@@ -278,7 +278,7 @@ func expandGsubReplacement(t *rt.Thread, replacementString, s string, captures [
 		chargedMem += t.RequireBytes(len(replacementString) - lastCopied)
 		out.WriteString(replacementString[lastCopied:])
 	}
-	return out.String(), chargedMem, nil
+	return chargedMem, nil
 }
 
 func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -311,15 +311,18 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	patternMem := t.RequireBytes(pat.MemSize())
 	defer t.ReleaseMem(patternMem)
 
-	// replacementFunc computes the substitution string for a match, charges its
-	// memory, and reports whether the original matched substring should be kept.
-	var replacementFunc func([]pattern.Capture) (string, uint64, bool, error)
+	var (
+		replacementString string
+		isStringRepl      bool
+		// replacementFunc computes the substitution string for table/callable
+		// replacements, charges its memory, and reports whether the original
+		// matched substring should be kept.
+		replacementFunc func([]pattern.Capture) (string, uint64, bool, error)
+	)
 
-	if replacementString, ok := replacement.ToString(); ok {
-		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
-			sub, mem, err := expandGsubReplacement(t, replacementString, s, captures)
-			return sub, mem, false, err
-		}
+	if str, ok := replacement.ToString(); ok {
+		replacementString = str
+		isStringRepl = true
 	} else if replacementTable, ok := replacement.TryTable(); ok {
 		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
 			gc := captures[0]
@@ -388,18 +391,33 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		start, end := gc.Start(), gc.End()
 		if allowEmpty || start != si || end != si {
 			matchCount++
-			sub, subMem, same, err := replacementFunc(captures)
-			if err != nil {
-				t.ReleaseMem(builderMem)
-				return nil, err
-			}
-			if !same {
+			if isStringRepl {
+				if start > sj {
+					builderMem += t.RequireBytes(start - sj)
+					_, _ = sb.WriteString(s[sj:start])
+				}
+				subMem, replErr := writeGsubReplacement(t, &sb, replacementString, s, captures)
+				if replErr != nil {
+					t.ReleaseMem(builderMem)
+					return nil, replErr
+				}
 				builderMem += subMem
-				builderMem += t.RequireBytes(start - sj)
-				_, _ = sb.WriteString(s[sj:start])
-				_, _ = sb.WriteString(sub)
 				sj = end
 				modified = true
+			} else {
+				sub, subMem, same, replErr := replacementFunc(captures)
+				if replErr != nil {
+					t.ReleaseMem(builderMem)
+					return nil, replErr
+				}
+				if !same {
+					builderMem += subMem
+					builderMem += t.RequireBytes(start - sj)
+					_, _ = sb.WriteString(s[sj:start])
+					_, _ = sb.WriteString(sub)
+					sj = end
+					modified = true
+				}
 			}
 		}
 		if anchored {

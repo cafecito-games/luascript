@@ -99,6 +99,13 @@ func TestUTF8CodesStatelessAndLax(t *testing.T) {
 		assert(p == 2 and c == 121)
 		p, c = iter("xy", 2)
 		assert(p == nil and c == nil)
+		p, c = iter("xy", nil)
+		assert(p == 1 and c == 120)
+		assert(not pcall(iter, "xy"))
+
+		-- Numeric subject converts to string state.
+		local _, numState, numInit = utf8.codes(123)
+		assert(type(numState) == "string" and numState == "123" and numInit == 0)
 
 		-- Leading continuation byte errors immediately.
 		assert(not pcall(utf8.codes, "\x80"))
@@ -134,6 +141,23 @@ func TestUTF8CodesStatelessAndLax(t *testing.T) {
 	val, ok := res.First().AsBool()
 	require.True(t, ok)
 	assert.True(t, val)
+
+	// Padded string control argument must charge CPU proportional to its length.
+	cpuScript := `
+		local iter = utf8.codes("a")
+		local pos = "0" .. string.rep(" ", 20000)
+		for i = 1, 50 do
+			iter("a", pos)
+		end
+		return true
+	`
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 5_000,
+		MaxMemoryBytes:    256 * 1024,
+	}
+	_, err = evalLua(t, cpuScript, limits)
+	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
 }
 
 func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
