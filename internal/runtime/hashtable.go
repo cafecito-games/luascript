@@ -139,7 +139,6 @@ func (t *mixedTable) insert(k, v Value) {
 			if wasNil && !v.IsNil() {
 				t.metaAbsent = 0
 				t.live++
-				t.firstLive = 0
 			} else if !wasNil && v.IsNil() {
 				t.live--
 			}
@@ -398,11 +397,10 @@ func (t *mixedTable) growArray(sz uintptr) (moved bool) {
 // It is easy to check that in the 3 cases all invariants (I1), (I2) and (I3)
 // are preserved.
 type hashTable struct {
-	slots     []hashTableSlot
-	nextFree  uintptr
-	live      uintptr
-	firstLive uintptr
-	base      uint8
+	slots    []hashTableSlot
+	nextFree uintptr
+	live     uintptr
+	base     uint8
 
 	// metaAbsent says which metamethods, by metaID, the table is known
 	// not to have, when it is used as a metatable (see Table.metaField).
@@ -458,7 +456,6 @@ func (t *hashTable) set(k, v Value) {
 		it.value = v
 		if wasNil && !v.IsNil() {
 			t.live++
-			t.firstLive = 0
 		} else if !wasNil && v.IsNil() {
 			t.live--
 		}
@@ -469,7 +466,6 @@ func (t *hashTable) set(k, v Value) {
 	}
 	if !v.IsNil() {
 		t.live++
-		t.firstLive = 0
 	}
 }
 
@@ -563,7 +559,6 @@ func (t *hashTable) grow() *hashTable {
 
 	// Populate the new
 	t.nextFree = copyItems(items, t.slots, mask, mask)
-	t.firstLive = 0
 	t.base = base
 	t.slots = items
 	return t
@@ -576,7 +571,6 @@ func (t *hashTable) cleanup() {
 	mask := uintptr(len(t.slots) - 1)
 	items := make([]hashTableSlot, len(t.slots))
 	t.nextFree = copyItems(items, t.slots, mask, mask)
-	t.firstLive = 0
 	t.slots = items
 }
 
@@ -587,8 +581,7 @@ func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, o
 
 	// Find the starting point
 	var i uintptr
-	fromStart := k.IsNil()
-	if !fromStart {
+	if !k.IsNil() {
 		var it *hashTableSlot
 		it, i = findSlot(t.slots, (1<<t.base)-1, k, anyKey)
 		if it == nil {
@@ -598,30 +591,18 @@ func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, o
 			return NilValue, NilValue, true
 		}
 		i++
-		if i < t.firstLive {
-			i = t.firstLive
-		}
-	} else {
-		if t.live == 0 {
-			return NilValue, NilValue, true
-		}
-		i = t.firstLive
+	} else if t.live == 0 {
+		return NilValue, NilValue, true
 	}
 
 	// Iterate to the next item
 	var nextIt hashTableSlot
 	for {
 		if int(i) >= len(t.slots) {
-			if fromStart {
-				t.firstLive = uintptr(len(t.slots))
-			}
 			return NilValue, NilValue, true
 		}
 		nextIt = t.slots[i]
 		if !nextIt.value.IsNil() {
-			if fromStart {
-				t.firstLive = i
-			}
 			return nextIt.key, nextIt.value, true
 		}
 		if r != nil {
@@ -787,11 +768,10 @@ func removeKey(slots []hashTableSlot, mask uintptr, k Value) (wasSet bool) {
 const maxArrayRemoveScan = 16
 
 type array struct {
-	values      []Value
-	len         uintptr
-	count       uintptr
-	firstNonNil uintptr
-	external    bool
+	values   []Value
+	len      uintptr
+	count    uintptr
+	external bool
 }
 
 func (a *array) get(i int64) (v Value, ok bool) {
@@ -811,9 +791,6 @@ func (a *array) setValue(i int64, v Value) (ok bool) {
 		if !a.external {
 			if wasNil && !v.IsNil() {
 				a.count++
-				if idx < a.firstNonNil {
-					a.firstNonNil = idx
-				}
 			} else if !wasNil && v.IsNil() {
 				a.count--
 			}
@@ -853,7 +830,6 @@ func (a *array) remove(i int64) (ok bool, wasSet bool) {
 		a.count--
 		if a.count == 0 {
 			a.len = 0
-			a.firstNonNil = 0
 			return
 		}
 	}
@@ -889,26 +865,16 @@ func (a *array) nextWithRuntime(r *Runtime, i int64) (next int64, v Value, ok bo
 	if (!a.external && a.count == 0) || i >= int64(a.len) {
 		return
 	}
-	fromStart := i == 0
-	if !a.external && i < int64(a.firstNonNil) {
-		i = int64(a.firstNonNil)
-	}
 	for i < int64(a.len) {
 		v = a.values[i]
 		i++
 		if !v.IsNil() {
-			if fromStart && !a.external {
-				a.firstNonNil = uintptr(i - 1)
-			}
 			next = i
 			return
 		}
 		if r != nil {
 			r.RequireCPU(1)
 		}
-	}
-	if fromStart && !a.external {
-		a.firstNonNil = a.len
 	}
 	return
 }
@@ -932,7 +898,6 @@ func (a *array) grow(sz uintptr) *array {
 		}
 		a.count = count
 		a.len = maxLen
-		a.firstNonNil = 0
 	}
 	return a
 }

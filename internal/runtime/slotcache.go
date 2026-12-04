@@ -148,7 +148,6 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 				tbl.metaAbsent = 0 // the key is added back
 				if !v.IsNil() {
 					tbl.live++
-					tbl.firstLive = 0
 				}
 			} else if v.IsNil() {
 				tbl.live--

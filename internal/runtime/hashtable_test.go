@@ -491,33 +491,37 @@ func TestArrayRemoveBoundedScanAndBorder(t *testing.T) {
 	}
 }
 
-func TestTableNextCachesLeadingHolesAndChargesCPU(t *testing.T) {
+func TestTableNextChargesCPUAndIsDeterministicAcrossCalls(t *testing.T) {
 	r := New(nil)
-	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
-	defer r.PopContext()
-
 	tbl := r.NewTableWithCapacity(500, 0)
 	r.SetTable(tbl, IntValue(500), StringValue("tail"))
+	tbl.Freeze()
 
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
 	beforeFirst := r.UsedResources().Cpu
 	k, val, ok := r.TableNext(tbl, NilValue)
 	afterFirst := r.UsedResources().Cpu
+	r.PopContext()
 	if !ok || k != IntValue(500) || val != StringValue("tail") {
 		t.Fatalf("first TableNext = (%v, %v, %v), want (500, tail, true)", k, val, ok)
 	}
-	if afterFirst-beforeFirst < 400 {
-		t.Fatalf("expected CPU charge for skipped holes on first scan, got %d", afterFirst-beforeFirst)
+	if afterFirst-beforeFirst != 499 {
+		t.Fatalf("expected 499 CPU units for 499 skipped holes, got %d", afterFirst-beforeFirst)
 	}
 
-	// Subsequent call starts from cached firstNonNil with zero skipped holes.
+	// Unmetered Table.Next read between contexts must not alter subsequent metered CPU usage.
+	_, _, _ = tbl.Next(NilValue)
+
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
 	beforeSecond := r.UsedResources().Cpu
 	k2, val2, ok2 := r.TableNext(tbl, NilValue)
 	afterSecond := r.UsedResources().Cpu
+	r.PopContext()
 	if !ok2 || k2 != IntValue(500) || val2 != StringValue("tail") {
 		t.Fatalf("second TableNext = (%v, %v, %v), want (500, tail, true)", k2, val2, ok2)
 	}
-	if afterSecond-beforeSecond != 0 {
-		t.Fatalf("expected 0 skipped steps on cached second scan, got %d", afterSecond-beforeSecond)
+	if afterSecond-beforeSecond != afterFirst-beforeFirst {
+		t.Fatalf("CPU charge changed across calls: first=%d, second=%d", afterFirst-beforeFirst, afterSecond-beforeSecond)
 	}
 }
 
@@ -561,6 +565,7 @@ func TestTableNextEnforcesCPULimitDuringScan(t *testing.T) {
 	r := New(nil)
 	tbl := r.NewTableWithCapacity(100000, 0)
 	r.SetTable(tbl, IntValue(100000), IntValue(1))
+	tbl.Freeze()
 
 	_, err := r.MainThread().CallContext(RuntimeContextDef{
 		HardLimits: RuntimeResources{Cpu: 2},
@@ -571,7 +576,17 @@ func TestTableNextEnforcesCPULimitDuringScan(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected CPU limit termination during TableNext scan")
 	}
-	if tbl.firstNonNil != 0 {
-		t.Fatalf("firstNonNil updated to %d despite early CPU termination", tbl.firstNonNil)
+
+	// An unmetered Table.Next read must not prevent a subsequent identical metered call from hitting the same CPU limit.
+	_, _, _ = tbl.Next(NilValue)
+
+	_, err2 := r.MainThread().CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 2},
+	}, func() error {
+		r.TableNext(tbl, NilValue)
+		return nil
+	})
+	if err2 == nil {
+		t.Fatal("expected identical CPU limit termination after intermediate Table.Next read")
 	}
 }
