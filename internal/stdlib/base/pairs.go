@@ -6,19 +6,18 @@ func pairs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	coll := c.Arg(0)
+	collection := c.Arg(0)
 	next := c.Next()
-	if pairsMeta := rt.RawGet(t.RawMetatable(coll), pairsMetaName); !pairsMeta.IsNil() {
-		// The metamethod returns where pairs would: this is a tail call, so
-		// no Go code waits for it and it can yield.
-		metaCont, err := rt.Continue(t, pairsMeta, next)
-		if err != nil {
+	if pairsMeta := rt.RawGet(t.RawMetatable(collection), pairsMetaName); !pairsMeta.IsNil() {
+		var results [4]rt.Value
+		termination := rt.NewTermination(c, results[:], nil)
+		if err := rt.Call(t, pairsMeta, []rt.Value{collection}, termination); err != nil {
 			return nil, err
 		}
-		t.Push1(metaCont, coll)
-		return metaCont, nil
+		t.Push(next, termination.Get(0), termination.Get(1), termination.Get(2), termination.Get(3))
+		return next, nil
 	}
-	t.Push(next, rt.FunctionValue(nextGoFunc), coll, rt.NilValue)
+	t.Push(next, rt.FunctionValue(nextGoFunc), collection, rt.NilValue, rt.NilValue)
 	return next, nil
 }
 

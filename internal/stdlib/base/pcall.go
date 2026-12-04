@@ -15,16 +15,12 @@ func pcall(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 func xpcall(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	var err error
-	if err = c.CheckNArgs(2); err != nil {
+	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	var msgHandler rt.Callable
-	if !c.Arg(1).IsNil() {
-		msgHandler, err = c.CallableArg(1)
-		if err != nil {
-			return nil, err
-		}
+	messageHandler, err := c.CallableArg(1)
+	if err != nil {
+		return nil, err
 	}
-	return t.ProtectedCall("xpcall", c.Arg(0), c.Etc(), msgHandler, c.Next()), nil
+	return t.ProtectedCall("xpcall", c.Arg(0), c.Etc(), messageHandler, c.Next()), nil
 }

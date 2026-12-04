@@ -1,0 +1,183 @@
+package base_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func evalLua(t *testing.T, source string) luascript.EvalResult {
+	t.Helper()
+	chunk, err := luascript.Compile("base_test.lua", []byte(source), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	result, err := vm.Eval(chunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	return result
+}
+
+func evalLuaError(t *testing.T, source string) error {
+	t.Helper()
+	chunk, err := luascript.Compile("base_test.lua", []byte(source), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Eval(chunk, luascript.CallOptions{})
+	require.Error(t, err)
+	return err
+}
+
+func TestXpcallRejectsNilHandler(t *testing.T) {
+	err := evalLuaError(t, `return xpcall(function() return 1 end, nil)`)
+	assert.Contains(t, err.Error(), "#2 must be a callable")
+
+	err = evalLuaError(t, `return xpcall(function() error("boom") end, nil)`)
+	assert.Contains(t, err.Error(), "#2 must be a callable")
+
+	err = evalLuaError(t, `return xpcall(function() return 1 end, 123)`)
+	assert.Contains(t, err.Error(), "#2 must be a callable")
+
+	result := evalLua(t, `
+		local ok, message = xpcall(function() error("boom", 0) end, function(err)
+			return "handled:" .. tostring(err)
+		end)
+		assert(ok == false)
+		assert(message == "handled:boom")
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}
+
+func TestErrorNilAndLevels(t *testing.T) {
+	result := evalLua(t, `
+		local ok, err = pcall(error, nil)
+		assert(ok == false)
+		assert(err == nil)
+
+		ok, err = pcall(error)
+		assert(ok == false)
+		assert(err == nil)
+
+		ok, err = xpcall(function() error(nil) end, function(e)
+			return e == nil
+		end)
+		assert(ok == false)
+		assert(err == true)
+
+		-- Explicit nil level defaults to level 1 (attaches file:line context).
+		ok, err = pcall(function() error("boom", nil) end)
+		assert(ok == false)
+		assert(type(err) == "string")
+		assert(string.find(err, "base_test.lua:", 1, true) ~= nil)
+		assert(string.find(err, "boom", 1, true) ~= nil)
+
+		-- Level 0 and negative levels must not attach file:line context.
+		ok, err = pcall(error, "plain", 0)
+		assert(ok == false)
+		assert(err == "plain")
+
+		ok, err = pcall(error, "negative", -1)
+		assert(ok == false)
+		assert(err == "negative")
+
+		ok, err = pcall(error, "deep-negative", -100)
+		assert(ok == false)
+		assert(err == "deep-negative")
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}
+
+func TestPairsReturnsFourValues(t *testing.T) {
+	result := evalLua(t, `
+		local items = {a = 1}
+		assert(select("#", pairs(items)) == 4)
+		local iter, state, initial, closer = pairs(items)
+		assert(iter == next and state == items and initial == nil and closer == nil)
+
+		-- __pairs returning fewer than 4 values is padded to 4 values.
+		local shortObj = setmetatable({}, {
+			__pairs = function(self)
+				return next, self
+			end,
+		})
+		assert(select("#", pairs(shortObj)) == 4)
+		local sIter, sState, sInit, sClose = pairs(shortObj)
+		assert(sIter == next and sState == shortObj and sInit == nil and sClose == nil)
+
+		-- __pairs returning 5 values is truncated to 4 values.
+		local closed = false
+		local closerObj = setmetatable({}, {
+			__close = function() closed = true end,
+		})
+		local longObj = setmetatable({x = 10}, {
+			__pairs = function(self)
+				return next, self, nil, closerObj, "extra"
+			end,
+		})
+		assert(select("#", pairs(longObj)) == 4)
+		local lIter, lState, lInit, lClose = pairs(longObj)
+		assert(lIter == next and lState == longObj and lInit == nil and lClose == closerObj)
+
+		-- Verify generic for invokes the 4th to-be-closed value from __pairs.
+		local seen = 0
+		for _, v in pairs(longObj) do
+			seen = seen + v
+		end
+		assert(seen == 10 and closed == true)
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}
+
+func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {
+	result := evalLua(t, `
+		assert(tonumber("123", nil) == 123)
+		assert(tonumber("  \t\n\r\f\v 123 \t\n\r\f\v ", nil) == 123)
+		assert(tonumber("  \t\n\r\f\v FF \t\n\r\f\v ", 16) == 255)
+		assert(tonumber(42, nil) == 42)
+		assert(tonumber("-101", 2) == -5)
+		assert(tonumber("+z", 36) == 35)
+
+		-- Unicode whitespace must not be trimmed in either mode.
+		local nbsp = "\xC2\xA0"
+		local emSpace = "\xE2\x80\x83"
+		assert(tonumber(nbsp .. "123") == nil)
+		assert(tonumber("123" .. nbsp) == nil)
+		assert(tonumber(nbsp .. "123", nil) == nil)
+		assert(tonumber(emSpace .. "123") == nil)
+		assert(tonumber(nbsp .. "FF", 16) == nil)
+		assert(tonumber("FF" .. nbsp, 16) == nil)
+		assert(tonumber(emSpace .. "FF", 16) == nil)
+
+		assert(tonumber("   ") == nil)
+		assert(tonumber("   ", 10) == nil)
+		assert(tonumber("+", 10) == nil)
+		assert(tonumber("-", 10) == nil)
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+
+	err := evalLuaError(t, `return tonumber("123", 1)`)
+	assert.Contains(t, err.Error(), "#2 out of range")
+	err = evalLuaError(t, `return tonumber("123", 37)`)
+	assert.Contains(t, err.Error(), "#2 out of range")
+	err = evalLuaError(t, `return tonumber(123, 10)`)
+	assert.Contains(t, err.Error(), "#1 must be a string")
+}

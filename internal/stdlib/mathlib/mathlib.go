@@ -7,6 +7,13 @@ import (
 	rt "github.com/cafecito-games/luascript/internal/runtime"
 )
 
+const (
+	// minInt64Float is -2^63, which is exactly representable as float64.
+	minInt64Float = float64(math.MinInt64)
+	// maxInt64Float is 2^63 (math.MaxInt64 rounds up to 2^63 in float64).
+	maxInt64Float = float64(math.MaxInt64)
+)
+
 // Load creates and returns the frozen, deterministic Lua math standard library.
 func Load(r *rt.Runtime) *rt.Table {
 	pkg := rt.NewTable()
@@ -47,13 +54,48 @@ func Load(r *rt.Runtime) *rt.Table {
 	return pkg
 }
 
+func chargeStringConversionCPU(t *rt.Thread, value rt.Value) {
+	if s, ok := value.TryString(); ok {
+		t.RequireCPU(uint64(len(s)/64 + 1))
+	}
+}
+
+func floatArg(t *rt.Thread, c *rt.GoCont, index int) (float64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.FloatArg(index)
+}
+
+func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.IntArg(index)
+}
+
+func numberArg(t *rt.Thread, c *rt.GoCont, index int) (int64, float64, rt.NumberType) {
+	value := c.Arg(index)
+	chargeStringConversionCPU(t, value)
+	return rt.ToNumber(value)
+}
+
+// integralFloatValue converts an integral float64 into an integer Value when it
+// fits losslessly in int64, guarded explicitly so 2.0^63 stays a float on both
+// ARM64 and x86-64.
+func integralFloatValue(f float64) rt.Value {
+	if f >= minInt64Float && f < maxInt64Float {
+		n := int64(f)
+		if float64(n) == f {
+			return rt.IntValue(n)
+		}
+	}
+	return rt.FloatValue(f)
+}
+
 func abs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, tp := rt.ToNumber(c.Arg(0))
-	switch tp {
+	n, f, numberType := numberArg(t, c, 0)
+	switch numberType {
 	case rt.IsInt:
 		if n < 0 {
 			n = -n
@@ -71,7 +113,7 @@ func acos(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +125,7 @@ func asin(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -95,13 +137,13 @@ func atan(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	y, err := c.FloatArg(0)
+	y, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
 	var x float64 = 1
-	if c.NArgs() >= 2 {
-		x, err = c.FloatArg(1)
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		x, err = floatArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -115,18 +157,12 @@ func ceil(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, tp := rt.ToNumber(c.Arg(0))
-	switch tp {
+	n, f, numberType := numberArg(t, c, 0)
+	switch numberType {
 	case rt.IsInt:
 		t.Push1(next, rt.IntValue(n))
 	case rt.IsFloat:
-		f = math.Ceil(f)
-		n = int64(f)
-		if float64(n) == f {
-			t.Push1(next, rt.IntValue(n))
-		} else {
-			t.Push1(next, rt.FloatValue(f))
-		}
+		t.Push1(next, integralFloatValue(math.Ceil(f)))
 	default:
 		return nil, errors.New("#1 must be a number")
 	}
@@ -137,7 +173,7 @@ func cos(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +185,7 @@ func deg(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +197,7 @@ func exp(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -174,18 +210,12 @@ func floor(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, tp := rt.ToNumber(c.Arg(0))
-	switch tp {
+	n, f, numberType := numberArg(t, c, 0)
+	switch numberType {
 	case rt.IsInt:
 		t.Push1(next, rt.IntValue(n))
 	case rt.IsFloat:
-		f = math.Floor(f)
-		n = int64(f)
-		if float64(n) == f {
-			t.Push1(next, rt.IntValue(n))
-		} else {
-			t.Push1(next, rt.FloatValue(f))
-		}
+		t.Push1(next, integralFloatValue(math.Floor(f)))
 	default:
 		return nil, errors.New("#1 must be a number")
 	}
@@ -196,33 +226,56 @@ func fmod(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	x, _ := rt.ToNumberValue(c.Arg(0))
-	y, _ := rt.ToNumberValue(c.Arg(1))
-	res, ok, err := rt.Mod(x, y)
-	if !ok {
-		err = errors.New("expected numeric arguments")
+	xInt, xFloat, xType := numberArg(t, c, 0)
+	if xType == rt.NaN {
+		return nil, errors.New("#1 must be a number")
 	}
-	if err != nil {
-		return nil, err
+	yInt, yFloat, yType := numberArg(t, c, 1)
+	if yType == rt.NaN {
+		return nil, errors.New("#2 must be a number")
 	}
-	return c.PushingNext1(t.Runtime, res), nil
+	if xType == rt.IsInt && yType == rt.IsInt {
+		if yInt == 0 {
+			return nil, errors.New("#2 must not be zero")
+		}
+		if yInt == -1 {
+			return c.PushingNext1(t.Runtime, rt.IntValue(0)), nil
+		}
+		return c.PushingNext1(t.Runtime, rt.IntValue(xInt%yInt)), nil
+	}
+	if xType == rt.IsInt {
+		xFloat = float64(xInt)
+	}
+	if yType == rt.IsInt {
+		yFloat = float64(yInt)
+	}
+	return c.PushingNext1(t.Runtime, rt.FloatValue(math.Mod(xFloat, yFloat))), nil
 }
 
 func log(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
-	y := math.Log(x)
-	if c.NArgs() >= 2 {
-		b, err := c.FloatArg(1)
+	var y float64
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		base, err := floatArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
-		y = y / math.Log(b)
+		switch base {
+		case 2:
+			y = math.Log2(x)
+		case 10:
+			y = math.Log10(x)
+		default:
+			y = math.Log(x) / math.Log(base)
+		}
+	} else {
+		y = math.Log(x)
 	}
 	return c.PushingNext1(t.Runtime, rt.FloatValue(y)), nil
 }
@@ -233,6 +286,7 @@ func max(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	x := c.Arg(0)
 	for _, y := range c.Etc() {
+		t.RequireCPU(1)
 		lt, err := rt.Lt(t, x, y)
 		if err != nil {
 			return nil, err
@@ -250,6 +304,7 @@ func min(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	x := c.Arg(0)
 	for _, y := range c.Etc() {
+		t.RequireCPU(1)
 		lt, err := rt.Lt(t, y, x)
 		if err != nil {
 			return nil, err
@@ -266,33 +321,35 @@ func modf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	arg := c.Arg(0)
-	if _, ok := arg.TryInt(); ok {
-		t.Push1(next, arg)
+	n, x, numberType := numberArg(t, c, 0)
+	switch numberType {
+	case rt.IsInt:
+		t.Push1(next, rt.IntValue(n))
 		t.Push1(next, rt.FloatValue(0))
 		return next, nil
+	case rt.IsFloat:
+		var intPart, fracPart float64
+		if math.IsInf(x, 0) {
+			intPart, fracPart = x, 0
+		} else {
+			intPart, fracPart = math.Modf(x)
+			if x == intPart {
+				fracPart = 0
+			}
+		}
+		t.Push1(next, integralFloatValue(intPart))
+		t.Push1(next, rt.FloatValue(fracPart))
+		return next, nil
+	default:
+		return nil, errors.New("#1 must be a number")
 	}
-
-	x, ok := arg.TryFloat()
-	if !ok {
-		return nil, errors.New("#1 must be numeric")
-	}
-	var i, f float64
-	if math.IsInf(x, 0) {
-		i, f = x, 0
-	} else {
-		i, f = math.Modf(x)
-	}
-	t.Push1(next, rt.FloatValue(i))
-	t.Push1(next, rt.FloatValue(f))
-	return next, nil
 }
 
 func rad(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +361,7 @@ func sin(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +373,7 @@ func sqrt(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +385,7 @@ func tan(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +397,7 @@ func tointeger(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	n, err := c.IntArg(0)
+	n, err := intArg(t, c, 0)
 	if err != nil {
 		return c.PushingNext1(t.Runtime, rt.NilValue), nil
 	}
@@ -351,24 +408,24 @@ func typef(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	var tp rt.Value
+	var numberType rt.Value
 	switch c.Arg(0).NumberType() {
 	case rt.IntType:
-		tp = rt.StringValue("integer")
+		numberType = rt.StringValue("integer")
 	case rt.FloatType:
-		tp = rt.StringValue("float")
+		numberType = rt.StringValue("float")
 	}
-	return c.PushingNext1(t.Runtime, tp), nil
+	return c.PushingNext1(t.Runtime, numberType), nil
 }
 
 func ult(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	x, err := c.IntArg(0)
+	x, err := intArg(t, c, 0)
 	var y int64
 	if err == nil {
-		y, err = c.IntArg(1)
+		y, err = intArg(t, c, 1)
 	}
 	if err != nil {
 		return nil, err
@@ -381,27 +438,27 @@ func frexp(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
-	m, e := math.Frexp(x)
-	return c.PushingNext(t.Runtime, rt.FloatValue(m), rt.IntValue(int64(e))), nil
+	mantissa, exponent := math.Frexp(x)
+	return c.PushingNext(t.Runtime, rt.FloatValue(mantissa), rt.IntValue(int64(exponent))), nil
 }
 
 func ldexp(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
 	}
-	x, err := c.FloatArg(0)
+	x, err := floatArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
-	e, err := c.IntArg(1)
+	exponent, err := intArg(t, c, 1)
 	if err != nil {
 		return nil, err
 	}
-	return c.PushingNext1(t.Runtime, rt.FloatValue(ldexpSaturating(x, e))), nil
+	return c.PushingNext1(t.Runtime, rt.FloatValue(ldexpSaturating(x, exponent))), nil
 }
 
 // maxLdexpExp bounds the exponent passed to math.Ldexp. It is far beyond the
@@ -413,12 +470,12 @@ const maxLdexpExp = 1 << 16
 // bounded first because math.Ldexp's own exponent arithmetic overflows near
 // math.MaxInt and math.MinInt (math.Ldexp(2, math.MaxInt) returns 0, not
 // +Inf), and because int(e) would wrap where int is 32 bits.
-func ldexpSaturating(x float64, e int64) float64 {
-	if e > maxLdexpExp {
+func ldexpSaturating(x float64, exponent int64) float64 {
+	if exponent > maxLdexpExp {
 		return math.Ldexp(x, maxLdexpExp)
 	}
-	if e < -maxLdexpExp {
+	if exponent < -maxLdexpExp {
 		return math.Ldexp(x, -maxLdexpExp)
 	}
-	return math.Ldexp(x, int(e))
+	return math.Ldexp(x, int(exponent))
 }

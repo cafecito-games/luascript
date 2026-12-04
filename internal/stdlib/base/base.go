@@ -10,6 +10,7 @@ import (
 func Load(r *rt.Runtime, env *rt.Table) {
 	r.SetEnv(env, "_G", rt.TableValue(env))
 	r.SetEnv(env, "_VERSION", rt.StringValue("Lua 5.5"))
+	r.SetEnv(env, "next", rt.FunctionValue(nextGoFunc))
 
 	rt.SolemnlyDeclareCompliance(
 		rt.ComplyCpuSafe|rt.ComplyMemSafe|rt.ComplyTimeSafe|rt.ComplyIoSafe,
@@ -18,7 +19,6 @@ func Load(r *rt.Runtime, env *rt.Table) {
 		r.SetEnvGoFunc(env, "error", errorF, 2, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(env, "getmetatable", getmetatable, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(env, "ipairs", ipairs, 1, false, rt.NoYieldAcross),
-		r.SetEnvGoFunc(env, "next", next, 2, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(env, "pairs", pairs, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(env, "pcall", pcall, 1, true),
 		r.SetEnvGoFunc(env, "rawequal", rawequal, 2, false, rt.NoYieldAcross),
