@@ -150,3 +150,17 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		assert.Equal(t, wantCode, entry.Error.Code)
 	}
 }
+
+func TestFixturesAllowOrdinaryObjectWithMockFieldInCallReturns(t *testing.T) {
+	script := `return function(mock) return mock() end`
+	fixtures := `{"cases":[
+		{"name":"ordinary object with $mock field",
+		 "args":[{"$mock":"m"}],
+		 "calls":[{"mock":"m","returns":[{"$mock":42,"status":"ok"}]}],
+		 "returns":[{"$mock":42,"status":"ok"}]}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 1)
+	assert.True(t, result.Cases[0].OK)
+}

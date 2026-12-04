@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
+	"unsafe"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -222,6 +224,7 @@ func (machine *Machine) executeGuarded(
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
 
+	var capturedUsage Usage
 	defer func() {
 		clear(machine.chunkResultBuffer[:])
 		clear(machine.argumentBuffer[:])
@@ -232,6 +235,7 @@ func (machine *Machine) executeGuarded(
 			machine.resultValues = machine.resultValues[:0]
 		}
 		if recovered := recover(); recovered != nil {
+			usage = capturedUsage
 			err = translatePanic(recovered)
 		}
 	}()
@@ -246,6 +250,14 @@ func (machine *Machine) executeGuarded(
 
 	var hostError error
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
+		defer func() {
+			used := machine.runtime.UsedResources()
+			capturedUsage = Usage{
+				ExecutionUnits: used.Cpu,
+				MemoryBytes:    used.Memory,
+			}
+		}()
+
 		env := machine.newCallEnv(extraGlobals)
 		if buildGlobals != nil {
 			if err := buildGlobals(env); err != nil {
@@ -321,7 +333,17 @@ func (machine *Machine) executeGuarded(
 }
 
 func (machine *Machine) newCallEnv(extraGlobals int) *rt.Table {
-	env := machine.runtime.NewTableWithCapacity(0, 1+extraGlobals)
+	recordCount := 1 + extraGlobals
+	if unused := machine.runtime.UnusedMem(); unused > 0 && recordCount > 0 {
+		const hashSlotEstimateBytes = 2 * uint64(unsafe.Sizeof(rt.Value{}))
+		shift := bits.Len(uint(recordCount - 1))
+		if shift >= 60 || (uint64(1)<<shift) >= unused/hashSlotEstimateBytes+1 {
+			machine.runtime.RequireMem(unused)
+		} else if needed := rt.TableHeaderSize + (uint64(1)<<shift)*hashSlotEstimateBytes; needed >= unused {
+			machine.runtime.RequireMem(needed)
+		}
+	}
+	env := machine.runtime.NewTableWithCapacity(0, recordCount)
 	env.SetMetatable(machine.baseEnvMeta)
 	machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
 	return env

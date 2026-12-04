@@ -371,11 +371,7 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 		return luascript.FrozenList(items), nil
 	case map[string]any:
 		if marker, ok := item["$mock"]; ok {
-			if builder.mocks == nil {
-				if !builder.expectation {
-					return luascript.Value{}, errors.New("$mock is only allowed in case args and globals")
-				}
-			} else {
+			if builder.mocks != nil {
 				name, ok := marker.(string)
 				if !ok || strings.TrimSpace(name) == "" || len(item) != 1 {
 					return luascript.Value{}, errors.New("a mock must be an object with only a nonempty $mock name")
@@ -389,6 +385,11 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 				})
 				builder.mocks[name] = value
 				return value, nil
+			}
+			if !builder.expectation {
+				if name, ok := marker.(string); ok && strings.TrimSpace(name) != "" && len(item) == 1 {
+					return luascript.Value{}, errors.New("$mock is only allowed in case args and globals")
+				}
 			}
 		}
 		fields, err := builder.fields(item, depth+1)

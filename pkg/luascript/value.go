@@ -3,6 +3,7 @@ package luascript
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"unsafe"
@@ -107,8 +108,9 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 type HostFunc func(call *HostCall) ([]Value, error)
 
 type frozenTableData struct {
-	fields map[string]Value
-	keys   []rt.Value
+	fields      map[string]Value
+	keys        []rt.Value
+	nonNilCount int
 }
 
 // Value is a detached, immutable Go representation of a Lua value crossing the
@@ -164,15 +166,19 @@ func FrozenTable(fields map[string]Value) Value {
 		return Value{kind: KindTable, ref: fields, frozen: true}
 	}
 	keys := make([]rt.Value, 0, len(fields))
-	for key := range fields {
+	nonNilCount := 0
+	for key, val := range fields {
 		keys = append(keys, rt.StringValue(key))
+		if !val.IsNil() {
+			nonNilCount++
+		}
 	}
 	slices.SortFunc(keys, func(left, right rt.Value) int {
 		return strings.Compare(left.AsString(), right.AsString())
 	})
 	return Value{
 		kind:   KindTable,
-		ref:    &frozenTableData{fields: fields, keys: keys},
+		ref:    &frozenTableData{fields: fields, keys: keys, nonNilCount: nonNilCount},
 		frozen: true,
 	}
 }
@@ -288,7 +294,8 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.StringValue(value.text), nil
 	case KindTable:
 		if frozen, ok := value.ref.(*frozenTableData); ok {
-			table := runtimeInstance.NewTableWithCapacity(0, len(frozen.keys))
+			ensureTableCapacityBudget(runtimeInstance, 0, frozen.nonNilCount)
+			table := runtimeInstance.NewTableWithCapacity(0, frozen.nonNilCount)
 			for _, key := range frozen.keys {
 				keyName := key.AsString()
 				runtimeInstance.RequireBytes(len(keyName))
@@ -302,7 +309,14 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			return rt.TableValue(table), nil
 		}
 		fields, _ := value.ref.(map[string]Value)
-		table := runtimeInstance.NewTableWithCapacity(0, len(fields))
+		nonNilCount := 0
+		for _, fieldValue := range fields {
+			if !fieldValue.IsNil() {
+				nonNilCount++
+			}
+		}
+		ensureTableCapacityBudget(runtimeInstance, 0, nonNilCount)
+		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
 		if len(fields) > 0 {
 			// Sort keys so table layout and nested object IDs are 100% deterministic.
 			var keyBuffer [16]string
@@ -329,7 +343,14 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 		return rt.TableValue(table), nil
 	case KindList:
 		items, _ := value.ref.([]Value)
-		table := runtimeInstance.NewTableWithCapacity(len(items), 0)
+		effectiveLength := 0
+		for index, item := range items {
+			if !item.IsNil() {
+				effectiveLength = index + 1
+			}
+		}
+		ensureTableCapacityBudget(runtimeInstance, effectiveLength, 0)
+		table := runtimeInstance.NewTableWithCapacity(effectiveLength, 0)
 		for index, item := range items {
 			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {
@@ -409,7 +430,37 @@ const (
 	decodedTableHeaderBytes uint64 = 64
 	decodedValueSizeBytes          = uint64(unsafe.Sizeof(Value{}))
 	decodedEntryOverhead    uint64 = 48
+	runtimeValueSizeBytes          = uint64(unsafe.Sizeof(rt.Value{}))
+	hashSlotEstimateBytes          = 2 * runtimeValueSizeBytes
 )
+
+// ensureTableCapacityBudget checks whether preallocating guest table storage would
+// exceed the active memory quota before allocating the backing slice.
+func ensureTableCapacityBudget(runtimeInstance *rt.Runtime, sequenceLen, recordCount int) {
+	unused := runtimeInstance.UnusedMem()
+	if unused == 0 {
+		return
+	}
+	needed := rt.TableHeaderSize
+	if sequenceLen > 0 {
+		if uint64(sequenceLen) >= unused/runtimeValueSizeBytes+1 {
+			runtimeInstance.RequireMem(unused)
+			return
+		}
+		needed += uint64(sequenceLen) * runtimeValueSizeBytes
+	}
+	if recordCount > 0 {
+		shift := bits.Len(uint(recordCount - 1))
+		if shift >= 60 || (uint64(1)<<shift) >= unused/hashSlotEstimateBytes+1 {
+			runtimeInstance.RequireMem(unused)
+			return
+		}
+		needed += (uint64(1) << shift) * hashSlotEstimateBytes
+	}
+	if needed >= unused {
+		runtimeInstance.RequireMem(needed)
+	}
+}
 
 type valueDecoder struct {
 	runtime *rt.Runtime

@@ -304,3 +304,31 @@ func TestValueAccessorsAndRoundTrip(t *testing.T) {
 	require.True(t, ok)
 	assert.Len(t, items, 2)
 }
+
+func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
+	chunk, err := luascript.Compile("list_len.lua", []byte(`return function(items) return #items end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 100_000,
+			MaxMemoryBytes:    64 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	nilItems := make([]luascript.Value, 20_000)
+	result, err := instance.Call(chunk, luascript.CallOptions{}, luascript.List(nilItems))
+	require.NoError(t, err)
+	length, ok := result.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(0), length)
+
+	nonNilItems := make([]luascript.Value, 20_000)
+	for index := range nonNilItems {
+		nonNilItems[index] = luascript.Int(int64(index + 1))
+	}
+	_, err = instance.Call(chunk, luascript.CallOptions{}, luascript.List(nonNilItems))
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}

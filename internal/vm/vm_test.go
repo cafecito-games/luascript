@@ -130,6 +130,28 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 	})
 }
 
+func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
+	unit := compileTestUnit(t, "host_panic.lua", `boom()`)
+	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+	boomFunction := machine.NewHostFunction("boom", func(call *HostCall) ([]rt.Value, error) {
+		call.ChargeExecution(300)
+		call.ChargeMemory(256)
+		panic("host callback panic")
+	})
+
+	usage, err := machine.Eval(unit, 1, func(env *rt.Table) error {
+		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
+		return nil
+	}, nil)
+
+	require.Error(t, err)
+	var runtimeErr *RuntimeError
+	require.ErrorAs(t, err, &runtimeErr)
+	assert.Contains(t, runtimeErr.Message, "host callback panic")
+	assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(300))
+	assert.GreaterOrEqual(t, usage.MemoryBytes, uint64(256))
+}
+
 func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
 
