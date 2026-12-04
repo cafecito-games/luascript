@@ -1,0 +1,77 @@
+# CLI and fixtures
+
+## Choose the command
+
+Use the `luascript` binary deployed with the target version. From a luascript checkout, you can substitute `go run ./cmd/luascript` for local development. Build a binary with `go build -o /path/to/luascript ./cmd/luascript` if automation needs the CLI's exact exit status.
+
+```sh
+luascript describe --json
+luascript check --json script.lua
+luascript run --json -e 'return 1 + 2'
+luascript test --json --cases cases.json script.lua
+```
+
+If needed, install a released CLI with `brew install cafecito-games/tap/luascript` or `go install github.com/cafecito-games/luascript/cmd/luascript@latest`. Pin the Go module version in place of `latest` when matching a specific release.
+
+| Command | Use |
+| --- | --- |
+| `describe` | Discover built-ins, available library members, and compiler and quota defaults. |
+| `check` | Compile source under the same compiler options and source limit as the host. |
+| `run` | Evaluate a standalone chunk for its return values. Use `test` when the chunk returns an entry function. |
+| `test` | Compile once and call the returned function for each fixture with a fresh environment and budget. |
+
+Pass a file, `-` for stdin, or `-e '…'` to `check`, `run`, or `test`. `test --cases -` reads fixtures from stdin when the source comes from a file or `-e`. Match the host with `--max-source-bytes` and `--reserved-global` as applicable. `run` and `test` also accept `--max-execution-units` and `--max-memory-bytes`.
+
+## Test a host callback
+
+Save as `restock.lua`.
+
+```lua
+return function(ctx, config)
+    if ctx.stock >= config.minimum then
+        return "skip"
+    end
+
+    local quantity = config.minimum - ctx.stock
+    if ctx.queue_restock(ctx.item_id, quantity) then
+        return "queued"
+    end
+    return "rejected"
+end
+```
+
+Save as `cases.json` and run `luascript test --json --cases cases.json restock.lua`.
+
+```json
+{
+  "cases": [
+    {
+      "name": "queues the missing quantity",
+      "args": [{"stock": 2, "item_id": "flour", "queue_restock": {"$mock": "restock"}}, {"minimum": 5}],
+      "calls": [{"mock": "restock", "args": ["flour", 3], "returns": [true], "execution_units": 25}],
+      "returns": ["queued"]
+    },
+    {
+      "name": "stock at the threshold skips the callback",
+      "args": [{"stock": 5, "item_id": "flour", "queue_restock": {"$mock": "restock"}}, {"minimum": 5}],
+      "returns": ["skip"]
+    },
+    {
+      "name": "host rejects the request",
+      "args": [{"stock": 2, "item_id": "flour", "queue_restock": {"$mock": "restock"}}, {"minimum": 5}],
+      "calls": [{"mock": "restock", "args": ["flour", 3], "returns": [false]}],
+      "returns": ["rejected"]
+    }
+  ]
+}
+```
+
+- Give each case a unique `name` and exactly one of `returns` or `error`. Use `returns: []` to expect zero results and `returns: [null]` to expect one `nil`. For a quota failure, use `error: "execution_limit_exceeded"` or `error: "memory_limit_exceeded"` and set the relevant case `limits.execution_units` or `limits.memory_bytes` as needed.
+- `args` supplies positional values, and `globals` supplies an object of injected global values when the host uses them. JSON objects and arrays become frozen tables. Integer literals become Lua integers, while decimals and exponents become floats. Inside an object or array argument, a `null` entry leaves the key absent.
+- Declare mock functions in `args` or `globals` with `{"$mock": "name"}`. The `calls` array is ordered and checks each mock name and its arguments. A call can return values and charge `execution_units` or `memory_bytes`. Omitted mock argument and return arrays are empty. An unexpected, out-of-order, or missing call fails the case.
+
+## Read a JSON report
+
+- Exit codes are `0` for success, `1` for an operation or case failure, and `2` for invalid invocation. Check `ok` and `diagnostics[].code` in the report. Compile diagnostics include the location when available. Runtime diagnostics may include a Lua `traceback`.
+- Inspect `usage.execution_units` and `usage.memory_bytes` against `limits`. For `test`, inspect these fields and diagnostics under `cases[]` since each case runs independently.
+- Reported `returns` are typed values. Lua integers carry decimal strings in the report and `nil` carries `null`. In fixture inputs and expectations, write ordinary JSON values such as `3`, `false`, and `null`.
