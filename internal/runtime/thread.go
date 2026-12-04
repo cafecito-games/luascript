@@ -146,7 +146,7 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 			t.truncate(h)
 			termErr, ok := r.(ContextTerminationError)
 			if !ok {
-				t.popContextUnchecked()
+				t.popContextNoTerminate()
 				panic(r)
 			}
 			err = termErr

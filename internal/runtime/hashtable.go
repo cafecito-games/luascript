@@ -245,39 +245,37 @@ func (t *mixedTable) len() int64 {
 //	    }
 //	}
 func (t *mixedTable) next(k Value) (next Value, v Value, ok bool) {
-	next, v, ok, _ = t.nextWithSteps(k)
-	return
+	return t.nextWithRuntime(nil, k)
 }
 
-func (t *mixedTable) nextWithSteps(k Value) (next Value, v Value, ok bool, steps uint64) {
+func (t *mixedTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, ok bool) {
 	var i int64
 	var isInt bool
 	if k.IsNil() {
 		if t.array == nil {
-			return t.hashTable.nextWithSteps(k)
+			return t.hashTable.nextWithRuntime(r, k)
 		}
 		// If there is an array, we pretend that k == 0
 		isInt = true
 	} else {
 		i, isInt = ToIntNoString(k)
 		if isInt && i <= 0 {
-			return t.hashTable.nextWithSteps(IntValue(i))
+			return t.hashTable.nextWithRuntime(r, IntValue(i))
 		}
 	}
 	if isInt {
-		j, v, ok, arrSteps := t.array.nextWithSteps(i)
+		j, v, ok := t.array.nextWithRuntime(r, i)
 		if ok {
 			if j > 0 {
-				return IntValue(j), v, true, arrSteps
+				return IntValue(j), v, true
 			}
 			// In this case we have run out of values in the array, so start the
 			// hash table.
-			hk, hv, hok, hashSteps := t.hashTable.nextWithSteps(NilValue)
-			return hk, hv, hok, arrSteps + hashSteps
+			return t.hashTable.nextWithRuntime(r, NilValue)
 		}
 		k = IntValue(i)
 	}
-	return t.hashTable.nextWithSteps(k)
+	return t.hashTable.nextWithRuntime(r, k)
 }
 
 // Grow the table - either the hash table part or the array part.
@@ -568,9 +566,9 @@ func (t *hashTable) cleanup() {
 	t.slots = items
 }
 
-func (t *hashTable) nextWithSteps(k Value) (next Value, v Value, ok bool, steps uint64) {
+func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, ok bool) {
 	if t == nil {
-		return NilValue, NilValue, k.IsNil(), 0
+		return NilValue, NilValue, k.IsNil()
 	}
 
 	// Find the starting point
@@ -580,10 +578,10 @@ func (t *hashTable) nextWithSteps(k Value) (next Value, v Value, ok bool, steps 
 		var it *hashTableSlot
 		it, i = findSlot(t.slots, (1<<t.base)-1, k, anyKey)
 		if it == nil {
-			return NilValue, NilValue, false, 0
+			return NilValue, NilValue, false
 		}
 		if t.live == 0 {
-			return NilValue, NilValue, true, 0
+			return NilValue, NilValue, true
 		}
 		i++
 		if i < t.firstLive {
@@ -591,7 +589,7 @@ func (t *hashTable) nextWithSteps(k Value) (next Value, v Value, ok bool, steps 
 		}
 	} else {
 		if t.live == 0 {
-			return NilValue, NilValue, true, 0
+			return NilValue, NilValue, true
 		}
 		i = t.firstLive
 	}
@@ -603,16 +601,18 @@ func (t *hashTable) nextWithSteps(k Value) (next Value, v Value, ok bool, steps 
 			if fromStart {
 				t.firstLive = uintptr(len(t.slots))
 			}
-			return NilValue, NilValue, true, steps
+			return NilValue, NilValue, true
 		}
 		nextIt = t.slots[i]
 		if !nextIt.value.IsNil() {
 			if fromStart {
 				t.firstLive = i
 			}
-			return nextIt.key, nextIt.value, true, steps
+			return nextIt.key, nextIt.value, true
 		}
-		steps++
+		if r != nil {
+			r.RequireCPU(1)
+		}
 		i++
 	}
 }
@@ -777,6 +777,7 @@ type array struct {
 	len         uintptr
 	count       uintptr
 	firstNonNil uintptr
+	external    bool
 }
 
 func (a *array) get(i int64) (v Value, ok bool) {
@@ -793,13 +794,15 @@ func (a *array) setValue(i int64, v Value) (ok bool) {
 		idx := uintptr(i - 1)
 		wasNil := a.values[idx].IsNil()
 		a.values[idx] = v
-		if wasNil && !v.IsNil() {
-			a.count++
-			if idx < a.firstNonNil {
-				a.firstNonNil = idx
+		if !a.external {
+			if wasNil && !v.IsNil() {
+				a.count++
+				if idx < a.firstNonNil {
+					a.firstNonNil = idx
+				}
+			} else if !wasNil && v.IsNil() {
+				a.count--
 			}
-		} else if !wasNil && v.IsNil() {
-			a.count--
 		}
 		if !v.IsNil() && a.len < uintptr(i) {
 			a.len = uintptr(i)
@@ -814,7 +817,7 @@ func (a *array) resetValue(i int64, v Value) (ok bool, wasSet bool) {
 		wasSet = !a.values[i-1].IsNil()
 		if wasSet {
 			a.values[i-1] = v
-			if v.IsNil() {
+			if !a.external && v.IsNil() {
 				a.count--
 			}
 		}
@@ -832,11 +835,13 @@ func (a *array) remove(i int64) (ok bool, wasSet bool) {
 		return
 	}
 	a.values[i-1] = NilValue
-	a.count--
-	if a.count == 0 {
-		a.len = 0
-		a.firstNonNil = 0
-		return
+	if !a.external {
+		a.count--
+		if a.count == 0 {
+			a.len = 0
+			a.firstNonNil = 0
+			return
+		}
 	}
 	l := uintptr(i)
 	if a.len == l {
@@ -862,31 +867,33 @@ func (a *array) getLen() uintptr {
 	return a.len
 }
 
-func (a *array) nextWithSteps(i int64) (next int64, v Value, ok bool, steps uint64) {
+func (a *array) nextWithRuntime(r *Runtime, i int64) (next int64, v Value, ok bool) {
 	ok = a != nil && 0 <= i && i <= int64(len(a.values))
 	if !ok {
 		return
 	}
-	if a.count == 0 || i >= int64(a.len) {
+	if (!a.external && a.count == 0) || i >= int64(a.len) {
 		return
 	}
 	fromStart := i == 0
-	if i < int64(a.firstNonNil) {
+	if !a.external && i < int64(a.firstNonNil) {
 		i = int64(a.firstNonNil)
 	}
 	for i < int64(a.len) {
 		v = a.values[i]
 		i++
 		if !v.IsNil() {
-			if fromStart {
+			if fromStart && !a.external {
 				a.firstNonNil = uintptr(i - 1)
 			}
 			next = i
 			return
 		}
-		steps++
+		if r != nil {
+			r.RequireCPU(1)
+		}
 	}
-	if fromStart {
+	if fromStart && !a.external {
 		a.firstNonNil = a.len
 	}
 	return
@@ -899,6 +906,17 @@ func (a *array) grow(sz uintptr) *array {
 	}
 	copy(values, a.values)
 	a.values = values
+	if a.external {
+		a.external = false
+		var count uintptr
+		for _, v := range a.values[:a.len] {
+			if !v.IsNil() {
+				count++
+			}
+		}
+		a.count = count
+		a.firstNonNil = 0
+	}
 	return a
 }
 
@@ -906,6 +924,15 @@ func (a *array) grow(sz uintptr) *array {
 func (a *array) itemCount() uintptr {
 	if a == nil {
 		return 0
+	}
+	if a.external {
+		var count uintptr
+		for _, v := range a.values[:a.len] {
+			if !v.IsNil() {
+				count++
+			}
+		}
+		return count
 	}
 	return a.count
 }

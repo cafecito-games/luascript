@@ -163,11 +163,32 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	return &mCopy
 }
 
-func (m *runtimeContextManager) popContextUnchecked() {
+func (m *runtimeContextManager) popContextNoTerminate() {
 	if m == nil || m.parent == nil {
 		return
 	}
+	used := m.usedResources
 	*m = *m.parent
+	if m.trackCpu {
+		cpuUsed := m.usedResources.Cpu + used.Cpu
+		if cpuUsed < m.usedResources.Cpu {
+			cpuUsed = ^uint64(0)
+		}
+		m.usedResources.Cpu = cpuUsed
+		if cpuUsed > m.cpuFastLimit {
+			m.cpuFastLimit = cpuUsed
+		}
+	}
+	if m.trackMem {
+		memUsed := m.usedResources.Memory + used.Memory
+		if memUsed < m.usedResources.Memory {
+			memUsed = ^uint64(0)
+		}
+		m.usedResources.Memory = memUsed
+		if memUsed > m.memFastLimit {
+			m.memFastLimit = memUsed
+		}
+	}
 }
 
 func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {

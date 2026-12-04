@@ -16,6 +16,7 @@ type LuaCont struct {
 	registers      []Value
 	pc             int32
 	acc            []Value
+	etcMem         uint64
 	running        bool
 	closeStackBase int
 }
@@ -68,10 +69,30 @@ func (c *LuaCont) release(r *Runtime) {
 		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
 		c.acc = nil
 	}
+	if c.etcMem > 0 {
+		r.ReleaseMem(c.etcMem)
+		c.etcMem = 0
+	}
 	r.regPool.releaseIn(c.regClass, c.regSize, c.registers)
 	r.ReleaseArrSize(unsafe.Sizeof(Value{}), int(c.RegCount))
 	r.luaContPool.release(c)
 	r.ReleaseSize(unsafe.Sizeof(LuaCont{}))
+}
+
+func (c *LuaCont) reconcileEtcMem(r *Runtime, skipReg code.Reg) {
+	var liveMem uint64
+	for idx, regVal := range c.registers {
+		if code.Reg(idx) == skipReg {
+			continue
+		}
+		if arr, ok := regVal.iface.([]Value); ok {
+			liveMem += uint64(len(arr)) * uint64(unsafe.Sizeof(Value{}))
+		}
+	}
+	if c.etcMem > liveMem {
+		r.ReleaseMem(c.etcMem - liveMem)
+		c.etcMem = liveMem
+	}
 }
 
 // Push implements Cont.Push.
@@ -232,8 +253,24 @@ RunLoop:
 		case code.Type0Pfx:
 			dst := opcode.GetA()
 			if opcode.GetF() {
-				// It's an etc
-				setReg(regs, dst, ArrayValue(c.acc))
+				// It's an etc: transfer ownership of c.acc into regs[dst].
+				acc := c.acc
+				c.acc = nil
+				if prev, ok := regs[dst].iface.([]Value); ok {
+					if len(prev) > 0 {
+						prevMem := uint64(len(prev)) * uint64(unsafe.Sizeof(Value{}))
+						t.ReleaseMem(prevMem)
+						if c.etcMem >= prevMem {
+							c.etcMem -= prevMem
+						} else {
+							c.etcMem = 0
+						}
+					}
+				} else if c.etcMem > 0 {
+					c.reconcileEtcMem(t.Runtime, dst)
+				}
+				c.etcMem += uint64(len(acc)) * uint64(unsafe.Sizeof(Value{}))
+				setReg(regs, dst, ArrayValue(acc))
 			} else {
 				setReg(regs, dst, NilValue)
 			}
@@ -397,9 +434,13 @@ RunLoop:
 					res = BoolValue(!Truth(val))
 				case code.OpMkVarargTable:
 					arr := val.AsArray()
-					if len(arr) > 0 && len(c.acc) > 0 && &arr[0] == &c.acc[0] {
-						// Backing slice ownership moves to the vararg table.
-						c.acc = nil
+					if arrMem := uint64(len(arr)) * uint64(unsafe.Sizeof(Value{})); arrMem > 0 {
+						// Backing slice ownership moves from the frame to the vararg table.
+						if c.etcMem >= arrMem {
+							c.etcMem -= arrMem
+						} else {
+							c.etcMem = 0
+						}
 					}
 					tbl := TableValue(t.newVarargTable(arr))
 					// Overwrite the etc register so ... expansion reads from

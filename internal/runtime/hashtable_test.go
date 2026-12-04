@@ -490,3 +490,46 @@ func TestTableNextCachesLeadingHolesAndChargesCPU(t *testing.T) {
 		t.Fatalf("expected 0 skipped steps on cached second scan, got %d", afterSecond-beforeSecond)
 	}
 }
+
+func TestNewTableFromSliceReflectsExternalUpdates(t *testing.T) {
+	backing := []Value{IntValue(1), NilValue}
+	tbl := NewTableFromSlice(backing)
+	if tbl.Len() != 1 {
+		t.Fatalf("initial Len() = %d, want 1", tbl.Len())
+	}
+
+	// Mutating the backing slice directly must remain visible to Get, Len, and Next.
+	backing[1] = IntValue(2)
+	if got := tbl.Get(IntValue(2)); got != IntValue(2) {
+		t.Fatalf("Get(2) = %v, want 2", got)
+	}
+	if tbl.Len() != 2 {
+		t.Fatalf("Len() after external update = %d, want 2", tbl.Len())
+	}
+	seen := map[int64]Value{}
+	for k, val, ok := tbl.Next(NilValue); ok && !k.IsNil(); k, val, ok = tbl.Next(k) {
+		seen[k.AsInt()] = val
+	}
+	if len(seen) != 2 || seen[1] != IntValue(1) || seen[2] != IntValue(2) {
+		t.Fatalf("Next() saw %v, want {1:1, 2:2}", seen)
+	}
+}
+
+func TestTableNextEnforcesCPULimitDuringScan(t *testing.T) {
+	r := New(nil)
+	tbl := r.NewTableWithCapacity(100000, 0)
+	r.SetTable(tbl, IntValue(100000), IntValue(1))
+
+	_, err := r.MainThread().CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 2},
+	}, func() error {
+		r.TableNext(tbl, NilValue)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected CPU limit termination during TableNext scan")
+	}
+	if tbl.firstNonNil != 0 {
+		t.Fatalf("firstNonNil updated to %d despite early CPU termination", tbl.firstNonNil)
+	}
+}

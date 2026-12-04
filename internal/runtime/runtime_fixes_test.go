@@ -546,3 +546,73 @@ func TestSlotCacheIndexMissAndFunctionMetamethod(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "attempt to index a number value")
 }
+
+func TestRecursiveLiveVarargsRemainChargedAcrossNonTailCalls(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+	env := r.GlobalEnv()
+
+	chunk, err := r.CompileAndLoadLuaChunk("recursive_varargs", []byte(`
+		local function f(n, ...)
+			if n == 0 then
+				return (...)
+			end
+			local v = f(n - 1, ...)
+			return v + (...)
+		end
+		return f(...)
+	`), TableValue(env))
+	require.NoError(t, err)
+
+	// Build 1024 arguments plus recursion depth 5 => 6 simultaneous live buffers.
+	// A memory limit sized for ~3 buffers must reject the recursion instead of
+	// releasing suspended callers' live vararg buffers early.
+	const argCount = 1024
+	args := make([]Value, 1+argCount)
+	args[0] = IntValue(5)
+	for i := 1; i <= argCount; i++ {
+		args[i] = IntValue(1)
+	}
+	threeBuffers := uint64(3 * argCount * 24)
+	_, err = mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 500000, Memory: threeBuffers},
+	}, func() error {
+		term := NewTerminationWith(nil, 1, false)
+		return Call(mt, FunctionValue(chunk), args, term)
+	})
+	require.Error(t, err)
+	var termErr ContextTerminationError
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationMemoryLimit, termErr.Kind())
+}
+
+func TestNestedPanicPreservesQuotaUsageInParentContext(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	_, err := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 100},
+	}, func() error {
+		func() {
+			defer func() {
+				rec := recover()
+				assert.Equal(t, "ordinary panic", rec)
+			}()
+			_, _ = mt.CallContext(RuntimeContextDef{
+				HardLimits: RuntimeResources{Cpu: 100},
+			}, func() error {
+				mt.RequireCPU(60)
+				panic("ordinary panic")
+			})
+		}()
+		// Parent must already reflect the 60 CPU units consumed before the panic,
+		// so charging another 60 units must hit the parent's 100-unit limit.
+		assert.Equal(t, uint64(60), mt.UsedResources().Cpu)
+		mt.RequireCPU(60)
+		return nil
+	})
+	require.Error(t, err)
+	var termErr ContextTerminationError
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationCPULimit, termErr.Kind())
+}

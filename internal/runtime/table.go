@@ -84,22 +84,12 @@ func tableCapacityMem(nseq, nrec int) uint64 {
 
 // NewTableFromSlice creates a table whose array part references the given slice.
 func NewTableFromSlice(values []Value) *Table {
-	length := len(values)
-	for length > 0 && values[length-1].IsNil() {
-		length--
-	}
-	var count uintptr
-	for _, value := range values[:length] {
-		if !value.IsNil() {
-			count++
-		}
-	}
 	return &Table{
 		mixedTable: &mixedTable{
 			array: &array{
-				values: values,
-				len:    uintptr(length),
-				count:  count,
+				values:   values,
+				len:      uintptr(len(values)),
+				external: true,
 			},
 		},
 	}
@@ -209,11 +199,7 @@ func (t *Table) Next(k Value) (next Value, val Value, ok bool) {
 }
 
 // TableNext returns the key-value pair that comes after k in table t, charging
-// CPU for any holes or tombstones skipped during the scan.
+// CPU as holes or tombstones are skipped during the scan.
 func (r *Runtime) TableNext(t *Table, k Value) (next Value, val Value, ok bool) {
-	next, val, ok, steps := t.nextWithSteps(k)
-	if steps > 0 {
-		r.RequireCPU(steps)
-	}
-	return next, val, ok
+	return t.nextWithRuntime(r, k)
 }

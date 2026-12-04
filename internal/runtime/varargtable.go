@@ -20,8 +20,26 @@ func (r *Runtime) newVarargTable(values []Value) *Table {
 	// The backing slice is already accounted for by the varargs. Only the
 	// table and its new array wrapper are allocated here.
 	r.RequireMem(TableHeaderSize + uint64(unsafe.Sizeof(array{})))
-	t := NewTableFromSlice(values)
-	t.id = r.nextID()
+	length := len(values)
+	for length > 0 && values[length-1].IsNil() {
+		length--
+	}
+	var count uintptr
+	for _, value := range values[:length] {
+		if !value.IsNil() {
+			count++
+		}
+	}
+	t := &Table{
+		id: r.nextID(),
+		mixedTable: &mixedTable{
+			array: &array{
+				values: values,
+				len:    uintptr(length),
+				count:  count,
+			},
+		},
+	}
 	r.RequireMem(t.Set(varargN, IntValue(int64(len(values)))))
 	return t
 }
