@@ -212,4 +212,25 @@ func TestClosureHashIndependentOfObjectIDOffsetAtLoad(t *testing.T) {
 	if v1 != v2 {
 		t.Fatalf("table iteration order depended on load-time object ID counter: %v != %v", v1, v2)
 	}
+
+	// Closures capturing _ENV and chunks with different diagnostic source labels
+	// must also hash identically across load-time ID offsets and source renames.
+	const envCaptureSrc = `return function() return foo end`
+	hashWith := func(source string, loadOffset uint64) uintptr {
+		r := New(nil)
+		r.ResetObjectIDs(loadOffset)
+		chunk, err := r.CompileAndLoadLuaChunk(source, []byte(envCaptureSrc), TableValue(r.GlobalEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.ResetObjectIDs(2 << 20)
+		term := NewTerminationWith(nil, 1, false)
+		if err := Call(r.MainThread(), FunctionValue(chunk), nil, term); err != nil {
+			t.Fatal(err)
+		}
+		return term.Get(0).Hash()
+	}
+	if hA, hB := hashWith("a.lua", 1<<20), hashWith("b.lua", (1<<20)+17); hA != hB {
+		t.Fatalf("_ENV-capturing closure hash depended on load ID offset or source label: %#x != %#x", hA, hB)
+	}
 }

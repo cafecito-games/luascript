@@ -48,9 +48,8 @@ func (c *Code) hashKey() uint64 {
 	return c.id
 }
 
-func computeCodeHash(source, name string, constIdx int, startOffset, endOffset uint, ops []code.Opcode, regCount, upvalueCount int16) uint64 {
-	h := hashStringBytes(source)
-	h ^= hashStringBytes(name) + 0x9e3779b97f4a7c15
+func computeCodeHash(name string, constIdx int, startOffset, endOffset uint, ops []code.Opcode, regCount, upvalueCount int16) uint64 {
+	h := hashStringBytes(name) + 0x9e3779b97f4a7c15
 	h = mixUint64(h ^ uint64(constIdx))
 	h = mixUint64(h ^ uint64(startOffset))
 	h = mixUint64(h ^ uint64(endOffset))
@@ -178,7 +177,7 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 			}
 			c := &Code{
 				id:           r.nextID(),
-				contentHash:  computeCodeHash(unit.Source, k.Name, i, k.StartOffset, k.EndOffset, unit.Code[k.StartOffset:k.EndOffset], k.RegCount, k.UpvalueCount),
+				contentHash:  computeCodeHash(k.Name, i, k.StartOffset, k.EndOffset, unit.Code[k.StartOffset:k.EndOffset], k.RegCount, k.UpvalueCount),
 				source:       unit.Source,
 				name:         k.Name,
 				code:         unit.Code[k.StartOffset:k.EndOffset],
@@ -209,7 +208,7 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 	mainCode := constants[0].AsCode() // It must be some code
 	clos := NewClosure(r, mainCode)
 	if mainCode.UpvalueCount > 0 {
-		clos.AddUpvalue(Cell{ref: &env, id: r.nextID()})
+		clos.AddUpvalue(Cell{ref: &env})
 	}
 	return clos
 }
