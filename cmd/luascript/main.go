@@ -170,11 +170,8 @@ func hasJSONFlag(flags *flag.FlagSet, arguments []string) bool {
 	var jsonRequested bool
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
-		if argument == "--" {
+		if argument == "--" || argument == "-" || !strings.HasPrefix(argument, "-") {
 			break
-		}
-		if argument == "-" || !strings.HasPrefix(argument, "-") {
-			continue
 		}
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(argument, "-"), "-"), "=")
 		if name == "json" {

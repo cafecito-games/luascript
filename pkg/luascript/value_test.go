@@ -456,6 +456,23 @@ func TestHostListCapacityRespectsMemoryQuotaAndNilEntries(t *testing.T) {
 	})
 	require.ErrorIs(t, loadErr, luascript.ErrExecutionLimitExceeded)
 	assert.GreaterOrEqual(t, loadResult.Usage.ExecutionUnits, uint64(500))
+
+	// A huge mutable Table returned from a callback must fail quota before scanning fields.
+	hugeFields := make(map[string]luascript.Value, 100_000)
+	for index := range 100_000 {
+		hugeFields[fmt.Sprintf("k%d", index)] = luascript.Int(int64(index))
+	}
+	hugeTable := luascript.Table(hugeFields)
+	tableChunk, err := luascript.Compile("load_table.lua", []byte(`return loadTable()`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	_, tableErr := tightCPU.Eval(tableChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"loadTable": luascript.Func("loadTable", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return []luascript.Value{hugeTable}, nil
+			}),
+		},
+	})
+	require.ErrorIs(t, tableErr, luascript.ErrExecutionLimitExceeded)
 }
 
 func TestNilValuedFrozenTableFieldsDoNotConsumeKeyQuota(t *testing.T) {

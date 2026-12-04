@@ -153,6 +153,21 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		require.NotNil(t, entry.Error)
 		assert.Equal(t, wantCode, entry.Error.Code)
 	}
+
+	// A Lua chunk named "[Go]" with a local function named "pcall" must not be mistaken for built-in pcall.
+	goNamedPath := filepath.Join(t.TempDir(), "[Go]")
+	require.NoError(t, os.WriteFile(goNamedPath, []byte(`return function(mock)
+		local function pcall()
+			mock(function() end)
+		end
+		pcall()
+	end`), 0o600))
+	goNamedResult := invokeJSON(t, `{"cases":[{"name":"lua pcall","args":[{"$mock":"m"}],"error":"unsupported_value"}]}`,
+		"test", goNamedPath, "--cases", "-")
+	require.Zero(t, goNamedResult.code, goNamedResult.stdout)
+	require.Len(t, goNamedResult.Cases, 1)
+	assert.True(t, goNamedResult.Cases[0].OK)
+	assert.Empty(t, goNamedResult.Cases[0].Diagnostics)
 }
 
 func TestFixturesAllowOrdinaryObjectWithMockFieldInCallReturns(t *testing.T) {

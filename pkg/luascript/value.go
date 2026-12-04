@@ -326,6 +326,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			return rt.TableValue(table), nil
 		}
 		fields, _ := value.ref.(map[string]Value)
+		if unusedMem := runtimeInstance.UnusedMem(); unusedMem > 0 && rt.TableHeaderSize >= unusedMem {
+			runtimeInstance.RequireMem(rt.TableHeaderSize)
+		}
+		if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(fields)) >= unusedCPU {
+			runtimeInstance.RequireCPU(unusedCPU)
+		}
 		nonNilCount := countNonNilFields(fields)
 		vm.EnsureTableCapacityBudget(runtimeInstance, 0, nonNilCount)
 		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
@@ -654,8 +660,12 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 
 func isInsideProtectedCall(continuation rt.Cont) bool {
 	for current := continuation.Parent(); current != nil; current = current.Parent() {
+		switch current.(type) {
+		case *rt.LuaCont, *rt.GoCont, *rt.Termination:
+			continue
+		}
 		info := current.DebugInfo()
-		if info != nil && info.Source == "[Go]" && (info.Name == "pcall" || info.Name == "xpcall") {
+		if info != nil && info.Source == "[Go]" && info.CurrentLine == 0 && (info.Name == "pcall" || info.Name == "xpcall") {
 			return true
 		}
 	}

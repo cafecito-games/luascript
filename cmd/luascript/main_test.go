@@ -255,6 +255,16 @@ func TestLegacyModeHonorsJSONAfterUnknownFlag(t *testing.T) {
 	assert.Empty(t, plain.stdout)
 	assert.Contains(t, plain.stderr, "unknown")
 
+	// Operands after the script path must not override an earlier --json flag in legacy mode.
+	trailing := invokeCLI("", "--unknown", "--json", "script.lua", "--json=false")
+	assert.Equal(t, 2, trailing.code)
+	assert.Empty(t, trailing.stderr)
+	var trailingReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(trailing.stdout), &trailingReport))
+	assert.False(t, trailingReport.OK)
+	require.Len(t, trailingReport.Diagnostics, 1)
+	assert.Equal(t, "usage", trailingReport.Diagnostics[0].Code)
+
 	// When --json is the value of -e, do not treat it as enabling JSON output.
 	exprValue := invokeCLI("", "-e", "--json", "--unknown")
 	assert.Equal(t, 2, exprValue.code)
