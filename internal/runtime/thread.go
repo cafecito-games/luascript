@@ -124,6 +124,7 @@ func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
 	if p := protectedCallFor(c); p != nil {
 		return p.caught(t, rtErr), nil
 	}
+	rtErr.captureTraceback(c)
 	return nil, rtErr
 }
 

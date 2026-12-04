@@ -24,6 +24,15 @@ Use tabs for Go indentation and follow standard Go naming. Use MixedCaps for ide
 
 Use Go's `testing` package and existing Testify assertions. Name tests `Test<Behavior>`, benchmarks `Benchmark<Behavior>`, and fuzz targets `Fuzz<Behavior>`. Test public behavior through the embedding API and put internal regressions in the affected package. For VM changes, cover relevant quota, isolation, or replay behavior. CI runs race tests and has no coverage threshold.
 
+## Authoring Lua
+
+Use this repository's CLI to verify Lua targeting the sandbox. Run it from a checkout with `go run ./cmd/luascript` or use the installed `luascript` binary.
+
+- `luascript describe --json` lists the globals, library members, dialect defaults, and quotas in the installed binary.
+- `luascript check --json script.lua` validates source. Pass `-` to check a snippet from stdin.
+- `luascript run --json script.lua` reports return values and resource usage.
+- `luascript test script.lua --cases cases.json --json` verifies a chunk that returns a function against host inputs, mock calls, and expected results. See [Testing embedded scripts](README.md#testing-embedded-scripts) for the fixture format.
+
 ## Commits and Pull Requests
 
 Git history is empty, so use short, imperative commit subjects such as “Preserve VM limits after reset.” In pull requests, explain the behavior change, link any related issue, and record the checks you ran.

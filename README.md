@@ -196,7 +196,10 @@ in two kinds: `Table`/`List` are writable by the script, `FrozenTable`/
 | `Func(name, HostFunc)` | callable that runs your Go code |
 
 Returned values come back as `Value` and are read with `AsBool`, `AsInt`,
-`AsFloat`, and `AsString`, dispatching on `Kind()`. `CallOptions.Globals`
+`AsFloat`, and `AsString`, dispatching on `Kind()`. `AsTable` and `AsList`
+read detached tables and lists. Use `NewStrictVM` to reject unsupported Lua
+values when returning from a script or passing arguments to a host callback.
+`CallOptions.Globals`
 injects extra values into the fresh per-call `_ENV` when a script expects
 globals rather than arguments.
 
@@ -205,18 +208,89 @@ globals rather than arguments.
 ```sh
 luascript -e 'return 1 + 2'
 luascript script.lua
-luascript -max-execution-units 500 -e 'while true do end'   # quota error
+luascript check --json script.lua
+printf 'return 1 + 2\n' | luascript run --json -
+luascript run --json --max-execution-units 500 -e 'while true do end'
+luascript test script.lua --cases cases.json --json
+luascript describe --json
 luascript -version
 ```
 
+`check` compiles source with the same compiler used by the embedding API.
+`run` evaluates the chunk and returns its results. `test` compiles once and
+calls the function returned by the chunk with a fresh environment and quota
+budget per case. `describe` lists the installed binary's Lua version, globals,
+library members, compiler defaults, and quota defaults.
+
+Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
+Quote inline source with the shell's usual quoting rules.
+
 | Flag | Purpose |
 |---|---|
-| `-e <source>` | Run a Lua source string instead of a file |
+| `-e <source>` | Use a Lua source string |
 | `-max-source-bytes` | Source size limit in bytes |
 | `-max-execution-units` | Metered execution unit limit |
 | `-max-memory-bytes` | Metered guest allocation limit in bytes |
 | `-reserved-global` | Treat Lua 5.5 `global` as a reserved keyword |
+| `--cases <file>` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
+| `--json` | Write one JSON report to stdout |
 | `-version` | Print version information and exit |
+
+### JSON reports
+
+`--json` writes one document on success or failure. The report contains
+`schema_version` (currently `1`), `command`, and `ok`. Use the exit status for
+success or failure (`0` for success, `1` for an operation failure, `2` for
+invalid invocation) and `diagnostics[].code` for details. Compile diagnostics
+include `file`, `line`, and `column` when available. Runtime diagnostics include a
+Lua `traceback` when available. `run` reports `usage` and `limits` even when
+execution fails. `test` reports those fields for each case.
+
+Return values appear in order in `returns` with explicit `type` and `value`
+fields. Lua `nil` uses JSON `null`, integers use decimal strings so all 64 bits
+survive JSON parsing, and floats use JSON numbers or the strings `NaN`, `+Inf`,
+and `-Inf`. Binary strings use `"encoding":"base64"`. Dense 1-indexed Lua
+tables are lists. Empty tables and tables with UTF-8 string keys appear as
+objects containing the raw entries. Functions, sparse or mixed-key tables,
+non-UTF-8 table keys, and cyclic or shared tables produce
+`unsupported_value` diagnostics.
+
+### Testing embedded scripts
+
+For a script that returns `function(ctx, args)` and calls `ctx.retreat()` when
+HP is low, save cases like these and run `luascript test retreat.lua --cases cases.json`.
+
+```json
+{
+  "cases": [
+    {
+      "name": "low HP requests retreat",
+      "args": [{"hp": 20, "retreat": {"$mock": "retreat"}}, {"retreat_hp": 30}],
+      "calls": [{"mock": "retreat", "args": [], "returns": [true], "execution_units": 25}],
+      "returns": ["running"]
+    },
+    {
+      "name": "healthy mob keeps fighting",
+      "args": [{"hp": 80, "retreat": {"$mock": "retreat"}}, {"retreat_hp": 30}],
+      "returns": ["failure"]
+    }
+  ]
+}
+```
+
+Each case needs a unique `name` and either a `returns` array or an expected
+`error` code such as `execution_limit_exceeded`. Optional `args` supplies
+positional arguments, `globals` supplies fields for the call environment, and
+`limits` can override `execution_units` and `memory_bytes`. JSON objects and
+arrays become read-only Lua tables. Use JSON integer literals for Lua integers
+and decimals or exponents for Lua floats. JSON `null` becomes Lua `nil`;
+inside a table it leaves that key absent.
+
+Declare mock functions in `args` or `globals` with `{"$mock":"name"}`.
+`calls` lists the expected mock invocations in order. Each entry can assert
+`args`, supply `returns`, and charge `execution_units` or `memory_bytes`.
+Omitted arrays default to empty. Unexpected, out-of-order, or missing calls
+fail the case. The command runs every case and exits nonzero if any fail.
 
 ## Lua surface
 

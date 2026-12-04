@@ -1,0 +1,390 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"github.com/cafecito-games/luascript/internal/vm"
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+type fixtureFile struct {
+	Cases []fixtureCase `json:"cases"`
+}
+
+type fixtureCase struct {
+	Name    string         `json:"name"`
+	Args    []any          `json:"args"`
+	Globals map[string]any `json:"globals"`
+	Limits  fixtureLimits  `json:"limits"`
+	Calls   []fixtureCall  `json:"calls"`
+	Returns *[]any         `json:"returns"`
+	Error   string         `json:"error"`
+}
+
+type fixtureLimits struct {
+	ExecutionUnits *uint64 `json:"execution_units"`
+	MemoryBytes    *uint64 `json:"memory_bytes"`
+}
+
+type fixtureCall struct {
+	Mock           string `json:"mock"`
+	Args           []any  `json:"args"`
+	Returns        []any  `json:"returns"`
+	ExecutionUnits uint64 `json:"execution_units"`
+	MemoryBytes    uint64 `json:"memory_bytes"`
+}
+
+type caseReport struct {
+	Name        string          `json:"name"`
+	OK          bool            `json:"ok"`
+	Limits      *limitReport    `json:"limits"`
+	Usage       *resourceUsage  `json:"usage"`
+	Returns     *[]encodedValue `json:"returns,omitempty"`
+	Error       *diagnostic     `json:"error,omitempty"`
+	Diagnostics []diagnostic    `json:"diagnostics,omitempty"`
+}
+
+func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report *commandReport) int {
+	cases, err := loadCases(input, opts.casesPath, opts.limits)
+	if err != nil {
+		report.fail("invalid_cases", opts.casesPath, err)
+		return 1
+	}
+	instance, err := luascript.NewStrictVM(luascript.VMOptions{Limits: opts.limits})
+	if err != nil {
+		report.fail("runtime_error", chunk.Name(), err)
+		return 1
+	}
+	for _, test := range cases {
+		result := test.run(instance, chunk)
+		report.Cases = append(report.Cases, result)
+		report.OK = report.OK && result.OK
+	}
+	if !report.OK {
+		return 1
+	}
+	return 0
+}
+
+func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*preparedCase, error) {
+	if path != "-" {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		input = file
+	}
+	decoder := json.NewDecoder(input)
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	var fixture fixtureFile
+	if err := decoder.Decode(&fixture); err != nil {
+		return nil, err
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("expected one JSON document")
+		}
+		return nil, err
+	}
+	if len(fixture.Cases) == 0 {
+		return nil, errors.New("provide at least one test case")
+	}
+	cases := make([]*preparedCase, 0, len(fixture.Cases))
+	names := make(map[string]bool)
+	for i, test := range fixture.Cases {
+		if strings.TrimSpace(test.Name) == "" {
+			return nil, fmt.Errorf("case %d requires a name", i+1)
+		}
+		if names[test.Name] {
+			return nil, fmt.Errorf("duplicate case name %q", test.Name)
+		}
+		names[test.Name] = true
+		prepared, err := test.prepare(defaults)
+		if err != nil {
+			return nil, fmt.Errorf("case %q: %w", test.Name, err)
+		}
+		cases = append(cases, prepared)
+	}
+	return cases, nil
+}
+
+type preparedCase struct {
+	name      string
+	limits    luascript.Limits
+	args      []luascript.Value
+	globals   map[string]luascript.Value
+	returns   []encodedValue
+	errorCode string
+	mocks     mockCalls
+}
+
+func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error) {
+	if (test.Returns == nil) == (test.Error == "") {
+		return nil, errors.New("set exactly one of returns (an array) or error (a diagnostic code)")
+	}
+	limits := defaults
+	if test.Limits.ExecutionUnits != nil {
+		limits.MaxExecutionUnits = *test.Limits.ExecutionUnits
+	}
+	if test.Limits.MemoryBytes != nil {
+		limits.MaxMemoryBytes = *test.Limits.MemoryBytes
+	}
+	if err := limits.Validate(); err != nil {
+		return nil, err
+	}
+	prepared := &preparedCase{name: test.Name, limits: limits, errorCode: test.Error}
+	builder := fixtureValues{mocks: make(map[string]luascript.Value), callback: prepared.mocks.call}
+	var err error
+	prepared.args, err = builder.list(test.Args, 0)
+	if err != nil {
+		return nil, fmt.Errorf("args: %w", err)
+	}
+	prepared.globals, err = builder.fields(test.Globals, 0)
+	if err != nil {
+		return nil, fmt.Errorf("globals: %w", err)
+	}
+
+	if test.Returns != nil {
+		prepared.returns, err = fixtureExpected(*test.Returns)
+		if err != nil {
+			return nil, fmt.Errorf("returns: %w", err)
+		}
+	}
+	for i, call := range test.Calls {
+		if _, ok := builder.mocks[call.Mock]; !ok {
+			return nil, fmt.Errorf("call %d references undeclared mock %q", i+1, call.Mock)
+		}
+		args, err := fixtureExpected(call.Args)
+		if err != nil {
+			return nil, fmt.Errorf("call %d args: %w", i+1, err)
+		}
+		returns, err := (fixtureValues{}).list(call.Returns, 0)
+		if err != nil {
+			return nil, fmt.Errorf("call %d returns: %w", i+1, err)
+		}
+		prepared.mocks.expected = append(prepared.mocks.expected, expectedCall{
+			name:           call.Mock,
+			args:           args,
+			returns:        returns,
+			executionUnits: call.ExecutionUnits,
+			memoryBytes:    call.MemoryBytes,
+		})
+	}
+	return prepared, nil
+}
+
+func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) caseReport {
+	result := caseReport{Name: test.name, Limits: limitsReport(test.limits)}
+	var execution luascript.EvalResult
+	err := instance.Reset(test.limits)
+	if err == nil {
+		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals}, test.args...)
+	}
+	result.Usage = usageReport(execution.Usage)
+	if err == nil {
+		var values []encodedValue
+		values, err = encodeValues(execution.Values)
+		if err == nil {
+			result.Returns = &values
+		}
+	}
+	if err != nil {
+		diagnostic := errorDiagnostic("runtime_error", chunk.Name(), err)
+		result.Error = &diagnostic
+	}
+	var argumentError *luascript.HostArgumentError
+	invalidMockArg := errors.As(err, &argumentError)
+
+	switch {
+	case test.errorCode != "":
+		if result.Error == nil {
+			result.fail("expected_error", fmt.Sprintf("expected %s, script returned %s", test.errorCode, describeValues(*result.Returns)))
+		} else if result.Error.Code != test.errorCode {
+			result.Diagnostics = append(result.Diagnostics, *result.Error)
+			result.fail("expected_error", fmt.Sprintf("expected %s, got %s", test.errorCode, result.Error.Code))
+		}
+	case result.Error != nil && !invalidMockArg:
+		result.Diagnostics = append(result.Diagnostics, *result.Error)
+	case result.Returns != nil && !reflect.DeepEqual(test.returns, *result.Returns):
+		result.fail("return_mismatch", fmt.Sprintf("expected %s, got %s", describeValues(test.returns), describeValues(*result.Returns)))
+	}
+	if test.mocks.failure != nil {
+		result.fail("unexpected_mock_call", test.mocks.failure.Error())
+	} else if invalidMockArg {
+		result.fail("unexpected_mock_call", argumentError.Error())
+	} else if test.mocks.next < len(test.mocks.expected) {
+		result.fail("missing_mock_call", fmt.Sprintf("expected call %d to mock %q", test.mocks.next+1, test.mocks.expected[test.mocks.next].name))
+	}
+	result.OK = len(result.Diagnostics) == 0
+	return result
+}
+
+func (result *caseReport) fail(code, message string) {
+	result.Diagnostics = append(result.Diagnostics, diagnostic{Code: code, Message: message})
+}
+
+type expectedCall struct {
+	name           string
+	args           []encodedValue
+	returns        []luascript.Value
+	executionUnits uint64
+	memoryBytes    uint64
+}
+
+type mockCalls struct {
+	expected []expectedCall
+	next     int
+	failure  error
+}
+
+func (mocks *mockCalls) call(name string, call *luascript.HostCall) ([]luascript.Value, error) {
+	if mocks.failure != nil {
+		return nil, mocks.failure
+	}
+	if mocks.next >= len(mocks.expected) {
+		mocks.failure = fmt.Errorf("unexpected call %d to mock %q", mocks.next+1, name)
+		return nil, mocks.failure
+	}
+	expected := mocks.expected[mocks.next]
+	if name != expected.name {
+		mocks.failure = fmt.Errorf("call %d: expected mock %q, got %q", mocks.next+1, expected.name, name)
+		return nil, mocks.failure
+	}
+	args, err := encodeValues(call.Args())
+	if err != nil {
+		mocks.failure = fmt.Errorf("mock %q: %w", name, err)
+		return nil, mocks.failure
+	}
+	if !reflect.DeepEqual(expected.args, args) {
+		mocks.failure = fmt.Errorf("call %d to mock %q: expected args %s, got %s",
+			mocks.next+1, name, describeValues(expected.args), describeValues(args))
+		return nil, mocks.failure
+	}
+	mocks.next++
+	call.ChargeExecution(expected.executionUnits)
+	call.ChargeMemory(expected.memoryBytes)
+	return expected.returns, nil
+}
+
+func describeValues(values []encodedValue) string {
+	data, _ := json.Marshal(values) // Encoded values always contain JSON-compatible types.
+	return string(data)
+}
+
+type fixtureValues struct {
+	mocks       map[string]luascript.Value
+	callback    func(string, *luascript.HostCall) ([]luascript.Value, error)
+	expectation bool
+}
+
+func fixtureExpected(items []any) ([]encodedValue, error) {
+	values, err := (fixtureValues{expectation: true}).list(items, 0)
+	if err != nil {
+		return nil, err
+	}
+	return encodeValues(values)
+}
+
+func (builder fixtureValues) list(items []any, depth int) ([]luascript.Value, error) {
+	values := make([]luascript.Value, len(items))
+	for i, item := range items {
+		value, err := builder.value(item, depth)
+		if err != nil {
+			return nil, fmt.Errorf("item %d: %w", i+1, err)
+		}
+		values[i] = value
+	}
+	return values, nil
+}
+
+func (builder fixtureValues) fields(items map[string]any, depth int) (map[string]luascript.Value, error) {
+	fields := make(map[string]luascript.Value, len(items))
+	for _, key := range sortedKeys(items) {
+		value, err := builder.value(items[key], depth)
+		if err != nil {
+			return nil, fmt.Errorf("field %q: %w", key, err)
+		}
+		if builder.expectation && value.IsNil() {
+			continue
+		}
+		fields[key] = value
+	}
+	return fields, nil
+}
+
+func (builder fixtureValues) value(item any, depth int) (luascript.Value, error) {
+	if depth > vm.MaxValueDepth() {
+		return luascript.Value{}, luascript.ErrNestingTooDeep
+	}
+	switch item := item.(type) {
+	case nil:
+		return luascript.Nil(), nil
+	case bool:
+		return luascript.Bool(item), nil
+	case string:
+		return luascript.String(item), nil
+	case json.Number:
+		if !strings.ContainsAny(string(item), ".eE") {
+			number, err := item.Int64()
+			if err != nil {
+				return luascript.Value{}, fmt.Errorf("integer %s is outside the Lua int64 range", item)
+			}
+			return luascript.Int(number), nil
+		}
+		number, err := strconv.ParseFloat(string(item), 64)
+		if err != nil {
+			return luascript.Value{}, fmt.Errorf("invalid Lua float %s: %w", item, err)
+		}
+		return luascript.Float(number), nil
+	case []any:
+		items, err := builder.list(item, depth+1)
+		if err != nil {
+			return luascript.Value{}, err
+		}
+		if builder.expectation {
+			// Nil entries are absent in Lua tables, including trailing nils.
+			for len(items) > 0 && items[len(items)-1].IsNil() {
+				items = items[:len(items)-1]
+			}
+			if len(items) == 0 {
+				return luascript.FrozenTable(nil), nil
+			}
+			for _, item := range items {
+				if item.IsNil() {
+					return luascript.Value{}, errors.New("expected array would have sparse integer keys in Lua")
+				}
+			}
+		}
+		return luascript.FrozenList(items), nil
+	case map[string]any:
+		if marker, ok := item["$mock"]; ok && builder.mocks != nil {
+			name, ok := marker.(string)
+			if !ok || strings.TrimSpace(name) == "" || len(item) != 1 {
+				return luascript.Value{}, errors.New("a mock must be an object with only a nonempty $mock name")
+			}
+			if value, ok := builder.mocks[name]; ok {
+				return value, nil
+			}
+			callback := builder.callback
+			value := luascript.Func(name, func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return callback(name, call)
+			})
+			builder.mocks[name] = value
+			return value, nil
+		}
+		fields, err := builder.fields(item, depth+1)
+		return luascript.FrozenTable(fields), err
+	default:
+		return luascript.Value{}, fmt.Errorf("unsupported JSON value %T", item)
+	}
+}

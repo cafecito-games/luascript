@@ -103,7 +103,7 @@ func wrapParseError(name string, err error) error {
 			ChunkName: name,
 			Line:      line,
 			Column:    column,
-			Message:   parseErr.Error(),
+			Message:   parseErr.Description(),
 		}
 	}
 	return &Error{
