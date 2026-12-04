@@ -37,7 +37,8 @@ type protectedCall struct {
 	closeStackHeight int
 	depth            int
 
-	results []Value // What the function returned
+	results      []Value // What the function returned
+	hasErrorCont bool
 }
 
 var _ Cont = (*protectedCall)(nil)
@@ -77,6 +78,8 @@ func (t *Thread) ProtectedCall(name string, f Value, args []Value, handler Calla
 
 func (p *protectedCall) fail(t *Thread, err error) Cont {
 	if p.handler != nil && p.depth <= maxProtectedCallDepth+maxErrorsInMessageHandler {
+		t.RequireSize(unsafe.Sizeof(protectedCallErrorCont{}))
+		p.hasErrorCont = true
 		t.protectedCallDepth = p.depth
 		return &protectedCallErrorCont{next: p, err: err}
 	}
@@ -87,6 +90,10 @@ func (p *protectedCall) release(r *Runtime) {
 	if len(p.results) > 0 {
 		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(p.results))
 		p.results = nil
+	}
+	if p.hasErrorCont {
+		r.ReleaseSize(unsafe.Sizeof(protectedCallErrorCont{}))
+		p.hasErrorCont = false
 	}
 	r.ReleaseSize(unsafe.Sizeof(protectedCall{}))
 }

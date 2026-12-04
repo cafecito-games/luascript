@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,6 +141,35 @@ func TestProtectedCallInvokesHandlerOnNonCallableAndStackOverflow(t *testing.T) 
 	assert.Contains(t, term2.Get(1).AsString(), "overflow_handled:")
 	assert.Contains(t, term2.Get(1).AsString(), "stack overflow")
 	assert.Equal(t, 0, mt.protectedCallDepth)
+
+	// Error continuation on xpcall failure must be charged before allocation and released on return.
+	noopHandler := r.NewGoFunction(func(_ *Thread, c *GoCont) (Cont, error) {
+		return c.Next(), nil
+	}, "noopHandler", 0, false, NoYieldAcross)
+	noopHandler.SolemnlyDeclareCompliance(ComplyCpuSafe | ComplyMemSafe)
+
+	tightLimit := uint64(unsafe.Sizeof(protectedCall{}) + unsafe.Sizeof(GoCont{}) + 1)
+	_, tightErr := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000, Memory: tightLimit},
+	}, func() error {
+		term := NewTerminationWith(nil, 2, false)
+		cont := mt.ProtectedCall("xpcall", IntValue(123), nil, noopHandler, term)
+		return mt.RunContinuation(cont)
+	})
+	require.Error(t, tightErr)
+	var termErr ContextTerminationError
+	require.ErrorAs(t, tightErr, &termErr)
+	assert.Equal(t, TerminationMemoryLimit, termErr.Kind())
+
+	ctx, err := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000, Memory: 4096},
+	}, func() error {
+		term := NewTerminationWith(nil, 2, false)
+		cont := mt.ProtectedCall("xpcall", IntValue(123), nil, noopHandler, term)
+		return mt.RunContinuation(cont)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0), ctx.UsedResources().Memory)
 }
 
 func TestLuaContAccAndExpandVarargsReleaseMemory(t *testing.T) {
