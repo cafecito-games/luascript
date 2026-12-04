@@ -1,7 +1,9 @@
 package pattern
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -118,7 +120,7 @@ func TestPattern(t *testing.T) {
 			captures: []Capture{{4, 11}},
 		},
 		{
-			ptn:     "((((((((((a))))))))))",
+			ptn:     "(((((((((((((((((((((((((((((((((a)))))))))))))))))))))))))))))))))",
 			invalid: true,
 		},
 		{
@@ -183,11 +185,164 @@ func TestPattern(t *testing.T) {
 			if test.invalid {
 				t.Fatal("Expected to be invalid")
 			}
-			captures, _ := ptn.MatchFromStart(test.s, 0, 0)
+			captures, _, err := ptn.MatchFromStart(test.s, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !sameCaptures(test.captures, captures) {
 				t.Error("exp:", test.captures, "act:", captures)
 				t.Fail()
 			}
 		})
+	}
+}
+
+func TestInvertedByteRangeIsEmpty(t *testing.T) {
+	pat, err := New("[z-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []string{"a", "m", "z", "az"} {
+		captures, _, matchErr := pat.MatchFromStart(subject, 0, 0)
+		if matchErr != nil {
+			t.Fatal(matchErr)
+		}
+		if len(captures) != 0 {
+			t.Fatalf("[z-a] unexpectedly matched %q: %v", subject, captures)
+		}
+	}
+
+	negPat, err := New("[^z-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captures, _, matchErr := negPat.MatchFromStart("a", 0, 0)
+	if matchErr != nil {
+		t.Fatal(matchErr)
+	}
+	if !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[^z-a] expected match on 'a', got %v", captures)
+	}
+}
+
+func TestFrontierRequiresBracket(t *testing.T) {
+	for _, invalid := range []string{"%f", "%fa", "%f.", "%f%d"} {
+		if _, err := New(invalid); err == nil {
+			t.Errorf("expected error for frontier pattern %q", invalid)
+		}
+	}
+	if _, err := New("%f[a-z]"); err != nil {
+		t.Errorf("valid frontier pattern failed: %v", err)
+	}
+}
+
+func TestMaxCapturesLimit(t *testing.T) {
+	pat32Str := strings.Repeat("(a)", MaxCaptures)
+	pat32, err := New(pat32Str)
+	if err != nil {
+		t.Fatalf("expected %d captures to compile, got %v", MaxCaptures, err)
+	}
+	subject := strings.Repeat("a", MaxCaptures)
+	captures, _, matchErr := pat32.MatchFromStart(subject, 0, 0)
+	if matchErr != nil {
+		t.Fatal(matchErr)
+	}
+	if len(captures) != MaxCaptures+1 {
+		t.Fatalf("expected %d captures, got %d", MaxCaptures+1, len(captures))
+	}
+
+	pat33Str := strings.Repeat("(a)", MaxCaptures+1)
+	if _, err := New(pat33Str); !errors.Is(err, errTooManyCaptures) {
+		t.Fatalf("expected errTooManyCaptures for %d captures, got %v", MaxCaptures+1, err)
+	}
+}
+
+func TestOptionalBacktrackingAvoidsRedundantWork(t *testing.T) {
+	pat, err := New(strings.Repeat("a?", 12) + "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captures, used, matchErr := pat.MatchFromStart(strings.Repeat("a", 12), 0, 0)
+	if matchErr != nil {
+		t.Fatal(matchErr)
+	}
+	if len(captures) != 0 {
+		t.Fatalf("expected no match, got %v", captures)
+	}
+	// With redundant 3^12 backtracking this took >10,000,000 steps;
+	// 2^12 backtracking from all start positions stays well under 200,000.
+	if used == 0 {
+		t.Fatal("expected non-zero CPU accounting even when budget == 0")
+	}
+	if used > 200_000 {
+		t.Fatalf("expected < 200,000 steps for 2^12 backtracking, got %d", used)
+	}
+
+	anchoredPat, err := New("^" + strings.Repeat("a?", 12) + "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, anchoredUsed, matchErr := anchoredPat.MatchFromStart(strings.Repeat("a", 12), 0, 0)
+	if matchErr != nil {
+		t.Fatal(matchErr)
+	}
+	if anchoredUsed > 80_000 {
+		t.Fatalf("expected < 80,000 steps for anchored 2^12 backtracking, got %d", anchoredUsed)
+	}
+}
+
+func TestMaxTrackbacksReturnsDistinctError(t *testing.T) {
+	// Exceeds maxTrackbacks (1024) via non-greedy repetitions.
+	pat, err := New(strings.Repeat("a-", 1100) + "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := strings.Repeat("a", 1100)
+
+	// With unlimited hard budget (budget == 0), must return errPatternTooComplex, NOT nil.
+	captures, usedUnlimited, matchErr := pat.MatchFromStart(subject, 0, 0)
+	if !errors.Is(matchErr, errPatternTooComplex) {
+		t.Fatalf("budget=0: expected errPatternTooComplex, got captures=%v err=%v", captures, matchErr)
+	}
+	if usedUnlimited == 0 {
+		t.Fatal("budget=0: expected non-zero used steps before trackback overflow")
+	}
+
+	// With generous hard budget, must return errPatternTooComplex, NOT exhaust budget.
+	const generousBudget = 1_000_000
+	captures, usedBounded, matchErr := pat.MatchFromStart(subject, 0, generousBudget)
+	if !errors.Is(matchErr, errPatternTooComplex) {
+		t.Fatalf("budget=%d: expected errPatternTooComplex, got captures=%v err=%v", generousBudget, captures, matchErr)
+	}
+	if usedBounded >= generousBudget {
+		t.Fatalf("expected used (%d) < generousBudget (%d), not fake budget exhaustion", usedBounded, generousBudget)
+	}
+}
+
+func TestUnanchoredCaretAndMemSize(t *testing.T) {
+	anchored, err := New("^a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !anchored.HasStartAnchor() {
+		t.Fatal("expected New('^a') to have start anchor")
+	}
+	if anchored.MemSize() <= 0 {
+		t.Fatalf("expected positive MemSize, got %d", anchored.MemSize())
+	}
+
+	unanchored, err := NewUnanchored("^a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unanchored.HasStartAnchor() {
+		t.Fatal("expected NewUnanchored('^a') not to have start anchor")
+	}
+	captures, _, matchErr := unanchored.Match("xx^ayy", 0, 0)
+	if matchErr != nil {
+		t.Fatal(matchErr)
+	}
+	if !sameCaptures([]Capture{{2, 4}}, captures) {
+		t.Fatalf("expected literal '^a' match at [2,4), got %v", captures)
 	}
 }

@@ -26,6 +26,9 @@ func (s byteSet) contains(b byte) bool {
 
 // byte sets below are built with this function
 func byteRange(a, b byte) (s byteSet) {
+	if a > b {
+		return
+	}
 	for i := a; i < b; i++ {
 		s.add(i)
 	}

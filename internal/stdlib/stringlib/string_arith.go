@@ -13,12 +13,20 @@ var (
 	string__unm  = stringUnOp(rt.Unm, "__unm")
 )
 
+func chargeStringConversionCPU(t *rt.Thread, v rt.Value) {
+	if s, ok := v.TryString(); ok {
+		t.RequireCPU(uint64(len(s)/64 + 1))
+	}
+}
+
 func stringBinOp(f func(x, y rt.Value) (rt.Value, bool), op string) func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		if err := c.CheckNArgs(2); err != nil {
 			return nil, err
 		}
 		x, y := c.Arg(0), c.Arg(1)
+		chargeStringConversionCPU(t, x)
+		chargeStringConversionCPU(t, y)
 		nx, kx := rt.ToNumberValue(x)
 		ny, ky := rt.ToNumberValue(y)
 		if kx != rt.NaN && ky != rt.NaN {
@@ -45,6 +53,8 @@ func stringBinOpErr(f func(x, y rt.Value) (rt.Value, bool, error), op string) fu
 			return nil, err
 		}
 		x, y := c.Arg(0), c.Arg(1)
+		chargeStringConversionCPU(t, x)
+		chargeStringConversionCPU(t, y)
 		nx, kx := rt.ToNumberValue(x)
 		ny, ky := rt.ToNumberValue(y)
 		if kx != rt.NaN && ky != rt.NaN {
@@ -74,6 +84,7 @@ func stringUnOp(f func(x rt.Value) (rt.Value, bool), op string) func(t *rt.Threa
 			return nil, err
 		}
 		x := c.Arg(0)
+		chargeStringConversionCPU(t, x)
 		nx, _ := rt.ToNumberValue(x)
 		z, ok := f(nx)
 		if ok {

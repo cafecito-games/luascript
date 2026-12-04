@@ -1,0 +1,437 @@
+package stringlib_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	rt "github.com/cafecito-games/luascript/internal/runtime"
+	"github.com/cafecito-games/luascript/internal/stdlib/stringlib"
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func evalLua(t *testing.T, source string, limits ...luascript.Limits) (luascript.EvalResult, error) {
+	t.Helper()
+	var opts luascript.VMOptions
+	if len(limits) > 0 {
+		opts.Limits = limits[0]
+	}
+	vm, err := luascript.NewVM(opts)
+	require.NoError(t, err)
+	chunk, err := luascript.Compile("test.lua", []byte(source), luascript.CompileOptions{})
+	require.NoError(t, err)
+	return vm.Eval(chunk, luascript.CallOptions{})
+}
+
+func TestStringFindOffsetsAndNilOptionals(t *testing.T) {
+	script := `
+		local s1, e1 = string.find("abcdef", "def", 3, true)
+		assert(s1 == 4 and e1 == 6, "plain find offset mismatch")
+
+		local s2, e2 = string.find("abcdef", "", 3)
+		assert(s2 == 3 and e2 == 2, "empty pattern offset mismatch")
+
+		local s3, e3 = string.find("abcdef", "", 7)
+		assert(s3 == 7 and e3 == 6)
+		assert(string.find("abcdef", "", 8) == nil)
+
+		local s4, e4 = string.find("abcdef", "def", nil, true)
+		assert(s4 == 4 and e4 == 6)
+
+		local s5, e5, c5 = string.find("abcdef", "(d)", nil)
+		assert(s5 == 4 and e5 == 4 and c5 == "d")
+
+		assert(string.match("abcdef", "def", nil) == "def")
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+}
+
+func TestStringGsubFixes(t *testing.T) {
+	script := `
+		-- Empty replacement output must not return original string.
+		local r1, n1 = string.gsub("aaa", "a", "")
+		assert(r1 == "" and n1 == 3)
+
+		local r2, n2 = string.gsub("abc", "a", "")
+		assert(r2 == "bc" and n2 == 1)
+
+		-- Numeric subject with 0 matches still returns a string.
+		local r3, n3 = string.gsub(123, "x", "y")
+		assert(type(r3) == "string" and r3 == "123" and n3 == 0)
+
+		-- Leading '^' anchor matches only at start of string once.
+		local r4, n4 = string.gsub("aaa", "^a", "X")
+		assert(r4 == "Xaa" and n4 == 1)
+
+		local r5, n5 = string.gsub("baa", "^a", "X")
+		assert(r5 == "baa" and n5 == 0)
+
+		local r6, n6 = string.gsub("abc", "^", "X")
+		assert(r6 == "Xabc" and n6 == 1)
+
+		-- Negative or zero n performs 0 replacements; nil means unlimited.
+		local r7, n7 = string.gsub("aaa", "a", "b", 0)
+		assert(r7 == "aaa" and n7 == 0)
+
+		local r8, n8 = string.gsub("aaa", "a", "b", -1)
+		assert(r8 == "aaa" and n8 == 0)
+
+		local r9, n9 = string.gsub("aaa", "a", "b", nil)
+		assert(r9 == "bbb" and n9 == 3)
+
+		-- Skipped empty match must not increment matchCount.
+		local r10, n10 = string.gsub("a", "a*", "X")
+		assert(r10 == "X" and n10 == 1)
+
+		local r11, n11 = string.gsub("ab", "a*", "X")
+		assert(r11 == "XbX" and n11 == 2)
+
+		-- Replacement '%' scanning edge cases.
+		local r12, n12 = string.gsub("a", "a", "%%")
+		assert(r12 == "%" and n12 == 1)
+
+		local ok1, err1 = pcall(string.gsub, "a", "a", "%")
+		assert(not ok1 and string.find(err1, "invalid use of '%' in replacement string", 1, true))
+
+		local ok2, err2 = pcall(string.gsub, "a", "a", "abc%")
+		assert(not ok2 and string.find(err2, "invalid use of '%' in replacement string", 1, true))
+
+		local ok3, err3 = pcall(string.gsub, "a", "a", "%\n")
+		assert(not ok3 and string.find(err3, "invalid use of '%' in replacement string", 1, true))
+
+		local ok4, err4 = pcall(string.gsub, "a", "a", "%z")
+		assert(not ok4 and string.find(err4, "invalid use of '%' in replacement string", 1, true))
+
+		-- Pattern with more than 9 captures in gsub must not panic.
+		local p15 = string.rep("(a)", 15)
+		local r13, n13 = string.gsub(string.rep("a", 15), p15, "%1-%9")
+		assert(r13 == "a-a" and n13 == 1)
+
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+
+	// Direct single-buffer replacement expansion fits under 64KB for a 25KB subject.
+	gsubMemLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	res, err = evalLua(t, `local r, n = string.gsub(string.rep("a", 25000), "^.*", "%0", 1); return #r, n`, gsubMemLimits)
+	require.NoError(t, err)
+	gsubLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(25000), gsubLen)
+}
+
+func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {
+	script := `
+		-- Per Lua 5.5, leading '^' in gmatch is a literal character, not an anchor.
+		local out = {}
+		for m in string.gmatch("^a^b", "^%a") do
+			out[#out + 1] = m
+		end
+		assert(#out == 2 and out[1] == "^a" and out[2] == "^b")
+
+		local none = {}
+		for m in string.gmatch("ab", "^a") do
+			none[#none + 1] = m
+		end
+		assert(#none == 0)
+
+		-- Explicit nil init parameter.
+		local words = {}
+		for w in string.gmatch("one two", "%a+", nil) do
+			words[#words + 1] = w
+		end
+		assert(#words == 2 and words[1] == "one" and words[2] == "two")
+
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+
+	// Retaining many compiled patterns via gmatch closures must hit memory quota.
+	quotaScript := `
+		local pat = string.rep("a", 200)
+		local iters = {}
+		for i = 1, 50 do
+			iters[i] = string.gmatch("x", pat)
+		end
+		return #iters
+	`
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	_, err = evalLua(t, quotaScript, limits)
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestPatternTrackbackOverflowIsCatchableError(t *testing.T) {
+	script := `
+		local s = string.rep("a", 1100)
+		local p = string.rep("a-", 1100) .. "b"
+		local ok, err = pcall(string.match, s, p)
+		assert(not ok, "expected pattern too complex error")
+		assert(string.find(err, "pattern too complex", 1, true), "unexpected error: " .. tostring(err))
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+}
+
+func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
+	script := `
+		-- Valid formatting edge cases.
+		assert(string.format("%o", -1) == "1777777777777777777777")
+		assert(string.format("%#x", 0) == "0")
+		assert(string.format("%#X", 0) == "0")
+		assert(string.format("%#x", 255) == "0xff")
+		assert(string.format("%#X", 255) == "0XFF")
+		assert(string.format("%#5x", 0) == "    0")
+		assert(string.format("%#.0x", 0) == "")
+		assert(string.format("%#o", 0) == "0")
+		assert(string.format("%#.0o", 0) == "0")
+		assert(string.format("%#o", 8) == "010")
+		assert(string.format("%c", 65) == "A")
+		assert(string.format("%4c", 65) == "   A")
+		assert(string.format("%-4c", 65) == "A   ")
+		assert(string.format("%------4d", 7) == "7   ")
+		assert(string.format("%%") == "%")
+
+		-- Malformed format strings and Go-only verbs must error.
+		local bad = {
+			{"%1.2.3f", 1.5},
+			{"%1-5d", 1},
+			{"%10%d", 1},
+			{"%10%", 1},
+			{"%b", 1},
+			{"%U", 65},
+			{"%t", true},
+			{"%.0c", 65},
+			{"%+x", 1},
+			{"% x", 1},
+			{"%+o", 1},
+			{"%+u", 1},
+			{"%#d", 1},
+			{"%0s", "a"},
+			{"%10q", "a"},
+		}
+		for _, tc in ipairs(bad) do
+			local ok = pcall(string.format, tc[1], tc[2])
+			assert(not ok, "expected error for format " .. tc[1])
+		end
+
+		-- Swapped length/precision error messages fixed.
+		local okLen, errLen = pcall(string.format, "%100d", 1)
+		assert(not okLen and string.find(errLen, "length too long", 1, true), "got: " .. tostring(errLen))
+		local okPrec, errPrec = pcall(string.format, "%.100d", 1)
+		assert(not okPrec and string.find(errPrec, "precision too long", 1, true), "got: " .. tostring(errPrec))
+
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+}
+
+func TestStringFormatQRoundTrip(t *testing.T) {
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	formatCase := func(expr string) string {
+		t.Helper()
+		chunk, compileErr := luascript.Compile("fmt.lua", []byte("return string.format('%q', "+expr+")"), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+		res, evalErr := vm.Eval(chunk, luascript.CallOptions{})
+		require.NoError(t, evalErr)
+		s, ok := res.First().AsString()
+		require.True(t, ok)
+		return s
+	}
+
+	// String with quotes, backslashes, newlines, control chars before digits, high bytes.
+	quotedStr := formatCase(`"a\"b\\c\nd\x000\x012\x7f\x80\xff"`)
+	assert.NotContains(t, quotedStr, `\u`)
+	assert.NotContains(t, quotedStr, `\U`)
+	roundTripChunk, err := luascript.Compile("rt.lua", []byte(`return `+quotedStr+` == "a\"b\\c\nd\x000\x012\x7f\x80\xff"`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	rtRes, err := vm.Eval(roundTripChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	okBool, ok := rtRes.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, okBool)
+
+	// math.mininteger must round-trip as an integer, not a float.
+	quotedMinInt := formatCase(`math.mininteger`)
+	assert.Equal(t, "0x8000000000000000", quotedMinInt)
+	minIntChunk, err := luascript.Compile("minint.lua", []byte(`local v = `+quotedMinInt+`; return math.type(v) == "integer" and v == math.mininteger`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	minIntRes, err := vm.Eval(minIntChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	okBool, ok = minIntRes.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, okBool)
+
+	// Floats round-trip bit-exactly including -0.0, 1/3, inf, -inf, nan.
+	quotedNegZero := formatCase(`-0.0`)
+	negZeroChunk, err := luascript.Compile("negzero.lua", []byte(`local v = `+quotedNegZero+`; return v == 0 and (1 / v) == -math.huge`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	negZeroRes, err := vm.Eval(negZeroChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	okBool, ok = negZeroRes.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, okBool)
+
+	quotedThird := formatCase(`1 / 3`)
+	thirdChunk, err := luascript.Compile("third.lua", []byte(`return `+quotedThird+` == (1 / 3)`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	thirdRes, err := vm.Eval(thirdChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	okBool, ok = thirdRes.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, okBool)
+
+	assert.Equal(t, "1e9999", formatCase(`math.huge`))
+	assert.Equal(t, "-1e9999", formatCase(`-math.huge`))
+	assert.Equal(t, "(0/0)", formatCase(`0 / 0`))
+}
+
+func TestStringFormatMemoryQuotaPreReservation(t *testing.T) {
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    32 * 1024,
+	}
+
+	// Printable string that fits within 32KB must not be rejected by over-reservation.
+	qPrintable := `
+		return #string.format("%q", string.rep("a", 10000))
+	`
+	res, err := evalLua(t, qPrintable, limits)
+	require.NoError(t, err)
+	printableLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(10002), printableLen)
+
+	// Control-byte string expands up to 4x under %q; must hit memory limit before quoting.
+	qScript := `
+		local s = string.rep("\x010", 5000)
+		return string.format("%q", s)
+	`
+	_, err = evalLua(t, qScript, limits)
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Huge floats formatted with %f expand to ~316 bytes each.
+	fScript := `
+		local args = {}
+		for i = 1, 150 do
+			args[i] = 1e308
+		end
+		return string.format(string.rep("%f", 150), table.unpack(args))
+	`
+	_, err = evalLua(t, fScript, limits)
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestStringLowerUpperRepByteSubAndArithCPU(t *testing.T) {
+	script := `
+		-- Strictly ASCII lower/upper: non-ASCII UTF-8 bytes are untouched.
+		local s = "AbC\xc4\xb0\xc3\x9f\xc3\xa9"
+		local lo = string.lower(s)
+		assert(lo == "abc\xc4\xb0\xc3\x9f\xc3\xa9" and #lo == #s)
+		local hi = string.upper(s)
+		assert(hi == "ABC\xc4\xb0\xc3\x9f\xc3\xa9" and #hi == #s)
+
+		-- string.rep with negative n returns "", nil separator works.
+		assert(string.rep("abc", -5) == "")
+		assert(string.rep("abc", 0) == "")
+		assert(string.rep("abc", 3, nil) == "abcabcabc")
+		assert(string.rep("a", 3, ",") == "a,a,a")
+		assert(string.rep("", 3, ",") == ",,")
+
+		-- Explicit nil optional parameters for string.byte and string.sub.
+		local b1, b2 = string.byte("abc", nil, 2)
+		assert(b1 == 97 and b2 == 98)
+		assert(string.byte("abc", 2, nil) == 98)
+		assert(string.sub("abcdef", 3, nil) == "cdef")
+
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+
+	// String arithmetic charges CPU proportional to string length.
+	arithScript := `
+		local pad = string.rep(" ", 20000) .. "1"
+		local sum = 0
+		for i = 1, 50 do
+			sum = sum + (pad + 1)
+		end
+		return sum
+	`
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 5_000,
+		MaxMemoryBytes:    256 * 1024,
+	}
+	_, err = evalLua(t, arithScript, limits)
+	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+
+	// ASCII case conversion uses a single result buffer matching its memory charge.
+	caseLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	res, err = evalLua(t, `return #string.lower(string.rep("A", 25000))`, caseLimits)
+	require.NoError(t, err)
+	lowerLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(25000), lowerLen)
+}
+
+func TestPatternSoftCPULimitAccounting(t *testing.T) {
+	r := rt.New(nil)
+	pkg := stringlib.Load(r)
+	matchFn := pkg.Get(rt.StringValue("match"))
+	require.False(t, matchFn.IsNil())
+
+	// Push a context with ONLY a soft CPU limit (hard CPU limit == 0 => UnusedCPU() == 0).
+	r.PushContext(rt.RuntimeContextDef{
+		SoftLimits: rt.RuntimeResources{Cpu: 100},
+	})
+	defer r.PopContext()
+
+	term := rt.NewTerminationWith(nil, 1, false)
+	subject := rt.StringValue("aaaaaaaaaaaa")
+	pat := rt.StringValue("a?a?a?a?a?a?a?a?b")
+	err := rt.Call(r.MainThread(), matchFn, []rt.Value{subject, pat}, term)
+	require.NoError(t, err)
+	assert.True(t, term.Get(0).IsNil())
+	assert.Greater(t, r.UsedResources().Cpu, uint64(100))
+	assert.True(t, r.Due())
+}

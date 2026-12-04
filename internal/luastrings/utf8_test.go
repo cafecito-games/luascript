@@ -88,3 +88,42 @@ func TestDecodeRuneInString(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeRuneInStringOverlongRejected(t *testing.T) {
+	overlong := []struct {
+		name string
+		raw  string
+	}{
+		{"2-byte zero", "\xc0\x80"},
+		{"2-byte max overlong", "\xc1\xbf"},
+		{"3-byte zero", "\xe0\x80\x80"},
+		{"3-byte max overlong", "\xe0\x9f\xbf"},
+		{"4-byte zero", "\xf0\x80\x80\x80"},
+		{"4-byte max overlong", "\xf0\x8f\xbf\xbf"},
+		{"5-byte zero", "\xf8\x80\x80\x80\x80"},
+		{"5-byte max overlong", "\xf8\x87\xbf\xbf\xbf"},
+		{"6-byte zero", "\xfc\x80\x80\x80\x80\x80"},
+		{"6-byte max overlong", "\xfc\x83\xbf\xbf\xbf\xbf"},
+		{"invalid lead 0xfe", "\xfe"},
+		{"invalid lead 0xff", "\xff"},
+	}
+	for _, tc := range overlong {
+		t.Run(tc.name, func(t *testing.T) {
+			gotR, gotSize := DecodeRuneInString(tc.raw)
+			if gotR != RuneError || gotSize != 1 {
+				t.Errorf("DecodeRuneInString(%x) = (%#x, %d), want (RuneError, 1)", tc.raw, gotR, gotSize)
+			}
+		})
+	}
+
+	// Surrogates remain valid in lax mode and rejected in strict mode.
+	surrogate := "\xed\xa0\x80"
+	gotR, gotSize := GetDecodeRuneInString(true)(surrogate)
+	if gotR != 0xd800 || gotSize != 3 {
+		t.Errorf("lax decode surrogate = (%#x, %d), want (0xd800, 3)", gotR, gotSize)
+	}
+	gotR, gotSize = GetDecodeRuneInString(false)(surrogate)
+	if gotR != RuneError || gotSize != 1 {
+		t.Errorf("strict decode surrogate = (%#x, %d), want (RuneError, 1)", gotR, gotSize)
+	}
+}
