@@ -260,7 +260,7 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		if destinationStart > math.MaxInt64-offset {
 			return nil, errors.New("destination would wrap around")
 		}
-		if destinationStart > sourceStart {
+		if destinationStart >= sourceStart {
 			// Move in descending order to avoid overwriting unread elements even when
 			// source and destination are distinct proxies over shared backing storage.
 			destinationEnd := destinationStart + offset

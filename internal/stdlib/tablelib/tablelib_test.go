@@ -497,6 +497,17 @@ func TestOptionalNilInConcatAndMove(t *testing.T) {
 		local dstProxy = setmetatable({}, sharedMeta)
 		assert(table.move(srcProxy, 1, 2, 2, dstProxy) == dstProxy)
 		assert(shared[1] == 10 and shared[2] == 10 and shared[3] == 20)
+
+		-- Equal-start overlapping move across shifted proxy views over shared storage.
+		local shifted = {10, 20, 30}
+		local function view(offset)
+			return setmetatable({}, {
+				__index = function(_, key) return shifted[key + offset] end,
+				__newindex = function(_, key, value) shifted[key + offset] = value end,
+			})
+		end
+		table.move(view(0), 1, 2, 1, view(1))
+		assert(shifted[1] == 10 and shifted[2] == 10 and shifted[3] == 20)
 		return true
 	`)
 	ok, valid := result.First().AsBool()

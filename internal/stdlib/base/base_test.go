@@ -229,7 +229,8 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	require.True(t, okBool)
 	assert.True(t, leakOK)
 
-	// Repeated caught failures in __pairs resolution must release the normalizer charge.
+	// Repeated caught failures in __pairs resolution and execution must not
+	// accumulate extra normalizer memory charges.
 	failChunk, err := luascript.Compile("pairs_fail_mem.lua", []byte(`
 		local badProxy = setmetatable({}, { __pairs = false })
 		for i = 1, 400 do
@@ -254,6 +255,30 @@ func TestPairsReturnsFourValues(t *testing.T) {
 	failOK, okFailBool := failResult.First().AsBool()
 	require.True(t, okFailBool)
 	assert.True(t, failOK)
+
+	throwChunk, err := luascript.Compile("pairs_throw_mem.lua", []byte(`
+		local throwingProxy = setmetatable({}, {
+			__pairs = function()
+				return error("boom", 0)
+			end,
+		})
+		for i = 1, 400 do
+			local ok, message = pcall(pairs, throwingProxy)
+			assert(ok == false and message == "boom")
+		end
+		local xok, xmsg = xpcall(function() return pairs(throwingProxy) end, function(e)
+			return "caught:" .. tostring(e)
+		end)
+		assert(xok == false and xmsg == "caught:boom")
+		return true
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	throwResult, err := failVM.Eval(throwChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	throwOK, okThrowBool := throwResult.First().AsBool()
+	require.True(t, okThrowBool)
+	assert.True(t, throwOK)
 }
 
 func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {
