@@ -268,10 +268,11 @@ func (value Value) AsList() ([]Value, bool) {
 }
 
 type valueBridge struct {
-	machine       *vm.Machine
-	strict        bool
-	argumentError *HostArgumentError
-	results       []Value
+	machine             *vm.Machine
+	strict              bool
+	argumentError       *HostArgumentError
+	secondArgumentError *HostArgumentError
+	results             []Value
 }
 
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, error) {
@@ -387,8 +388,13 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 				for index, rawArg := range rawArgs {
 					converted, err := decoder.convert(rawArg, 0)
 					if err != nil {
-						if bridge.strict && bridge.argumentError == nil {
-							bridge.argumentError = &HostArgumentError{Function: functionName, Index: index + 1, Err: err}
+						if bridge.strict {
+							argErr := &HostArgumentError{Function: functionName, Index: index + 1, Err: err}
+							if bridge.argumentError == nil {
+								bridge.argumentError = argErr
+							} else if bridge.secondArgumentError == nil {
+								bridge.secondArgumentError = argErr
+							}
 						}
 						return nil, err
 					}

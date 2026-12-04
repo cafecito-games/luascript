@@ -151,6 +151,9 @@ func (instance *VM) Limits() Limits {
 
 // Reset clears per-run state and applies new resource limits for the next call.
 func (instance *VM) Reset(limits Limits) error {
+	if instance.machine.IsRunning() {
+		return &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
 	if err := limits.Validate(); err != nil {
 		return err
 	}
@@ -277,7 +280,13 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		if errors.Is(err, vm.ErrExecutionLimitExceeded) || errors.Is(err, vm.ErrMemoryLimitExceeded) {
+			if bridge.secondArgumentError != nil {
+				return result, errors.Join(translateVMError(err), bridge.argumentError, bridge.secondArgumentError)
+			}
 			return result, errors.Join(translateVMError(err), bridge.argumentError)
+		}
+		if bridge.secondArgumentError != nil {
+			return result, errors.Join(bridge.argumentError, bridge.secondArgumentError)
 		}
 		return result, bridge.argumentError
 	}
@@ -298,6 +307,8 @@ func translateVMError(err error) error {
 		return ErrNotCallable
 	case errors.Is(err, vm.ErrNestingTooDeep):
 		return ErrNestingTooDeep
+	case errors.Is(err, vm.ErrReentrantCall):
+		return &RuntimeError{Message: err.Error()}
 	}
 	var runtimeErr *vm.RuntimeError
 	if errors.As(err, &runtimeErr) {

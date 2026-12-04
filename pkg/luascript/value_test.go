@@ -415,3 +415,29 @@ func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
 	assert.GreaterOrEqual(t, result.Usage.ExecutionUnits, uint64(3_000))
 	assert.GreaterOrEqual(t, result.Usage.MemoryBytes, uint64(32_768))
 }
+
+func TestReentrantEvalAndResetRejectedWithoutDisablingOuterQuotas(t *testing.T) {
+	outerChunk, err := luascript.Compile("outer.lua", []byte(`hook(); return true`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	innerChunk, err := luascript.Compile("inner.lua", []byte(`return 1`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	var nestedEvalErr, nestedResetErr error
+	result, evalErr := instance.Eval(outerChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"hook": luascript.Func("hook", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				_, nestedEvalErr = instance.Eval(innerChunk, luascript.CallOptions{})
+				nestedResetErr = instance.Reset(luascript.DefaultLimits())
+				call.ChargeExecution(luascript.DefaultMaxExecutionUnits)
+				return nil, nil
+			}),
+		},
+	})
+	require.Error(t, nestedEvalErr)
+	require.Error(t, nestedResetErr)
+	require.ErrorIs(t, evalErr, luascript.ErrExecutionLimitExceeded)
+	assert.GreaterOrEqual(t, result.Usage.ExecutionUnits, luascript.DefaultMaxExecutionUnits)
+}

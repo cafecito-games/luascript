@@ -44,6 +44,8 @@ var (
 	ErrNotCallable = errors.New("chunk did not return a function")
 	// ErrNestingTooDeep indicates a Go-to-Lua or Lua-to-Go value exceeded nesting depth limits.
 	ErrNestingTooDeep = errors.New("value nesting depth exceeded")
+	// ErrReentrantCall indicates a Machine was invoked or reset while already executing.
+	ErrReentrantCall = errors.New("reentrant VM call is not allowed")
 
 	globalEnvKey = rt.StringValue("_G")
 )
@@ -124,6 +126,7 @@ type Machine struct {
 	resultValues      []rt.Value
 	resultTermination *rt.Termination
 	capturedUsage     Usage
+	running           bool
 }
 
 // New creates a new Machine with frozen standard libraries and validated limits.
@@ -153,8 +156,17 @@ func (machine *Machine) Limits() Limits {
 	return machine.limits
 }
 
+// IsRunning reports whether the machine is currently inside an active execution.
+func (machine *Machine) IsRunning() bool {
+	return machine.running
+}
+
 // Reset clears transient VM state, resets deterministic IDs, and applies new resource limits.
+// It is a no-op if the machine is currently executing.
 func (machine *Machine) Reset(limits Limits) {
+	if machine.running {
+		return
+	}
 	machine.limits = limits
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
@@ -250,6 +262,10 @@ func (machine *Machine) executeGuarded(
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
+	if machine.running {
+		return Usage{}, ErrReentrantCall
+	}
+
 	codeBlock, err := machine.loadOrGetCode(unit)
 	if err != nil {
 		return Usage{}, err
@@ -258,8 +274,10 @@ func (machine *Machine) executeGuarded(
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
 	machine.capturedUsage = Usage{}
+	machine.running = true
 
 	defer func() {
+		machine.running = false
 		clear(machine.chunkResultBuffer[:])
 		clear(machine.argumentBuffer[:])
 		clear(machine.resultValues)
