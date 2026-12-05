@@ -70,3 +70,33 @@ func TestTableLongStringKeys(t *testing.T) {
 		t.Errorf("missing key found: %v", v)
 	}
 }
+
+func TestStringValueTryStringLen(t *testing.T) {
+	for _, sample := range []string{"", "a", "ab", "abcdefg", "abcdefgh", "longer string key"} {
+		value := StringValue(sample)
+		length, ok := value.TryStringLen()
+		if !ok || length != len(sample) {
+			t.Errorf("TryStringLen(%q) = (%d, %v), want (%d, true)", sample, length, ok, len(sample))
+		}
+		if got := value.AsString(); got != sample {
+			t.Errorf("AsString(%q) = %q, want %q", sample, got, sample)
+		}
+	}
+
+	for _, nonString := range []Value{NilValue, BoolValue(true), IntValue(42), FloatValue(3.5), TableValue(NewTable())} {
+		if length, ok := nonString.TryStringLen(); ok || length != 0 {
+			t.Errorf("TryStringLen(%v) = (%d, %v), want (0, false)", nonString, length, ok)
+		}
+	}
+
+	shortValue := StringValue("self_hp")
+	allocs := testing.AllocsPerRun(100, func() {
+		length, ok := shortValue.TryStringLen()
+		if !ok || length != 7 {
+			t.Fatalf("unexpected TryStringLen result: (%d, %v)", length, ok)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("TryStringLen allocated %.1f times per run, want 0", allocs)
+	}
+}

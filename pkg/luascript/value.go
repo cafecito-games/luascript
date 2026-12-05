@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/bits"
 	"slices"
-	"strings"
 	"unsafe"
 
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -189,20 +188,27 @@ func FrozenTable(fields map[string]Value) Value {
 	if len(fields) == 0 {
 		return Value{kind: KindTable, frozen: true}
 	}
-	entries := make([]frozenEntry, 0, len(fields))
+	var keyBuffer [16]string
+	keys := keyBuffer[:0]
+	if len(fields) > len(keyBuffer) {
+		keys = make([]string, 0, len(fields))
+	}
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	entries := make([]frozenEntry, len(keys))
 	nonNilCount := 0
-	for key, val := range fields {
-		entries = append(entries, frozenEntry{
+	for index, key := range keys {
+		val := fields[key]
+		entries[index] = frozenEntry{
 			key:   rt.StringValue(key),
 			value: val,
-		})
+		}
 		if !val.marshalsAsNil() {
 			nonNilCount++
 		}
 	}
-	slices.SortFunc(entries, func(left, right frozenEntry) int {
-		return strings.Compare(left.key.AsString(), right.key.AsString())
-	})
 	return Value{
 		kind:   KindTable,
 		ref:    &frozenTableData{entries: entries, nonNilCount: nonNilCount},
@@ -371,7 +377,9 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 					return rt.NilValue, err
 				}
 				if !runtimeVal.IsNil() {
-					runtimeInstance.RequireBytes(len(entry.key.AsString()))
+					if keyLen, ok := entry.key.TryStringLen(); ok {
+						runtimeInstance.RequireBytes(keyLen)
+					}
 				}
 				runtimeInstance.SetTable(table, entry.key, runtimeVal)
 			}
@@ -717,7 +725,8 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 			visitedUserData[userData] = struct{}{}
 			meta = userData.Metatable()
 		case rt.StringType:
-			return len(current.AsString()), nil
+			nameLength, _ := current.TryStringLen()
+			return nameLength, nil
 		default:
 			return 0, nil
 		}

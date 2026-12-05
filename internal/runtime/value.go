@@ -54,7 +54,7 @@ type shortStringEntry struct {
 const shortStringCacheSetBits = 10
 
 var (
-	shortStringCacheSeed = maphash.MakeSeed()
+	shortStringCacheSeed = uintptr(maphash.Bytes(maphash.MakeSeed(), []byte("short-string-cache")))
 	shortStringCache     [1 << shortStringCacheSetBits][2]atomic.Pointer[shortStringEntry]
 )
 
@@ -66,9 +66,7 @@ func decodeShortString(scalar uint64) string {
 	if n == 1 {
 		return singleByteStrings[byte(scalar)]
 	}
-	var bs [8]byte
-	binary.LittleEndian.PutUint64(bs[:], scalar)
-	set := maphash.Bytes(shortStringCacheSeed, bs[:]) & ((1 << shortStringCacheSetBits) - 1)
+	set := hashScalar(scalar, shortStringCacheSeed) & ((1 << shortStringCacheSetBits) - 1)
 	bucket := &shortStringCache[set]
 	e0 := bucket[0].Load()
 	if e0 != nil && e0.scalar == scalar {
@@ -78,6 +76,8 @@ func decodeShortString(scalar uint64) string {
 	if e1 != nil && e1.scalar == scalar {
 		return e1.str
 	}
+	var bs [8]byte
+	binary.LittleEndian.PutUint64(bs[:], scalar)
 	s := string(bs[:n])
 	entry := &shortStringEntry{scalar: scalar, str: s}
 	if e0 != nil {
@@ -534,6 +534,12 @@ func (v Value) AsString() string {
 		return decodeShortString(v.scalar)
 	}
 	return s
+}
+
+// TryStringLen returns the byte length of v and true if v is a string without
+// decoding packed short strings.
+func (v Value) TryStringLen() (int, bool) {
+	return v.stringLen()
 }
 
 func (v Value) stringLen() (int, bool) {
