@@ -35,6 +35,9 @@ const (
 	// stop by hand, no file reaches one: the files that would need io or the
 	// suite's C modules stop earlier, on load, os, or package.
 	//
+	// causePointerFormat: the file formats a pointer with %p, which the sandbox
+	// disables because pointer values are not reproducible.
+	causePointerFormat = "absent:pointer-format"
 	// causePackage: the file inspects package.path / package.loaded.
 	causePackage = "absent:package"
 	// causePacking: the file needs string.pack/unpack/packsize/dump.
@@ -109,14 +112,16 @@ var expectations = map[string]expectation{
 	"cstack.lua":    {status: "stopped", stop: "cstack.lua:24", cause: causeAllocBudget, note: "deliberately recurses until the stack gives out"},
 
 	// Disagree with reference Lua. See knownDivergences.
-	"strings.lua": {status: "stopped", stop: "strings.lua:16", cause: causeDivergence, note: "checkerror at line 114: string.rep overflow message"},
-	"utf8.lua":    {status: "stopped", stop: "utf8.lua:15", cause: causeDivergence, note: "checkerror at line 148: utf8.offset out-of-bounds message"},
+	"strings.lua": {status: "stopped", stop: "strings.lua:171", cause: causePointerFormat, note: "string.format(\"%p\"), which the sandbox disables; the 170 lines before it, string.rep overflow included, pass"},
+	"utf8.lua":    {status: "stopped", stop: "utf8.lua:34", cause: causeLoad, note: "load inside the 'check' helper. The helper is called after line 148, so this lower line number is reached later than the old stop there: every utf8.offset and utf8.len bounds check now passes"},
 }
 
 // knownDivergences names every file whose stop is a disagreement with
 // reference Lua, with what was found. This list is debt: it should shrink.
-// Both entries are tracked in https://github.com/cafecito-games/luascript/issues/103.
-var knownDivergences = map[string]string{
-	"strings.lua": "string.rep reports \"rep causes overflow\"; reference Lua reports a message containing \"too large\" (strings.lua:114)",
-	"utf8.lua":    "utf8.offset reports \"position out of range\"; reference Lua reports \"position out of bounds\" (utf8.lua:148)",
-}
+//
+// It is empty. The two entries it held were the error-message mismatches of
+// issue #103, fixed by matching reference Lua's wording in utf8lib and
+// stringlib. Every file now stops on a feature the sandbox omits by design, so
+// nothing in the official suite currently disagrees with reference Lua about
+// behaviour. TestEveryDivergenceIsRecorded fails if that stops being true.
+var knownDivergences = map[string]string{}

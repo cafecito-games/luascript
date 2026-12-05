@@ -285,26 +285,27 @@ way, where one behavior in ten is too expensive to decide in a single frame:
 ```sh
 $ go run ./examples/frameloop
 frame   completed  suspended  deferred  units       wall
-    1          63          8        29  22083       305µs
-    2           0          8        29  20002       97µs
-    3          33          4         0  21452       166µs
-    4           2          2         0  5207        26µs
-    5           1          1         0  4260        21µs
+    1          63          8        29  22083       555µs
+    2           0          8        29  20002       237µs
+    3          33          4         0  21452       357µs
+    4           2          2         0  5207        36µs
+    5           1          1         0  4260        28µs
     6           1          0         0  103         1µs
 
 Mobs            100 (100 decided, 0 still thinking after 6 frames)
 Spread          10 mobs needed more than one frame to decide
 Total units     73107 across all mobs
 Per-mob slice   2500 units per frame, enforced; nothing overran it
-Worst frame     305µs of a 16.667ms budget (1.8%)
+Worst frame     555µs of a 16.667ms budget (3.3%)
 Decisions       advance=46, attack=39, retreat=5, reposition=10
 Replay          identical (decision digest 6b02d38312d8b90b)
 ```
 
 Every mob decided, nothing overran its slice, the expensive behaviors spread
 across frames, and a second run of the same world produced byte-identical
-decisions. The unit counts and the digest are the same on `darwin/arm64` and
-`linux/amd64`: determinism here means across machines, not just across runs.
+decisions. Only the wall-clock column varies between machines: the unit counts
+and the digest are identical on `darwin/arm64` and `linux/amd64`, so determinism
+here means across machines, not just across runs.
 
 ## Host values
 
@@ -504,17 +505,20 @@ verbatim, against the embedding API, and
 [`conformance/CONFORMANCE.md`](conformance/CONFORMANCE.md) records what it
 establishes:
 
-- **Every standard library member the official suite references is present**,
-  except five omitted on purpose (`string.pack`/`unpack`/`packsize`/`dump` and
-  `table.maxn`) — 69 referenced, 64 present. Lua 5.5 additions such as
-  `table.create` are included, and a test fails if an omission quietly returns.
-- **Two disagreements with reference Lua**, both error message wording
-  (`string.rep` overflow and `utf8.offset` out of bounds, tracked in
-  [#103](https://github.com/cafecito-games/luascript/issues/103)). A test fails
-  if a third appears.
-- The suite cannot run to completion in a sandbox with no `load` or `debug`, so
-  `CONFORMANCE.md` records exactly where each of the 34 files stops and why,
-  hand-verified and pinned by a test that fails in both directions.
+- **11,924 of the suite's own assertions execute and pass.** The suite states
+  nearly every expectation as an `assert`, so this is a count of its checks that
+  ran and held. A test fails if the number drops.
+- **Every standard library member the suite references is present**, except five
+  omitted on purpose (`string.pack`/`unpack`/`packsize`/`dump` and `table.maxn`)
+  — 69 referenced, 64 present. Lua 5.5 additions such as `table.create` are
+  included, and a test fails if an omission quietly returns.
+- **Nothing in the suite disagrees with reference Lua about behavior.** Every
+  file that stops, stops on a feature the sandbox omits by design.
+
+The suite cannot run to completion here, and never will: eleven files need
+`load`, which the sandbox cannot provide even as a host function. So this is not
+a pass-rate claim, and `CONFORMANCE.md` states where each of the 34 files stops
+and why, hand-verified, pinned by a test that fails in both directions.
 
 ## Performance
 
@@ -524,12 +528,13 @@ implementation for Go. Against `gopher-lua`, the most widely used of them:
 
 | Script | `luascript` | `gopher-lua` | |
 |---|---:|---:|---|
-| integer loop | 192,165 ns | 296,774 ns | **1.5× faster**, 110× fewer allocations |
-| 20k tables | 5,026,687 ns | 12,627,002 ns | **2.5× faster**, 5.6× fewer allocations |
-| format/concat/pattern scan | 3,302,834 ns | 6,899,648 ns | **2.1× faster** |
-| recursive calls | 3,419,398 ns | 3,103,607 ns | 10% slower |
+| integer loop | 165,767 ns | 292,099 ns | **1.8× faster**, 110× fewer allocations |
+| 20k tables | 4,797,285 ns | 12,423,386 ns | **2.6× faster**, 5.6× fewer allocations |
+| format/concat/pattern scan | 2,927,475 ns | 6,885,377 ns | **2.4× faster**, 2.3× fewer allocations |
+| recursive calls | 3,067,900 ns | 3,002,696 ns | 2% slower |
 
-Medians of five runs on an idle AMD Ryzen 7 PRO 8845HS.
+Medians of five runs of every engine at the same commit, on an idle
+AMD Ryzen 7 PRO 8845HS.
 
 `lunar` and `glua` are faster than `luascript` on call-heavy code — see
 `BASELINE.md` for the full table, including what `VMOptions.UncheckedBytecode`

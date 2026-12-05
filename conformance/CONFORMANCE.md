@@ -15,6 +15,33 @@ cd conformance && go test ./...
 
 ## What this establishes
 
+**11,924 of the official suite's own assertions execute and pass.** The suite
+states nearly every expectation as an `assert`, so this counts the suite's
+checks that actually ran and held, which is a different and more useful question
+than how far down a file execution reached. `TestOfficialAssertionsPass` runs
+every file with a counting `assert` and reports the breakdown:
+
+| File | Assertions passed |
+|---|---:|
+| `nextvar.lua` | 10,478 |
+| `math.lua` | 514 |
+| `events.lua` | 428 |
+| `strings.lua` | 138 |
+| `pm.lua` | 98 |
+| `vararg.lua` | 77 |
+| `coroutine.lua` | 60 |
+| `utf8.lua` | 50 |
+| `constructs.lua` | 25 |
+| `gengc.lua` | 17 |
+| `calls.lua` | 15 |
+| others | 41 |
+
+Read that total honestly: `nextvar.lua` contributes 88% of it because its
+assertions sit inside loops, so the figure counts assertion *executions*, not
+distinct test cases. It is most valuable as a floor. The test fails if the
+number drops, which catches a change that stops the suite reaching checks it
+used to run — something the stop positions below cannot detect on their own.
+
 **Every standard library member the official suite references is present, except
 five omitted on purpose.** The suite is an inventory of what Lua 5.5 is expected
 to provide; `TestLibrarySurfaceCoversOfficialSuite` checks ours against it and
@@ -28,21 +55,13 @@ suite asks for is missing — including Lua 5.5 additions such as `table.create`
 `TestOmissionsAreStillOmitted` fails if one of the five ever reappears, so the
 README's omission list cannot go stale.
 
-**Two disagreements with reference Lua, both in error message wording.** They are
-the only stops in the whole suite not attributable to a feature the sandbox omits
-by design:
-
-| Where | Reference Lua | `luascript` |
-|---|---|---|
-| `strings.lua:114` | message containing `too large` | `rep causes overflow` |
-| `utf8.lua:148` | `position out of bounds` | `position out of range` |
-
-Both are tracked in
-[#103](https://github.com/cafecito-games/luascript/issues/103).
-`TestEveryDivergenceIsRecorded` fails if a third ever appears, which makes this
-file a ratchet rather than a snapshot.
-
-## What this does not establish
+**No file disagrees with reference Lua about behaviour.** Every stop is now a
+feature the sandbox omits by design. The two that were not, both error-message
+wordings, were [#103](https://github.com/cafecito-games/luascript/issues/103)
+and are fixed: `string.rep` and `utf8.offset`/`utf8.len`/`utf8.codepoint` now
+use reference Lua's exact text, taken from `lstrlib.c` and `lutf8lib.c` in the
+5.5.0 sources. `knownDivergences` is empty, and
+`TestEveryDivergenceIsRecorded` fails if it stops being.
 
 **The suite cannot be run to completion in this sandbox, and never will be.** It
 is written for the reference standalone interpreter, which has `io`, `os`,
@@ -62,9 +81,9 @@ work is exercised on every run.
 ### Totals
 
 | Cause | Files |
-|---|---|
-| ran to completion | 5 |
-| `absent:load` | 10 |
+|---|---:|
+| `absent:load` | 11 |
+| `pass` | 5 |
 | `alloc-counted-budget` | 3 |
 | `no-collector` | 3 |
 | `absent:debug` | 2 |
@@ -72,12 +91,10 @@ work is exercised on every run.
 | `absent:package` | 2 |
 | `absent:shebang` | 2 |
 | `frozen-stdlib` | 2 |
-| **`divergence`** | **2** |
+| `absent:pointer-format` | 1 |
 | `absent:string-packing` | 1 |
 
-Causes other than `divergence` are features `luascript` omits by design, or
-consequences of design choices the README states: allocation-counted memory
-budgets rather than a live heap, and frozen standard libraries.
+Thirty-four files in total.
 
 ### Per file
 
@@ -111,10 +128,10 @@ budgets rather than a live heap, and frozen standard libraries.
 | `nextvar.lua` | stopped | nextvar.lua:422 | `absent:package` | runs 400 lines of table/next conformance first, then reads package.loaded |
 | `pm.lua` | stopped | pm.lua:213 | `absent:load` | runs 200 lines of pattern conformance first, then dostring() needs load |
 | `sort.lua` | stopped | sort.lua:22 | `no-collector` | table.create test asserts the heap grew by collectgarbage('count') |
-| `strings.lua` | stopped | strings.lua:16 | `divergence` | checkerror at line 114: string.rep overflow message |
+| `strings.lua` | stopped | strings.lua:171 | `absent:pointer-format` | string.format("%p"), which the sandbox disables; the 170 lines before it, string.rep overflow included, pass |
 | `tpack.lua` | stopped | tpack.lua:13 | `absent:string-packing` | packsize('h') |
 | `tracegc.lua` | pass | — | `pass` | defines helpers only |
-| `utf8.lua` | stopped | utf8.lua:15 | `divergence` | checkerror at line 148: utf8.offset out-of-bounds message |
+| `utf8.lua` | stopped | utf8.lua:34 | `absent:load` | load inside the 'check' helper. The helper is called after line 148, so this lower line number is reached later than the old stop there: every utf8.offset and utf8.len bounds check now passes |
 | `vararg.lua` | stopped | vararg.lua:137 | `absent:load` | load used to build vararg functions |
 | `verybig.lua` | stopped | verybig.lua:141 | `absent:os` | os.tmpname |
 

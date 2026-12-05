@@ -215,6 +215,10 @@ func upper(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
 
+// errRepTooLarge matches reference Lua's message for a string.rep result that
+// cannot be represented; the official test suite matches on its text.
+var errRepTooLarge = errors.New("resulting string too large")
+
 func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(2); err != nil {
 		return nil, err
@@ -250,7 +254,7 @@ func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 			return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
 		}
 		if len(s) > math.MaxInt/n {
-			return nil, errors.New("rep causes overflow")
+			return nil, errRepTooLarge
 		}
 		totalBytes := n * len(s)
 		t.RequireBytes(totalBytes)
@@ -258,12 +262,12 @@ func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return c.PushingNext1(t.Runtime, rt.StringValue(strings.Repeat(s, n))), nil
 	}
 	if (len(s) > 0 && len(s) > math.MaxInt/n) || len(separator) > math.MaxInt/(n-1) {
-		return nil, errors.New("rep causes overflow")
+		return nil, errRepTooLarge
 	}
 	strBytes := n * len(s)
 	sepBytes := (n - 1) * len(separator)
 	if strBytes > math.MaxInt-sepBytes {
-		return nil, errors.New("rep causes overflow")
+		return nil, errRepTooLarge
 	}
 	totalBytes := strBytes + sepBytes
 	t.RequireBytes(totalBytes)
