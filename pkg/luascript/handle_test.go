@@ -1305,6 +1305,24 @@ func TestCoroutineWrapPreservesGoErrorIdentity(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outer failure")
 	require.NotErrorIs(t, err, indexSentinel, "coroutine.close-caught lazy index error must not leak into a later outer error")
+
+	wrapCloseChunk, err := luascript.Compile("wrap_close.lua", []byte(`
+		return function(handle)
+			local run = coroutine.wrap(function()
+				local resource <close> = setmetatable({}, {
+					__close = function()
+						return handle.fail
+					end,
+				})
+				error("body failed", 0)
+			end)
+			return run()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(wrapCloseChunk, luascript.CallOptions{}, handleType.New("payload"))
+	require.ErrorIs(t, err, indexSentinel, "uncaught lazy index error raised during coroutine.wrap <close> unwinding must preserve Go error identity")
 }
 
 func TestHandleLazyIndexChargesMatchHostFuncAgainstCollidingFrozenTable(t *testing.T) {

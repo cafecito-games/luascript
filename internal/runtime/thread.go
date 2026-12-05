@@ -246,9 +246,9 @@ func (t *Thread) contAfterError(c Cont, err error, stop Cont) (Cont, error) {
 		releaseUnwoundConts(t.Runtime, c, t.endCont)
 		rc := t.resumeCont
 		caller := t.caller
+		rtErr = ToError(t.cleanupCloseStack(t.endCont, 0, rtErr))
 		t.resumeCont = nil
 		t.caller = nil
-		rtErr = ToError(t.cleanupCloseStack(t.endCont, 0, rtErr))
 		t.status = ThreadDead
 		t.deadErr = rtErr
 		t.savedCont = nil
