@@ -254,6 +254,19 @@ func (g *Graph) orderBlocks() {
 	}
 }
 
+// commonDominator returns the lowest common dominator of reachable blocks a and b.
+func (g *Graph) commonDominator(a, b int) int {
+	for a != b {
+		for g.rank[a] > g.rank[b] {
+			a = g.Idom[a]
+		}
+		for g.rank[b] > g.rank[a] {
+			b = g.Idom[b]
+		}
+	}
+	return a
+}
+
 // findDominators uses the iterative algorithm of Cooper, Harvey and Kennedy
 // ("A Simple, Fast Dominance Algorithm"): a block's immediate dominator is
 // where the dominator chains of its predecessors meet, repeated in reverse
@@ -264,17 +277,6 @@ func (g *Graph) findDominators() {
 		g.Idom[i] = -1
 	}
 	g.Idom[0] = 0
-	meet := func(a, b int) int {
-		for a != b {
-			for g.rank[a] > g.rank[b] {
-				a = g.Idom[a]
-			}
-			for g.rank[b] > g.rank[a] {
-				b = g.Idom[b]
-			}
-		}
-		return a
-	}
 	for changed := true; changed; {
 		changed = false
 		for _, b := range g.Order[1:] {
@@ -285,7 +287,7 @@ func (g *Graph) findDominators() {
 				case idom < 0:
 					idom = p
 				default:
-					idom = meet(p, idom)
+					idom = g.commonDominator(p, idom)
 				}
 			}
 			if idom != g.Idom[b] {

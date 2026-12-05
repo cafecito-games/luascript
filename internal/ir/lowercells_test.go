@@ -97,4 +97,53 @@ func TestLowerCells(t *testing.T) {
 	captured.Registers[0].IsFixed = true
 	check(t, "captured only", LowerCells(captured),
 		MkClosure{Dst: 1, Code: 0, Upvalues: []Register{0}})
+
+	// A cell written only inside conditional branches gets its NewBox in the
+	// dominating block before the branch, not inside the first branch.
+	branched := testCode(0, 2, []Register{0},
+		JumpIf{Cond: 1, Label: 0, Not: true},
+		LoadConst{Dst: 0, Kidx: 0},
+		Jump{Label: 1},
+		DeclareLabel{Label: 0},
+		LoadConst{Dst: 0, Kidx: 1},
+		DeclareLabel{Label: 1},
+		MkClosure{Dst: 1, Code: 0, Upvalues: []Register{0}})
+	check(t, "branched init", LowerCells(branched),
+		newbox(0),
+		JumpIf{Cond: 1, Label: 0, Not: true},
+		LoadConst{Dst: 2, Kidx: 0},
+		store(0, 2),
+		Jump{Label: 1},
+		DeclareLabel{Label: 0},
+		LoadConst{Dst: 3, Kidx: 1},
+		store(0, 3),
+		DeclareLabel{Label: 1},
+		MkClosure{Dst: 1, Code: 0, Upvalues: []Register{0}})
+
+	// Inside a loop, a cell written in conditional branches still gets a fresh
+	// NewBox on every iteration (after the loop label, before the branch).
+	loopBranched := testCode(0, 2, []Register{0},
+		DeclareLabel{Label: 2},
+		JumpIf{Cond: 1, Label: 0, Not: true},
+		LoadConst{Dst: 0, Kidx: 0},
+		Jump{Label: 1},
+		DeclareLabel{Label: 0},
+		LoadConst{Dst: 0, Kidx: 1},
+		DeclareLabel{Label: 1},
+		MkClosure{Dst: 1, Code: 0, Upvalues: []Register{0}},
+		ClearReg{Dst: 0},
+		JumpIf{Cond: 1, Label: 2})
+	check(t, "loop branched init", LowerCells(loopBranched),
+		DeclareLabel{Label: 2},
+		newbox(0),
+		JumpIf{Cond: 1, Label: 0, Not: true},
+		LoadConst{Dst: 2, Kidx: 0},
+		store(0, 2),
+		Jump{Label: 1},
+		DeclareLabel{Label: 0},
+		LoadConst{Dst: 3, Kidx: 1},
+		store(0, 3),
+		DeclareLabel{Label: 1},
+		MkClosure{Dst: 1, Code: 0, Upvalues: []Register{0}},
+		JumpIf{Cond: 1, Label: 2})
 }

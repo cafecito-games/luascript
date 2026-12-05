@@ -1,15 +1,27 @@
 package luastrings
 
-import (
-	"bytes"
-	"regexp"
-)
-
-var newLines = regexp.MustCompile(`(?s)\r\n|\n\r|\r`)
+import "bytes"
 
 func NormalizeNewLines(b []byte) []byte {
 	if bytes.IndexByte(b, '\r') == -1 {
 		return b
 	}
-	return newLines.ReplaceAllLiteral(b, []byte{'\n'})
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\r':
+			if i+1 < len(b) && b[i+1] == '\n' {
+				i++
+			}
+			out = append(out, '\n')
+		case '\n':
+			if i+1 < len(b) && b[i+1] == '\r' {
+				i++
+			}
+			out = append(out, '\n')
+		default:
+			out = append(out, b[i])
+		}
+	}
+	return out
 }

@@ -30,6 +30,31 @@ func TestNormalizeNewLines(t *testing.T) {
 			arg:  "line\n\r\nline\n\r",
 			want: "line\n\nline\n",
 		},
+		{
+			name: "empty",
+			arg:  "",
+			want: "",
+		},
+		{
+			name: "single CR",
+			arg:  "\r",
+			want: "\n",
+		},
+		{
+			name: "CR CR LF",
+			arg:  "\r\r\n",
+			want: "\n\n",
+		},
+		{
+			name: "LF LF CR",
+			arg:  "\n\n\r",
+			want: "\n\n",
+		},
+		{
+			name: "LF CR CR LF",
+			arg:  "\n\r\r\n",
+			want: "\n\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

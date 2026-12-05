@@ -111,3 +111,37 @@ func TestManySequentialLocalScopes(t *testing.T) {
 		t.Fatal("expected x to be unbound after popping all scopes")
 	}
 }
+
+func TestEmitJumpClearsCapturedLocalsAcrossScopes(t *testing.T) {
+	c := NewCodeBuilder("jump", NewConstantPool())
+	c.DeclareGotoLabel("target", 1)
+
+	c.PushContext()
+	outerCaptured := c.GetFreeRegister()
+	c.DeclareLocal("a", outerCaptured)
+	c.context.getRegister("a", regHasUpvalue)
+
+	c.PushContext()
+	uncaptured := c.GetFreeRegister()
+	c.DeclareLocal("b", uncaptured)
+
+	c.PushContext()
+	innerCaptured := c.GetFreeRegister()
+	c.DeclareLocal("c", innerCaptured)
+	c.context.getRegister("c", regHasUpvalue)
+
+	start := len(c.code)
+	if !c.EmitJump("target", 10) {
+		t.Fatal("expected EmitJump to succeed")
+	}
+	var cleared []Register
+	for _, instr := range c.code[start:] {
+		if cl, ok := instr.(ClearReg); ok {
+			cleared = append(cleared, cl.Dst)
+		}
+	}
+	want := []Register{outerCaptured, innerCaptured}
+	if !slices.Equal(cleared, want) {
+		t.Fatalf("cleared = %v, want %v", cleared, want)
+	}
+}
