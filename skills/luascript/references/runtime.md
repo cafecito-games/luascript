@@ -19,7 +19,7 @@ The sandbox exposes a subset of Lua's base functions and frozen `math`, `table`,
 ## Values and isolation
 
 - Each execution starts with a fresh `_ENV`. Globals, chunk locals, and closures created during a call are recreated on the next call. Use the host contract for persistent state. The same inputs and deterministic host callbacks allow repeatable execution. Keep business logic independent of a map's traversal order and put tie-breakers in sort comparators when needed.
-- The Go host can inject values with `CallOptions.Globals` or pass positional values to `VM.Call`. `FrozenTable` and `FrozenList` are read-only. `Table` and `List` create writable guest tables. Fixture objects and arrays are always read-only.
+- The Go host can inject values with `CallOptions.Globals` or pass positional values to `VM.Call`. `FrozenTable` and `FrozenList` are read-only: any write raises a runtime error. `Table` and `List` create guest tables the script may mutate, but those mutations are confined to that call and never reach the host. Fixture objects and arrays are always read-only.
 - Use primitives and plain data tables at the host boundary. The CLI fixture runner, `run --strict`, and strict Go VMs enforce supported return shapes (`run --json` also rejects values that cannot be JSON-encoded). Use dense sequences or string-keyed records. Empty tables decode as records. Strict conversion rejects functions as data, sparse or mixed-key tables, and cyclic or shared table references. The CLI JSON encoder also requires UTF-8 table keys. Host callbacks themselves can be passed in from Go or declared as fixture mocks.
 
 ## Quotas and errors
