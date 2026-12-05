@@ -186,8 +186,11 @@ func (c *LuaCont) Parent() Cont {
 // RunInThread implements Cont.RunInThread.
 func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
 	t.CheckCanceled()
-	if t.resumable || t.areFlagsEnabled(HookFlagLine) {
+	if t.areFlagsEnabled(HookFlagLine) {
 		return c.runLoopInstrumented(t)
+	}
+	if t.resumable {
+		return c.runLoopResumable(t)
 	}
 	if t.uncheckedBytecode && !c.fromBinary {
 		return c.runLoopUnchecked(t)
@@ -994,6 +997,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() == y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = eq(t, x, y)
 					if err != nil {
@@ -1018,6 +1022,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() < y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = Lt(t, x, y)
 					if err != nil {
@@ -1042,6 +1047,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() <= y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = le(t, x, y)
 					if err != nil {

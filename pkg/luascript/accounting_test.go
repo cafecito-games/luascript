@@ -1,6 +1,8 @@
 package luascript_test
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -286,4 +288,93 @@ func TestExecutionUnitsLibraryCallsRegression(t *testing.T) {
 			assert.Equal(t, tc.expectedUnits, checkedRes.Usage.ExecutionUnits)
 		})
 	}
+}
+
+func TestCancelBeforeComparisonError(t *testing.T) {
+	scripts := []struct {
+		name   string
+		source string
+	}{
+		{
+			name:   "lt",
+			source: `local x = {} cancel_now() if x < 0 then return 1 end return 2`,
+		},
+		{
+			name:   "le",
+			source: `local x = {} cancel_now() if x <= 0 then return 1 end return 2`,
+		},
+	}
+	for _, script := range scripts {
+		for _, unchecked := range []bool{false, true} {
+			mode := "checked"
+			if unchecked {
+				mode = "unchecked"
+			}
+			t.Run(script.name+"_"+mode, func(t *testing.T) {
+				chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
+				require.NoError(t, err)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				vm, err := luascript.NewVM(luascript.VMOptions{
+					UncheckedBytecode: unchecked,
+				})
+				require.NoError(t, err)
+
+				_, err = vm.Eval(chunk, luascript.CallOptions{
+					Context: ctx,
+					Globals: map[string]luascript.Value{
+						"cancel_now": luascript.Func("cancel_now", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+							cancel()
+							return nil, nil
+						}),
+					},
+				})
+				require.ErrorIs(t, err, luascript.ErrCanceled)
+			})
+		}
+	}
+}
+
+func TestResumableCallFrameOOMMatchesEvalUnits(t *testing.T) {
+	source := `local f = math.abs; prepare(); return f(1)`
+	chunk, err := luascript.Compile("oom_call", []byte(source), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 1_000_000,
+		MaxMemoryBytes:    131072,
+	}
+
+	makeCallOpts := func(padLen int) luascript.CallOptions {
+		return luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"prepare": luascript.Func("prepare", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+					return []luascript.Value{luascript.String(strings.Repeat("x", padLen))}, nil
+				}),
+			},
+		}
+	}
+
+	probeVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	require.NoError(t, err)
+	evalRes, evalErr := probeVM.Eval(chunk, makeCallOpts(120000))
+	require.NoError(t, evalErr)
+	baseMem := evalRes.Usage.MemoryBytes
+
+	// Choose a string size that leaves enough room for prepare() to return
+	// and release its frame, but fails during f(1)'s call-frame allocation.
+	padLen := int(limits.MaxMemoryBytes - baseMem + 120000 - 32)
+	evalVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	require.NoError(t, err)
+	evalTightRes, evalTightErr := evalVM.Eval(chunk, makeCallOpts(padLen))
+	require.ErrorIs(t, evalTightErr, luascript.ErrMemoryLimitExceeded)
+
+	resumableVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	require.NoError(t, err)
+	resumableRes, _, resumableErr := resumableVM.StartEval(chunk, makeCallOpts(padLen))
+	require.ErrorIs(t, resumableErr, luascript.ErrMemoryLimitExceeded)
+	assert.Equal(t, evalTightRes.Usage.ExecutionUnits, resumableRes.Usage.ExecutionUnits)
 }

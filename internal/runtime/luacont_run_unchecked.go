@@ -773,6 +773,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() == y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = eq(t, x, y)
 					if err != nil {
@@ -797,6 +798,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() < y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = Lt(t, x, y)
 					if err != nil {
@@ -821,6 +823,7 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() <= y.AsFloat()
 				} else {
+					t.CheckCanceled()
 					var err error
 					r, err = le(t, x, y)
 					if err != nil {
