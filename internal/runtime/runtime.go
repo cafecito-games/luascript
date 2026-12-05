@@ -122,7 +122,7 @@ func (r *Runtime) ResetThread() {
 	t.noYieldDepth = 0
 	t.protectedCallDepth = 0
 	t.metacallChainDepth = 0
-	t.truncate(0)
+	t.truncateCloseStack(0)
 	if cap(t.stack) > maxRetainedCloseStackCap {
 		t.stack = nil
 	}

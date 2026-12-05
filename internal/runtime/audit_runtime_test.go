@@ -764,6 +764,29 @@ func TestClosureCloseStackCompilePrepForAndErrorQuotas(t *testing.T) {
 		r.ResetThread()
 		assert.Equal(t, 0, mt.size())
 		assert.Nil(t, mt.stack)
+
+		// Direct Call + ResetThread under a root memory limit must release discarded close-stack entries.
+		r2 := New(io.Discard)
+		mt2 := r2.MainThread()
+		env2 := r2.GlobalEnv()
+		SolemnlyDeclareCompliance(
+			ComplyCpuSafe|ComplyMemSafe,
+			r2.SetEnvGoFunc(env2, "fail", func(_ *Thread, _ *GoCont) (Cont, error) {
+				return nil, NewError(IntValue(1))
+			}, 0, false, NoYieldAcross),
+		)
+		closeErrChunk, compileErr := r2.CompileAndLoadLuaChunk("close_reset", []byte(`
+			local x <close> = false
+			fail()
+		`), TableValue(env2))
+		require.NoError(t, compileErr)
+		r2.ResetRoot(RuntimeResources{Memory: 4096}, ComplyMemSafe)
+		for range 300 {
+			callErr := Call(mt2, FunctionValue(closeErrChunk), nil, NewTerminationWith(nil, 0, false))
+			require.Error(t, callErr)
+			r2.ResetThread()
+		}
+		assert.Equal(t, uint64(0), r2.UsedResources().Memory)
 	})
 
 	t.Run("compileLuaStat releases unitSize on IR error", func(t *testing.T) {
