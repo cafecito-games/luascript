@@ -50,8 +50,9 @@ result, err := vm.Call(chunk, luascript.CallOptions{}, mobContext, behaviorArgs)
 Three properties carry the design:
 
 - **Bounded.** Source size (`16 KiB`), metered execution units (`10,000`), and
-  metered guest allocations (`128 KiB`) are enforced by default, and every one
-  of them is yours to set. A script cannot spend more than you allow.
+  metered guest allocations (`128 KiB`) are enforced by default and configurable
+  per VM, alongside a fixed 32-level value nesting depth cap at the host
+  boundary. A script cannot spend more than you allow.
 - **Deterministic.** No `//go:linkname` hooks, monotonic object IDs for
   reference hashing and `tostring()`, sorted map materialization across the
   Go/Lua boundary, no `crypto/rand` seeding, no GC-timed `__gc` callbacks. The
@@ -179,6 +180,7 @@ vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
 | `MaxSourceBytes` | `DefaultMaxSourceBytes` (16 KiB) | `Compile` → `ErrSourceTooLarge` |
 | `MaxExecutionUnits` | `DefaultMaxExecutionUnits` (10,000) | `Call`/`Eval` → `ErrExecutionLimitExceeded` |
 | `MaxMemoryBytes` | `DefaultMaxMemoryBytes` (128 KiB) | `Call`/`Eval` → `ErrMemoryLimitExceeded` |
+| Value nesting depth | 32 (fixed, not configurable) | `Call`/`Eval` → `ErrNestingTooDeep` |
 
 Every run reports what it spent, whether it succeeded or not:
 
@@ -230,43 +232,76 @@ luascript -version
 ```
 
 `check` compiles source with the same compiler used by the embedding API.
-`run` evaluates the chunk and returns its results. `test` compiles once and
-calls the function returned by the chunk with a fresh environment and quota
-budget per case. `describe` lists the installed binary's Lua version, globals,
-library members, compiler defaults, and quota defaults.
+`run` evaluates the chunk and prints each return value one per line (tables and
+functions print only their Lua type; add `--json` to see table contents,
+`usage`, and `limits`). `test` compiles once and calls the function returned by
+the chunk with a fresh environment and quota budget per case. `describe` lists
+the installed binary's build metadata (`version`, `commit`, `build_date`), Lua
+version, globals, library members, compiler defaults, and quota defaults, and
+accepts `--json` only.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
 
-| Flag | Purpose |
-|---|---|
-| `-e <source>` | Use a Lua source string |
-| `-max-source-bytes` | Source size limit in bytes |
-| `-max-execution-units` | Metered execution unit limit |
-| `-max-memory-bytes` | Metered guest allocation limit in bytes |
-| `-reserved-global` | Treat Lua 5.5 `global` as a reserved keyword |
-| `--cases <file>` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
-| `--json` | Write one JSON report to stdout |
-| `-version` | Print version information and exit |
+| Flag | Applies to | Purpose |
+|---|---|---|
+| `-e <source>` | `check`, `run`, `test` | Use a Lua source string |
+| `-max-source-bytes` | `check`, `run`, `test` | Source size limit in bytes |
+| `-reserved-global` | `check`, `run`, `test` | Treat Lua 5.5 `global` as a reserved keyword |
+| `-max-execution-units` | `run`, `test` | Metered execution unit limit |
+| `-max-memory-bytes` | `run`, `test` | Metered guest allocation limit in bytes |
+| `-strict` | `run` (including no-subcommand form) | Run with a strict VM (`NewStrictVM`), rejecting unsupported return values |
+| `--cases <file>` | `test` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
+| `--json` | all (including `--help` and `help`) | Write one JSON report to stdout |
+| `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
 
-`--json` writes one document on success or failure. The report contains
+`--json` writes one document on success or failure (including `--help --json`,
+which emits a `help` string and exits `0`). The report contains
 `schema_version` (currently `1`), `command`, and `ok`. Use the exit status for
 success or failure (`0` for success, `1` for an operation failure, `2` for
 invalid invocation) and `diagnostics[].code` for details. Compile diagnostics
 include `file`, `line`, and `column` when available. Runtime diagnostics include a
-Lua `traceback` when available. `run` reports `usage` and `limits` even when
-execution fails. `test` reports those fields for each case.
+Lua `traceback` when available. `check`, `run`, and `test` always include
+`limits` (even on flag-parse failure), and `run` reports `usage` even when
+execution fails.
+
+For `test`, each entry in `cases[]` has `name`, `ok`, `limits`, `usage`, and
+optionally `returns`, `error`, and `diagnostics`. `error` records the failure
+raised by execution or return encoding, while `diagnostics` lists every reason
+the case failed.
+
+| `diagnostics[].code` | Meaning |
+|---|---|
+| `usage` | Invalid CLI flags, arguments, or subcommand invocation |
+| `invalid_limits` | One or more configured resource limits are invalid |
+| `read_source` | Failed to read the Lua source file or stdin |
+| `source_too_large` | Lua source exceeds `MaxSourceBytes` |
+| `compile_error` | Syntax or compilation error in Lua source |
+| `runtime_error` | Execution failure raised by Lua code or a host callback |
+| `execution_limit_exceeded` | Script exhausted its `MaxExecutionUnits` budget |
+| `memory_limit_exceeded` | Script exhausted its `MaxMemoryBytes` budget |
+| `not_callable` | Chunk did not return a Lua function |
+| `nesting_too_deep` | Value crossing the host boundary exceeded the 32-level nesting limit |
+| `unsupported_value` | Value cannot be represented without loss (function, sparse/mixed-key table, non-UTF-8 table key, cyclic/shared table) |
+| `invalid_cases` | Test fixture file failed JSON parsing or schema validation |
+| `expected_error` | (`test`) Expected error code did not occur or did not match |
+| `return_mismatch` | (`test`) Returned values did not match expected `returns` |
+| `unexpected_mock_call` | (`test`) Mock called unexpectedly, out of order, or with wrong/invalid arguments |
+| `missing_mock_call` | (`test`) Script finished without making all expected mock calls |
 
 Return values appear in order in `returns` with explicit `type` and `value`
 fields. Lua `nil` uses JSON `null`, integers use decimal strings so all 64 bits
 survive JSON parsing, and floats use JSON numbers or the strings `NaN`, `+Inf`,
 and `-Inf`. Binary strings use `"encoding":"base64"`. Dense 1-indexed Lua
-tables are lists. Empty tables and tables with UTF-8 string keys appear as
-objects containing the raw entries. Functions, sparse or mixed-key tables,
-non-UTF-8 table keys, and cyclic or shared tables produce
-`unsupported_value` diagnostics.
+tables are lists. Empty tables and tables with UTF-8 string keys appear as JSON
+objects whose every value is itself a nested `{"type","value"}` entry. The
+`type` field is one of `nil`, `boolean`, `integer`, `float`, `string`, `table`,
+or `list`. Note that `float` and `list` are report-specific names: the Go
+`ValueKind.String()` method returns `number` and `table` for those kinds.
+Functions, sparse or mixed-key tables, non-UTF-8 table keys, and cyclic or
+shared tables produce `unsupported_value` diagnostics.
 
 ### Testing embedded scripts
 
@@ -291,16 +326,26 @@ HP is low, save cases like these and run `luascript test retreat.lua --cases cas
 }
 ```
 
-Each case needs a unique `name` and either a `returns` array or an expected
-`error` code such as `execution_limit_exceeded`. Optional `args` supplies
-positional arguments, `globals` supplies fields for the call environment, and
-`limits` can override `execution_units` and `memory_bytes`. JSON objects and
-arrays become read-only Lua tables. Use JSON integer literals for Lua integers
-and decimals or exponents for Lua floats. JSON `null` becomes Lua `nil`;
-inside a table it leaves that key absent.
+Each case needs a unique non-blank `name` and **exactly one** of a `returns`
+array or an expected `error` code such as `execution_limit_exceeded`. Optional
+`args` supplies positional arguments, `globals` supplies fields for the call
+environment, and `limits` can override `execution_units` and `memory_bytes`.
+Unknown keys are rejected — the file accepts only `cases[]` with `name`, `args`,
+`globals`, `limits`, `calls`, `returns`, and `error`; there is no comment field.
+The file must contain exactly one JSON document, at least one case, unique
+non-blank `name`s, and at most 10 MiB.
+
+JSON objects and arrays become read-only Lua tables. Use JSON integer literals
+for Lua integers and decimals or exponents for Lua floats. JSON `null` becomes
+Lua `nil`. In an object, a `null` value leaves that key absent. In an **input**
+array (`args`, `globals`), a `null` produces a hole, so the Lua table is sparse
+and `ipairs`/`#` will not see past it — prefer omitting the element. In an
+**expectation** array (`returns`, `calls[].args`), trailing `null`s are dropped
+and an interior `null` is rejected as `invalid_cases`.
 
 Declare mock functions in `args` or `globals` with `{"$mock":"name"}`.
-`calls` lists the expected mock invocations in order. Each entry can assert
+`calls` lists the expected mock invocations in order; every `calls[].mock` must
+name a `$mock` declared in that case's `args` or `globals`. Each entry can assert
 `args`, supply `returns`, and charge `execution_units` or `memory_bytes`.
 Omitted arrays default to empty. Unexpected, out-of-order, or missing calls
 fail the case. The command runs every case and exits nonzero if any fail.
@@ -315,7 +360,10 @@ pure-Go build:
 
 - `io`, `os`, `package`/`require`, and `debug`
 - dynamic Go plugin compilation (`golib`)
-- untrusted binary bytecode loading (`string.dump`, binary `load`)
+- source and bytecode loading (`load`, `loadfile`, `dofile`, `string.dump`,
+  `string.pack`/`unpack`/`packsize`)
+- `print` and `warn` — return values, or call a host-provided logging callback
+  instead
 - goroutine-backed coroutines, `math.random`, `%p` pointer formatting, and
   `collectgarbage`
 

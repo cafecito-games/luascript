@@ -20,7 +20,7 @@ If needed, install a released CLI with `brew install cafecito-games/tap/luascrip
 | `run` | Evaluate a standalone chunk for its return values. Use `test` when the chunk returns an entry function. |
 | `test` | Compile once and call the returned function for each fixture with a fresh environment and budget. |
 
-Pass a file, `-` for stdin, or `-e '…'` to `check`, `run`, or `test`. `test --cases -` reads fixtures from stdin when the source comes from a file or `-e`. Match the host with `--max-source-bytes` and `--reserved-global` as applicable. `run` and `test` also accept `--max-execution-units` and `--max-memory-bytes`.
+Pass a file, `-` for stdin, or `-e '…'` to `check`, `run`, or `test`. `test --cases -` reads fixtures from stdin when the source comes from a file or `-e`. Match the host with `--max-source-bytes` and `--reserved-global` as applicable. `run` and `test` also accept `--max-execution-units` and `--max-memory-bytes`, and `run` accepts `--strict` to enforce strict value marshaling.
 
 ## Test a host callback
 
@@ -66,12 +66,12 @@ Save as `cases.json` and run `luascript test --json --cases cases.json restock.l
 }
 ```
 
-- Give each case a unique `name` and exactly one of `returns` or `error`. Use `returns: []` to expect zero results and `returns: [null]` to expect one `nil`. For a quota failure, use `error: "execution_limit_exceeded"` or `error: "memory_limit_exceeded"` and set the relevant case `limits.execution_units` or `limits.memory_bytes` as needed.
-- `args` supplies positional values, and `globals` supplies an object of injected global values when the host uses them. JSON objects and arrays become frozen tables. Integer literals become Lua integers, while decimals and exponents become floats. Inside an object or array argument, a `null` entry leaves the key absent.
+- Give each case a unique non-blank `name` and exactly one of `returns` or `error`. Use `returns: []` to expect zero results and `returns: [null]` to expect one `nil`. For a quota failure, use `error: "execution_limit_exceeded"` or `error: "memory_limit_exceeded"` and set the relevant case `limits.execution_units` or `limits.memory_bytes` as needed. Unknown keys are rejected — the file accepts only `cases[]` with `name`, `args`, `globals`, `limits`, `calls`, `returns`, and `error`; there is no comment field. The file must contain exactly one JSON document, at least one case, unique non-blank `name`s, and at most 10 MiB. Every `calls[].mock` must name a `$mock` declared in that case's `args` or `globals`.
+- `args` supplies positional values, and `globals` supplies an object of injected global values when the host uses them. JSON objects and arrays become frozen tables. Integer literals become Lua integers, while decimals and exponents become floats. In an object, a `null` value leaves that key absent. In an **input** array (`args`, `globals`), a `null` produces a hole, so the Lua table is sparse and `ipairs`/`#` will not see past it — prefer omitting the element. In an **expectation** array (`returns`, `calls[].args`), trailing `null`s are dropped and an interior `null` is rejected as `invalid_cases`.
 - Declare mock functions in `args` or `globals` with `{"$mock": "name"}`. The `calls` array is ordered and checks each mock name and its arguments. A call can return values and charge `execution_units` or `memory_bytes`. Omitted mock argument and return arrays are empty. An unexpected, out-of-order, or missing call fails the case.
 
 ## Read a JSON report
 
 - Exit codes are `0` for success, `1` for an operation or case failure, and `2` for invalid invocation. Check `ok` and `diagnostics[].code` in the report. Compile diagnostics include the location when available. Runtime diagnostics may include a Lua `traceback`.
-- Inspect `usage.execution_units` and `usage.memory_bytes` against `limits`. For `test`, inspect these fields and diagnostics under `cases[]` since each case runs independently.
+- Inspect `usage.execution_units` and `usage.memory_bytes` against `limits`. For `test`, inspect `cases[]` entries (`name`, `ok`, `limits`, `usage`, and optionally `returns`, `error`, `diagnostics`) since each case runs independently; `error` holds the raised failure while `diagnostics` lists every reason the case failed.
 - Reported `returns` are typed values. Lua integers carry decimal strings in the report and `nil` carries `null`. In fixture inputs and expectations, write ordinary JSON values such as `3`, `false`, and `null`.
