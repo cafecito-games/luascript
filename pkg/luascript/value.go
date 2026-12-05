@@ -661,7 +661,7 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 func isInsideProtectedCall(continuation rt.Cont) bool {
 	for current := continuation.Parent(); current != nil; current = current.Parent() {
 		switch current.(type) {
-		case *rt.LuaCont, *rt.GoCont, *rt.Termination:
+		case *rt.LuaCont, *rt.GoCont:
 			continue
 		}
 		info := current.DebugInfo()

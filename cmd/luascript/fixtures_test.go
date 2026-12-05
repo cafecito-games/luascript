@@ -133,6 +133,10 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		elseif mode == "close" then
 			local guard <close> = setmetatable({}, { __close = function() mock(function() end) end })
 			error("body")
+		elseif mode == "close_then_ok" then
+			local first <close> = setmetatable({}, { __close = function() end })
+			local second <close> = setmetatable({}, { __close = function() mock(function() end) end })
+			error("body")
 		elseif mode == "deep" then
 			local nested = {}
 			for i = 1, 35 do
@@ -145,12 +149,13 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		{"name":"expected unsupported arg","args":[{"$mock":"m"},"func"],"error":"unsupported_value"},
 		{"name":"expected unsupported arg via tostring","args":[{"$mock":"m"},"tostring"],"error":"unsupported_value"},
 		{"name":"expected unsupported arg during close","args":[{"$mock":"m"},"close"],"error":"unsupported_value"},
+		{"name":"expected unsupported arg preserved across close","args":[{"$mock":"m"},"close_then_ok"],"error":"unsupported_value"},
 		{"name":"expected nesting arg","args":[{"$mock":"m"},"deep"],"error":"nesting_too_deep"}
 	]}`
 	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
 	require.Zero(t, result.code, result.stdout)
-	require.Len(t, result.Cases, 4)
-	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
+	require.Len(t, result.Cases, 5)
+	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
 		entry := result.Cases[index]
 		assert.True(t, entry.OK)
 		assert.Empty(t, entry.Diagnostics)
@@ -276,4 +281,22 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 		require.Len(t, entry.Diagnostics, 1)
 		assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
 	}
+
+	// Caught invalid mock call inside a pcall close handler followed by error() must fail even if mock is named "error".
+	caughtCloseScript := `return function(mock)
+		pcall(function()
+			local guard <close> = setmetatable({}, {
+				__close = function() mock(function() end) end,
+			})
+			error("body")
+		end)
+		error("luascript: unsupported Lua value: function", 0)
+	end`
+	caughtCloseResult := invokeJSON(t, `{"cases":[{"name":"caught close mock","args":[{"$mock":"error"}],"error":"unsupported_value"}]}`,
+		"test", "-e", caughtCloseScript, "--cases", "-")
+	require.Equal(t, 1, caughtCloseResult.code)
+	require.Len(t, caughtCloseResult.Cases, 1)
+	assert.False(t, caughtCloseResult.Cases[0].OK)
+	require.Len(t, caughtCloseResult.Cases[0].Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[0].Code)
 }

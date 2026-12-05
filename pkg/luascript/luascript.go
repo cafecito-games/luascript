@@ -339,11 +339,13 @@ func isDirectArgumentRuntimeError(err error, usage vm.Usage, bridge *valueBridge
 	if usage.ExecutionUnits == bridge.argumentErrorCPU {
 		return true
 	}
-	if runtimeErr.ReplacedInClose {
-		return false
-	}
-	if runtimeErr.BodyExecutionUnits == bridge.argumentErrorCPU {
-		return true
+	if bridge.argumentErrorCPU <= runtimeErr.BodyExecutionUnits {
+		if runtimeErr.ReplacedInClose {
+			return false
+		}
+		if runtimeErr.BodyExecutionUnits == bridge.argumentErrorCPU {
+			return true
+		}
 	}
 	name := bridge.argumentError.Function
 	if name == "" {
