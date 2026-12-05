@@ -67,7 +67,9 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	}
 
 	var jsonRequested bool
-	if !legacy {
+	if legacy {
+		jsonRequested = hasJSONFlag(flags, arguments)
+	} else {
 		arguments, jsonRequested = intersperseFlags(flags, arguments)
 	}
 	if err := flags.Parse(arguments); err != nil {
@@ -164,6 +166,34 @@ func intersperseFlags(flags *flag.FlagSet, arguments []string) ([]string, bool) 
 	return append(append(reordered, "--"), operands...), jsonRequested
 }
 
+func hasJSONFlag(flags *flag.FlagSet, arguments []string) bool {
+	var jsonRequested bool
+	for index := 0; index < len(arguments); index++ {
+		argument := arguments[index]
+		if argument == "--" || argument == "-" || !strings.HasPrefix(argument, "-") {
+			break
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(argument, "-"), "-"), "=")
+		if name == "json" {
+			if hasValue {
+				jsonRequested, _ = strconv.ParseBool(value)
+			} else {
+				jsonRequested = true
+			}
+			continue
+		}
+		if option := flags.Lookup(name); option != nil && !hasValue {
+			if boolean, ok := option.Value.(interface{ IsBoolFlag() bool }); !ok || !boolean.IsBoolFlag() {
+				if index+1 == len(arguments) {
+					break
+				}
+				index++
+			}
+		}
+	}
+	return jsonRequested
+}
+
 func execute(command string, opts options, flags *flag.FlagSet, legacy bool, input io.Reader, report *commandReport) int {
 	report.Limits = limitsReport(opts.limits)
 	if err := opts.limits.Validate(); err != nil {
@@ -178,7 +208,7 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, inp
 		}
 	})
 	paths := flags.Args()
-	if !legacy && (len(paths) > 1 || (expressionSet && len(paths) > 0)) {
+	if len(paths) > 1 || (expressionSet && len(paths) > 0) {
 		report.fail("usage", "", errors.New("provide exactly one script path, - for stdin, or -e <source>"))
 		return 2
 	}

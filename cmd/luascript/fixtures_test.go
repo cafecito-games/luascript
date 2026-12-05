@@ -112,6 +112,8 @@ func TestFixturesRejectInvalidInput(t *testing.T) {
 		`{"cases":[{"name":"x","returns":[9223372036854775808]}]}`,
 		`{"cases":[{"name":"x","returns":[[null,1]]}]}`,
 		`{"cases":[{"name":"x","returns":[]}]} {}`,
+		`{"cases":[{"name":"x","args":[{"$mock":"m"}],"calls":[{"mock":"m","returns":[{"$mock":"sub"}]}],"returns":[]}]}`,
+		`{"cases":[{"name":"x","args":[{"$mock":"m"}],"calls":[{"mock":"m","returns":[{"fn":{"$mock":"sub"}}]}],"returns":[]}]}`,
 	} {
 		result := invokeJSON(t, fixtures, "test", "-e", "return function() end", "--cases", "-")
 		require.Equal(t, 1, result.code)
@@ -119,4 +121,270 @@ func TestFixturesRejectInvalidInput(t *testing.T) {
 		assert.Equal(t, "invalid_cases", result.Diagnostics[0].Code)
 		assert.Empty(t, result.Cases)
 	}
+}
+
+func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) {
+	script := `return function(mock, mode)
+		if mode == "func" then
+			mock(function() end)
+		elseif mode == "tostring" then
+			local value = setmetatable({}, { __tostring = function() mock(function() end) end })
+			tostring(value)
+		elseif mode == "close" then
+			local guard <close> = setmetatable({}, { __close = function() mock(function() end) end })
+			error("body")
+		elseif mode == "close_then_ok" then
+			local first <close> = setmetatable({}, { __close = function() end })
+			local second <close> = setmetatable({}, { __close = function() mock(function() end) end })
+			error("body")
+		elseif mode == "close_tostring_then_ok" then
+			local first <close> = setmetatable({}, { __close = function() end })
+			local second <close> = setmetatable({}, {
+				__close = function()
+					local value = setmetatable({}, { __tostring = function() mock(function() end) end })
+					tostring(value)
+				end,
+			})
+			error("body")
+		elseif mode == "deep" then
+			local nested = {}
+			for i = 1, 35 do
+				nested = { child = nested }
+			end
+			mock(nested)
+		end
+	end`
+	fixtures := `{"cases":[
+		{"name":"expected unsupported arg","args":[{"$mock":"m"},"func"],"error":"unsupported_value"},
+		{"name":"expected unsupported arg via tostring","args":[{"$mock":"m"},"tostring"],"error":"unsupported_value"},
+		{"name":"expected unsupported arg during close","args":[{"$mock":"m"},"close"],"error":"unsupported_value"},
+		{"name":"expected unsupported arg preserved across close","args":[{"$mock":"m"},"close_then_ok"],"error":"unsupported_value"},
+		{"name":"expected tostring arg preserved across close","args":[{"$mock":"m"},"close_tostring_then_ok"],"error":"unsupported_value"},
+		{"name":"expected nesting arg","args":[{"$mock":"m"},"deep"],"error":"nesting_too_deep"}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 6)
+	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
+		entry := result.Cases[index]
+		assert.True(t, entry.OK)
+		assert.Empty(t, entry.Diagnostics)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, wantCode, entry.Error.Code)
+	}
+
+	// A Lua chunk named "[Go]" with a local function named "pcall" must not be mistaken for built-in pcall.
+	goNamedPath := filepath.Join(t.TempDir(), "[Go]")
+	require.NoError(t, os.WriteFile(goNamedPath, []byte(`return function(mock)
+		local function pcall()
+			mock(function() end)
+		end
+		pcall()
+	end`), 0o600))
+	goNamedResult := invokeJSON(t, `{"cases":[{"name":"lua pcall","args":[{"$mock":"m"}],"error":"unsupported_value"}]}`,
+		"test", goNamedPath, "--cases", "-")
+	require.Zero(t, goNamedResult.code, goNamedResult.stdout)
+	require.Len(t, goNamedResult.Cases, 1)
+	assert.True(t, goNamedResult.Cases[0].OK)
+	assert.Empty(t, goNamedResult.Cases[0].Diagnostics)
+
+	// A matching mock call made during <close> unwinding of an expected argument error must pass.
+	cleanupScript := `return function(bad, cleanup)
+		local guard <close> = setmetatable({}, { __close = function() cleanup() end })
+		bad(function() end)
+	end`
+	cleanupResult := invokeJSON(t, `{"cases":[{"name":"expected close cleanup call","args":[{"$mock":"bad"},{"$mock":"cleanup"}],"calls":[{"mock":"cleanup"}],"error":"unsupported_value"}]}`,
+		"test", "-e", cleanupScript, "--cases", "-")
+	require.Zero(t, cleanupResult.code, cleanupResult.stdout)
+	require.Len(t, cleanupResult.Cases, 1)
+	assert.True(t, cleanupResult.Cases[0].OK)
+	assert.Empty(t, cleanupResult.Cases[0].Diagnostics)
+}
+
+func TestFixturesAllowOrdinaryObjectWithMockFieldInCallReturns(t *testing.T) {
+	script := `return function(mock) return mock() end`
+	fixtures := `{"cases":[
+		{"name":"ordinary object with $mock field",
+		 "args":[{"$mock":"m"}],
+		 "calls":[{"mock":"m","returns":[{"$mock":42,"status":"ok"}]}],
+		 "returns":[{"$mock":42,"status":"ok"}]}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 1)
+	assert.True(t, result.Cases[0].OK)
+}
+
+func TestFixturesMultipleInvalidMockCallsFailExpectedArgumentError(t *testing.T) {
+	script := `return function(m, n)
+		pcall(m, function() end)
+		pcall(n, function() end)
+	end`
+	fixtures := `{"cases":[
+		{"name":"two invalid mock calls","args":[{"$mock":"m"},{"$mock":"n"}],"error":"unsupported_value"}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, result.code)
+	require.Len(t, result.Cases, 1)
+	entry := result.Cases[0]
+	assert.False(t, entry.OK)
+	require.Len(t, entry.Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+}
+
+func TestFixturesOutOfOrderInvalidMockCallBeforeListedCallFails(t *testing.T) {
+	script := `return function(listed, extra)
+		pcall(extra, function() end)
+		listed()
+		return 1
+	end`
+	fixtures := `{"cases":[
+		{"name":"extra invalid call before listed call",
+		 "args":[{"$mock":"listed"},{"$mock":"extra"}],
+		 "calls":[{"mock":"listed"}],
+		 "error":"unsupported_value"}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, result.code)
+	require.Len(t, result.Cases, 1)
+	entry := result.Cases[0]
+	assert.False(t, entry.OK)
+	require.Len(t, entry.Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+}
+
+func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T) {
+	for _, script := range []string{
+		`return function(mock)
+			pcall(mock, function() end)
+			error("unrelated failure")
+		end`,
+		`return function(mock)
+			pcall(mock, function() end)
+			error("normalization failed: luascript: unsupported Lua value: function", 0)
+		end`,
+		`return function(mock)
+			pcall(tostring, setmetatable({}, {__tostring = function() mock(function() end) end}))
+			error("normalization failed: luascript: unsupported Lua value: function", 0)
+		end`,
+		`return function(mock)
+			local guard <close> = setmetatable({}, {
+				__close = function(_, reason)
+					error("close failed: " .. tostring(reason), 0)
+				end,
+			})
+			mock(function() end)
+		end`,
+		`return function(mock)
+			do
+				local first <close> = setmetatable({}, {
+					__close = function()
+						error("close failed", 0)
+					end,
+				})
+				local second <close> = setmetatable({}, {
+					__close = function()
+						mock(function() end)
+					end,
+				})
+			end
+		end`,
+	} {
+		fixtures := `{"cases":[
+			{"name":"invalid mock call then unrelated error",
+			 "args":[{"$mock":"m"}],
+			 "error":"unsupported_value"}
+		]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "runtime_error", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for index, item := range entry.Diagnostics {
+			codes[index] = item.Code
+		}
+		assert.Contains(t, codes, "unexpected_mock_call")
+	}
+
+	// Expecting runtime_error when an earlier mock call was caught must report runtime_error consistently
+	// and fail only with unexpected_mock_call (no false expected_error mismatch).
+	expectedRuntimeScript := `return function(mock)
+		pcall(mock, function() end)
+		error("unrelated failure", 0)
+	end`
+	expectedRuntimeResult := invokeJSON(t, `{"cases":[{"name":"expected runtime after caught mock","args":[{"$mock":"m"}],"error":"runtime_error"}]}`,
+		"test", "-e", expectedRuntimeScript, "--cases", "-")
+	require.Equal(t, 1, expectedRuntimeResult.code)
+	require.Len(t, expectedRuntimeResult.Cases, 1)
+	assert.False(t, expectedRuntimeResult.Cases[0].OK)
+	require.NotNil(t, expectedRuntimeResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", expectedRuntimeResult.Cases[0].Error.Code)
+	assert.Equal(t, "unrelated failure", expectedRuntimeResult.Cases[0].Error.Message)
+	require.Len(t, expectedRuntimeResult.Cases[0].Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", expectedRuntimeResult.Cases[0].Diagnostics[0].Code)
+
+	// Caught invalid mock call inside a pcall close handler followed by error() must fail even if mock is named "error".
+	caughtCloseScript := `return function(mock)
+		pcall(function()
+			local guard <close> = setmetatable({}, {
+				__close = function() mock(function() end) end,
+			})
+			error("body")
+		end)
+		error("luascript: unsupported Lua value: function", 0)
+	end`
+	caughtCloseResult := invokeJSON(t, `{"cases":[{"name":"caught close mock","args":[{"$mock":"error"}],"error":"unsupported_value"}]}`,
+		"test", "-e", caughtCloseScript, "--cases", "-")
+	require.Equal(t, 1, caughtCloseResult.code)
+	require.Len(t, caughtCloseResult.Cases, 1)
+	assert.False(t, caughtCloseResult.Cases[0].OK)
+	require.NotNil(t, caughtCloseResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", caughtCloseResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[len(caughtCloseResult.Cases[0].Diagnostics)-1].Code)
+
+	// An earlier <close> handler replacing a later <close> handler's mock argument error must fail even on the same line when mock is named "error".
+	replacedCloseScript := `return function(mock)
+		local first <close> = setmetatable({}, { __close = function() error("luascript: unsupported Lua value: function") end }); local second <close> = setmetatable({}, { __close = function() mock(function() end) end })
+		error("body", 0)
+	end`
+	replacedCloseResult := invokeJSON(t, `{"cases":[{"name":"replaced close mock","args":[{"$mock":"error"}],"error":"unsupported_value"}]}`,
+		"test", "-e", replacedCloseScript, "--cases", "-")
+	require.Equal(t, 1, replacedCloseResult.code)
+	require.Len(t, replacedCloseResult.Cases, 1)
+	assert.False(t, replacedCloseResult.Cases[0].OK)
+	require.NotNil(t, replacedCloseResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", replacedCloseResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", replacedCloseResult.Cases[0].Diagnostics[len(replacedCloseResult.Cases[0].Diagnostics)-1].Code)
+
+	// Exhausting execution quota inside a <close> handler after an invalid mock call must report the quota failure.
+	quotaCloseScript := `return function(bad)
+		local guard <close> = setmetatable({}, { __close = function() while true do end end })
+		bad(function() end)
+	end`
+	quotaCloseResult := invokeJSON(t, `{"cases":[{"name":"quota during close","args":[{"$mock":"bad"}],"limits":{"execution_units":500},"error":"unsupported_value"}]}`,
+		"test", "-e", quotaCloseScript, "--cases", "-")
+	require.Equal(t, 1, quotaCloseResult.code)
+	require.Len(t, quotaCloseResult.Cases, 1)
+	assert.False(t, quotaCloseResult.Cases[0].OK)
+	require.NotNil(t, quotaCloseResult.Cases[0].Error)
+	assert.Equal(t, "execution_limit_exceeded", quotaCloseResult.Cases[0].Error.Code)
+
+	// A noncallable __close replacement error during unwinding must fail the case.
+	nonCallableCloseScript := `return function(bad)
+		local mt = { __close = function() end }
+		local guard <close> = setmetatable({}, mt)
+		mt.__close = true
+		bad(function() end)
+	end`
+	nonCallableResult := invokeJSON(t, `{"cases":[{"name":"noncallable close","args":[{"$mock":"bad"}],"error":"unsupported_value"}]}`,
+		"test", "-e", nonCallableCloseScript, "--cases", "-")
+	require.Equal(t, 1, nonCallableResult.code)
+	require.Len(t, nonCallableResult.Cases, 1)
+	assert.False(t, nonCallableResult.Cases[0].OK)
+	require.NotNil(t, nonCallableResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", nonCallableResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[len(nonCallableResult.Cases[0].Diagnostics)-1].Code)
 }

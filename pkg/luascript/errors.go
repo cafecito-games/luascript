@@ -55,6 +55,8 @@ type HostArgumentError struct {
 	Function string
 	Index    int
 	Err      error
+	// Caught reports whether Lua caught the argument error with pcall or xpcall.
+	Caught bool
 }
 
 func (argErr *HostArgumentError) Error() string {

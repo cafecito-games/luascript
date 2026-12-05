@@ -74,20 +74,33 @@ func (report *commandReport) fail(code, file string, err error) {
 }
 
 func errorDiagnostic(code, file string, err error) diagnostic {
-	entry := diagnostic{Code: errorCode(err, code), File: file, Message: err.Error()}
+	primary := primaryError(err)
+	entry := diagnostic{Code: errorCode(primary, code), File: file, Message: primary.Error()}
 	var compileErr *luascript.CompileError
 	var runtimeErr *luascript.RuntimeError
 	switch {
-	case errors.As(err, &compileErr):
+	case errors.As(primary, &compileErr):
 		entry.File = compileErr.ChunkName
 		entry.Line = compileErr.Line
 		entry.Column = compileErr.Column
 		entry.Message = compileErr.Message
-	case errors.As(err, &runtimeErr):
+	case errors.As(primary, &runtimeErr):
 		entry.Message = runtimeErr.Message
 		entry.Traceback = runtimeErr.Traceback
 	}
 	return entry
+}
+
+func primaryError(err error) error {
+	var joined interface{ Unwrap() []error }
+	for errors.As(err, &joined) {
+		unwrapped := joined.Unwrap()
+		if len(unwrapped) == 0 {
+			break
+		}
+		err = unwrapped[0]
+	}
+	return err
 }
 
 func errorCode(err error, fallback string) string {
