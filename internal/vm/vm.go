@@ -252,34 +252,35 @@ func captureInnerTrace(continuation rt.Cont) string {
 		maxFrames      = 32
 		maxShortSource = 59
 	)
+	var outermostNested *rt.Termination
+	for cursor := continuation; cursor != nil; cursor = cursor.Parent() {
+		if term, isTerm := cursor.(*rt.Termination); isTerm && term.DebugInfo() != nil {
+			outermostNested = term
+		}
+	}
+	if outermostNested == nil {
+		return ""
+	}
 	var trace strings.Builder
 	frames := 0
-	for continuation != nil {
-		if term, isTerm := continuation.(*rt.Termination); isTerm {
-			if term.DebugInfo() == nil {
-				return ""
-			}
-			if frames >= maxFrames {
-				trace.WriteString("\n...")
-			}
-			return trace.String()
+	for cursor := continuation; cursor != nil && cursor != outermostNested; cursor = cursor.Parent() {
+		if frames >= maxFrames {
+			trace.WriteString("\n...")
+			break
 		}
-		if frames < maxFrames {
-			if info := continuation.DebugInfo(); info != nil {
-				if trace.Len() > 0 {
-					trace.WriteByte('\n')
-				}
-				source := formatShortSource(info.Source, maxShortSource)
-				if info.CurrentLine > 0 {
-					source = fmt.Sprintf("%s:%d", source, info.CurrentLine)
-				}
-				fmt.Fprintf(&trace, "in function %s (file %s)", info.Name, source)
+		if info := cursor.DebugInfo(); info != nil {
+			if trace.Len() > 0 {
+				trace.WriteByte('\n')
 			}
+			source := formatShortSource(info.Source, maxShortSource)
+			if info.CurrentLine > 0 {
+				source = fmt.Sprintf("%s:%d", source, info.CurrentLine)
+			}
+			fmt.Fprintf(&trace, "in function %s (file %s)", info.Name, source)
 			frames++
 		}
-		continuation = continuation.Parent()
 	}
-	return ""
+	return trace.String()
 }
 
 func formatShortSource(source string, limit int) string {

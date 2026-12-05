@@ -1091,6 +1091,20 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 			assert.Contains(t, deepGsubRuntimeErr.Traceback, "descend")
 			assert.Contains(t, deepGsubRuntimeErr.Traceback, "gsub")
 
+			// Multiple nested stdlib boundaries preserve intermediate Lua frames as well.
+			nestedGsubChunk, err := luascript.Compile("nested.lua", []byte("local function middle()\n\tlocal s = string.gsub(\"i\", \"i\", deepSingle)\n\treturn s\nend\nlocal s = string.gsub(\"o\", \"o\", middle)\nreturn s\n"), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(nestedGsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var nestedGsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &nestedGsubRuntimeErr)
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "middle")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "nested.lua:2")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "nested.lua:5")
+
 			// Caught via pcall succeeds with false.
 			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})
 			require.NoError(t, err)
