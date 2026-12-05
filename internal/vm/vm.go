@@ -238,7 +238,7 @@ func (machine *Machine) observeUncaughtError(errVal rt.Value, continuation rt.Co
 	if machine.pendingReturnError != nil {
 		machine.lastUncaughtReturnError = machine.pendingReturnError
 		machine.observedReturnErrorMessage, _ = errVal.ToString()
-		machine.observedReturnTraceback = captureContTrace(continuation)
+		machine.observedReturnTraceback = captureInnerTrace(continuation)
 	} else {
 		machine.lastUncaughtReturnError = nil
 		machine.observedReturnErrorMessage = ""
@@ -247,7 +247,7 @@ func (machine *Machine) observeUncaughtError(errVal rt.Value, continuation rt.Co
 	machine.pendingReturnError = nil
 }
 
-func captureContTrace(continuation rt.Cont) string {
+func captureInnerTrace(continuation rt.Cont) string {
 	const (
 		maxFrames      = 32
 		maxShortSource = 59
@@ -255,7 +255,13 @@ func captureContTrace(continuation rt.Cont) string {
 	var trace strings.Builder
 	for range maxFrames {
 		if continuation == nil {
-			break
+			return ""
+		}
+		if term, isTerm := continuation.(*rt.Termination); isTerm {
+			if term.DebugInfo() == nil {
+				return ""
+			}
+			return trace.String()
 		}
 		if info := continuation.DebugInfo(); info != nil {
 			if trace.Len() > 0 {
@@ -269,10 +275,7 @@ func captureContTrace(continuation rt.Cont) string {
 		}
 		continuation = continuation.Parent()
 	}
-	if continuation != nil {
-		trace.WriteString("\n...")
-	}
-	return trace.String()
+	return ""
 }
 
 func formatShortSource(source string, limit int) string {
@@ -335,8 +338,9 @@ func (machine *Machine) MatchesObservedArgError(err error) bool {
 }
 
 // MatchesObservedReturnError reports whether err is the exact uncaught Lua runtime
-// error observed for MarkPendingReturnError, returning the traceback captured at
-// the failing callback and the preserved sentinel error (nil if not matched).
+// error observed for MarkPendingReturnError, returning any inner nested-call
+// traceback frames captured before the nested boundary and the preserved sentinel
+// error (nil if not matched).
 func (machine *Machine) MatchesObservedReturnError(err error) (string, error) {
 	if machine.lastUncaughtReturnError == nil {
 		return "", nil

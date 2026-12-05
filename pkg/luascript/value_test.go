@@ -1058,6 +1058,18 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub")
 			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub.lua")
 
+			// Metamethod invocation preserves both the callback frame and the exact failing Lua line.
+			metaChunk, err := luascript.Compile("meta.lua", []byte("local function f(t)\n\tt.tag = 7\n\treturn t + 1\nend\nlocal t = setmetatable({}, {__add = deepSingle})\nlocal result = f(t)\nreturn result\n"), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(metaChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var metaRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &metaRuntimeErr)
+			assert.Contains(t, metaRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, metaRuntimeErr.Traceback, "meta.lua:3")
+
 			// Caught via pcall succeeds with false.
 			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})
 			require.NoError(t, err)

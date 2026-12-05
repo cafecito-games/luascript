@@ -388,11 +388,11 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 
 func translateObservedError(machine *vm.Machine, err error) error {
 	translated := translateVMError(err)
-	if observedTrace, sentinelErr := machine.MatchesObservedReturnError(err); sentinelErr != nil {
+	if innerTrace, sentinelErr := machine.MatchesObservedReturnError(err); sentinelErr != nil {
 		var runtimeErr *RuntimeError
 		if errors.As(translated, &runtimeErr) {
-			if observedTrace != "" {
-				runtimeErr.Traceback = observedTrace
+			if innerTrace != "" {
+				runtimeErr.Traceback = innerTrace + "\n" + runtimeErr.Traceback
 			}
 			return &wrappedRuntimeError{
 				runtime: runtimeErr,
