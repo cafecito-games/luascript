@@ -285,6 +285,7 @@ type valueBridge struct {
 	argumentError        *HostArgumentError
 	argumentErrorInPcall bool
 	argumentErrorCPU     uint64
+	argumentErrorLine    int
 	secondArgumentError  *HostArgumentError
 	subsequentHostCall   string
 	results              []Value
@@ -429,6 +430,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 								bridge.argumentError = argErr
 								bridge.argumentErrorInPcall = isInsideProtectedCall(continuation)
 								bridge.argumentErrorCPU = thread.Runtime.UsedResources().Cpu
+								bridge.argumentErrorLine = callerLuaLine(continuation)
 							} else if bridge.secondArgumentError == nil {
 								bridge.secondArgumentError = argErr
 							}
@@ -438,7 +440,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 					goArgs[index] = converted
 				}
 			}
-			if bridge.strict && bridge.argumentError != nil && bridge.subsequentHostCall == "" {
+			if bridge.strict && bridge.argumentError != nil && bridge.argumentErrorInPcall && bridge.subsequentHostCall == "" {
 				bridge.subsequentHostCall = functionName
 			}
 			hostCall := HostCall{
@@ -670,6 +672,18 @@ func isInsideProtectedCall(continuation rt.Cont) bool {
 		}
 	}
 	return false
+}
+
+func callerLuaLine(continuation rt.Cont) int {
+	for current := continuation; current != nil; current = current.Parent() {
+		if _, ok := current.(*rt.LuaCont); ok {
+			if info := current.DebugInfo(); info != nil && info.CurrentLine > 0 {
+				return int(info.CurrentLine)
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {

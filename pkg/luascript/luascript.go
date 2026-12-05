@@ -333,7 +333,7 @@ func isDirectArgumentRuntimeError(err error, usage vm.Usage, bridge *valueBridge
 	if !errors.As(err, &runtimeErr) {
 		return false
 	}
-	if !hasMatchingArgumentMessage(runtimeErr.Message, bridge.argumentError.Err.Error()) {
+	if !hasMatchingArgumentMessage(runtimeErr.Message, bridge.argumentError.Err.Error(), bridge.argumentErrorLine) {
 		return false
 	}
 	if usage.ExecutionUnits == bridge.argumentErrorCPU {
@@ -356,20 +356,12 @@ func isDirectArgumentRuntimeError(err error, usage vm.Usage, bridge *valueBridge
 	return firstFrame == expectedFrame
 }
 
-func hasMatchingArgumentMessage(message, cause string) bool {
-	if message == cause {
-		return true
+func hasMatchingArgumentMessage(message, cause string, expectedLine int) bool {
+	if expectedLine <= 0 {
+		return message == cause
 	}
-	prefix, found := strings.CutSuffix(message, ": "+cause)
-	if !found {
-		return false
-	}
-	lastColon := strings.LastIndexByte(prefix, ':')
-	if lastColon <= 0 || lastColon == len(prefix)-1 {
-		return false
-	}
-	lineNumber, parseErr := strconv.Atoi(prefix[lastColon+1:])
-	return parseErr == nil && lineNumber > 0
+	suffix := ":" + strconv.Itoa(expectedLine) + ": " + cause
+	return len(message) > len(suffix) && strings.HasSuffix(message, suffix)
 }
 
 func translateVMError(err error) error {

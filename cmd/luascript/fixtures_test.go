@@ -177,6 +177,18 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 	require.Len(t, goNamedResult.Cases, 1)
 	assert.True(t, goNamedResult.Cases[0].OK)
 	assert.Empty(t, goNamedResult.Cases[0].Diagnostics)
+
+	// A matching mock call made during <close> unwinding of an expected argument error must pass.
+	cleanupScript := `return function(bad, cleanup)
+		local guard <close> = setmetatable({}, { __close = function() cleanup() end })
+		bad(function() end)
+	end`
+	cleanupResult := invokeJSON(t, `{"cases":[{"name":"expected close cleanup call","args":[{"$mock":"bad"},{"$mock":"cleanup"}],"calls":[{"mock":"cleanup"}],"error":"unsupported_value"}]}`,
+		"test", "-e", cleanupScript, "--cases", "-")
+	require.Zero(t, cleanupResult.code, cleanupResult.stdout)
+	require.Len(t, cleanupResult.Cases, 1)
+	assert.True(t, cleanupResult.Cases[0].OK)
+	assert.Empty(t, cleanupResult.Cases[0].Diagnostics)
 }
 
 func TestFixturesAllowOrdinaryObjectWithMockFieldInCallReturns(t *testing.T) {
@@ -299,4 +311,22 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	assert.False(t, caughtCloseResult.Cases[0].OK)
 	require.Len(t, caughtCloseResult.Cases[0].Diagnostics, 1)
 	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[0].Code)
+
+	// An earlier <close> handler replacing a later <close> handler's mock argument error must fail even if mock is named "error".
+	replacedCloseScript := `return function(mock)
+		local first <close> = setmetatable({}, {
+			__close = function() error("luascript: unsupported Lua value: function", 0) end,
+		})
+		local second <close> = setmetatable({}, {
+			__close = function() mock(function() end) end,
+		})
+		error("body", 0)
+	end`
+	replacedCloseResult := invokeJSON(t, `{"cases":[{"name":"replaced close mock","args":[{"$mock":"error"}],"error":"unsupported_value"}]}`,
+		"test", "-e", replacedCloseScript, "--cases", "-")
+	require.Equal(t, 1, replacedCloseResult.code)
+	require.Len(t, replacedCloseResult.Cases, 1)
+	assert.False(t, replacedCloseResult.Cases[0].OK)
+	require.Len(t, replacedCloseResult.Cases[0].Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", replacedCloseResult.Cases[0].Diagnostics[0].Code)
 }
