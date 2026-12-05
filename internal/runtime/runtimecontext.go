@@ -13,6 +13,7 @@ type RuntimeContext interface {
 	HardLimits() RuntimeResources
 	SoftLimits() RuntimeResources
 	UsedResources() RuntimeResources
+	TotalUsedResources() RuntimeResources
 
 	Status() RuntimeContextStatus
 	Parent() RuntimeContext

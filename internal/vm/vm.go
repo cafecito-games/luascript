@@ -189,6 +189,16 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 	call.runtime.RequireMem(bytes)
 }
 
+// Renew resets the active execution-unit and memory budget counters for the
+// current call while preserving cumulative resource usage.
+// Calls on an expired HostCall are ignored.
+func (call *HostCall) Renew() {
+	if !call.isValid() {
+		return
+	}
+	call.runtime.RenewResources()
+}
+
 // HostFunc is an internal callback signature bridged into Lua GoFunctions.
 type HostFunc func(call *HostCall) ([]rt.Value, error)
 
@@ -578,7 +588,7 @@ func (machine *Machine) NewGoFunction(
 // Host function wrappers call this before re-panicking so recovered panics retain
 // accurate usage even when raised during to-be-closed cleanup.
 func (machine *Machine) CaptureUsage() {
-	used := machine.runtime.UsedResources()
+	used := machine.runtime.TotalUsedResources()
 	machine.capturedUsage = Usage{
 		ExecutionUnits: used.Cpu,
 		MemoryBytes:    used.Memory,
@@ -756,7 +766,6 @@ func (machine *Machine) executeGuarded(
 			machine.observedReturnTraceback = ""
 			usage = machine.capturedUsage
 			err = translatePanic(recovered)
-			usage = machine.clampUsage(usage, err)
 		}
 		machine.capturedUsage = Usage{}
 	}()
@@ -774,7 +783,7 @@ func (machine *Machine) executeGuarded(
 	hostError := machine.activeHostError
 
 	if callContext != nil {
-		used := callContext.UsedResources()
+		used := callContext.TotalUsedResources()
 		usage = Usage{
 			ExecutionUnits: used.Cpu,
 			MemoryBytes:    used.Memory,
@@ -786,22 +795,12 @@ func (machine *Machine) executeGuarded(
 			machine.observedReturnCont = nil
 		}
 		translated := translateRuntimeError(callErr)
-		return machine.clampUsage(usage, translated), translated
+		return usage, translated
 	}
 	if hostError != nil {
 		return usage, hostError
 	}
 	return usage, nil
-}
-
-func (machine *Machine) clampUsage(usage Usage, err error) Usage {
-	if errors.Is(err, ErrMemoryLimitExceeded) && machine.limits.MaxMemoryBytes > 0 {
-		usage.MemoryBytes = min(usage.MemoryBytes, machine.limits.MaxMemoryBytes)
-	}
-	if errors.Is(err, ErrExecutionLimitExceeded) && machine.limits.MaxExecutionUnits > 0 {
-		usage.ExecutionUnits = min(usage.ExecutionUnits, machine.limits.MaxExecutionUnits)
-	}
-	return usage
 }
 
 func (machine *Machine) executeInContext() error {

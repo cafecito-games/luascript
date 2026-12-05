@@ -154,6 +154,21 @@ func (call *HostCall) Context() context.Context {
 	return call.internal.Context()
 }
 
+// Renew resets the active execution-unit and memory budget counters for the
+// current call to zero, giving subsequent work after a real host wait a fresh
+// budget against the VM's Limits. Cumulative Usage reported in EvalResult still
+// reflects total resources consumed across all renewals.
+//
+// Callers should only invoke Renew after a genuine wait or yield point; calling
+// Renew in a tight loop allows a script to execute without bound until its
+// context.Context is canceled. Calling Renew on an expired HostCall is a no-op.
+func (call *HostCall) Renew() {
+	if call == nil {
+		return
+	}
+	call.internal.Renew()
+}
+
 // HostFunc is a Go function callable from Lua scripts inside a bounded VM.
 // Errors returned by a HostFunc preserve their Go error identity (for errors.Is
 // and errors.As) when uncaught by Lua, and are also recorded in
