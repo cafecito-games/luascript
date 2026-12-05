@@ -186,3 +186,104 @@ return dive(500)
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
 	assert.LessOrEqual(t, res.Usage.MemoryBytes, memLimit)
 }
+
+func TestExecutionUnitsLibraryCallsRegression(t *testing.T) {
+	cases := []struct {
+		name          string
+		source        string
+		expectedUnits uint64
+	}{
+		{
+			name:          "pure_lua_loop",
+			source:        `local s = 0 for i = 1, 100 do s = s + i end return s`,
+			expectedUnits: 208,
+		},
+		{
+			name:          "lua_function_calls",
+			source:        `local function f(x) return x + 1 end local s = 0 for i = 1, 100 do s = s + f(i) end return s`,
+			expectedUnits: 809,
+		},
+		{
+			name:          "math_ceil",
+			source:        `local s = 0 for i = 1, 100 do s = s + math.ceil(i) end return s`,
+			expectedUnits: 1035,
+		},
+		{
+			name:          "math_abs",
+			source:        `local s = 0 for i = 1, 100 do s = s + math.abs(i) end return s`,
+			expectedUnits: 1035,
+		},
+		{
+			name:          "math_max",
+			source:        `local s = 0 for i = 1, 100 do s = s + math.max(i, 1) end return s`,
+			expectedUnits: 1036,
+		},
+		{
+			name:          "math_floor",
+			source:        `local s = 0 for i = 1, 100 do s = s + math.floor(i) end return s`,
+			expectedUnits: 1035,
+		},
+		{
+			name:          "math_floor_local",
+			source:        `local f = math.floor local s = 0 for i = 1, 100 do s = s + f(i) end return s`,
+			expectedUnits: 540,
+		},
+		{
+			name:          "string_format",
+			source:        `local n = 0 for i = 1, 100 do n = n + #string.format("%d", i) end return n`,
+			expectedUnits: 1336,
+		},
+		{
+			name:          "pcall_loop",
+			source:        `local function f(x) return x end local s = 0 for i = 1, 100 do local _, v = pcall(f, i) s = s + v end return s`,
+			expectedUnits: 1136,
+		},
+		{
+			name:          "table_insert",
+			source:        `local t = {} for i = 1, 100 do table.insert(t, i) end return #t`,
+			expectedUnits: 966,
+		},
+		{
+			name:          "select_count",
+			source:        `local s = 0 for i = 1, 100 do s = s + select("#", i, i + 1, i + 2) end return s`,
+			expectedUnits: 938,
+		},
+		{
+			name:          "ipairs_iteration",
+			source:        `local t = {} for i = 1, 100 do t[i] = i end local s = 0 for _, v in ipairs(t) do s = s + v end return s`,
+			expectedUnits: 1385,
+		},
+	}
+
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 10_000_000,
+		MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunk, err := luascript.Compile(tc.name, []byte(tc.source), luascript.CompileOptions{})
+			require.NoError(t, err)
+
+			checkedVM, err := luascript.NewVM(luascript.VMOptions{
+				Limits:            limits,
+				UncheckedBytecode: false,
+			})
+			require.NoError(t, err)
+			checkedRes, err := checkedVM.Eval(chunk, luascript.CallOptions{})
+			require.NoError(t, err)
+
+			uncheckedVM, err := luascript.NewVM(luascript.VMOptions{
+				Limits:            limits,
+				UncheckedBytecode: true,
+			})
+			require.NoError(t, err)
+			uncheckedRes, err := uncheckedVM.Eval(chunk, luascript.CallOptions{})
+			require.NoError(t, err)
+
+			assert.Equal(t, checkedRes.Usage.ExecutionUnits, uncheckedRes.Usage.ExecutionUnits)
+			assert.Equal(t, tc.expectedUnits, checkedRes.Usage.ExecutionUnits)
+		})
+	}
+}

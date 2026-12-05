@@ -186,16 +186,12 @@ func (c *LuaCont) Parent() Cont {
 // RunInThread implements Cont.RunInThread.
 func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
 	t.CheckCanceled()
-	if t.areFlagsEnabled(HookFlagLine) {
+	if t.resumable || t.areFlagsEnabled(HookFlagLine) {
 		return c.runLoopInstrumented(t)
 	}
 	if t.uncheckedBytecode && !c.fromBinary {
 		return c.runLoopUnchecked(t)
 	}
-	return c.runLoopChecked(t)
-}
-
-func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	pc := c.pc
 	consts := c.consts
 	c.running = true
@@ -204,14 +200,6 @@ func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	var steps uint64
 RunLoop:
 	for {
-		if t.resumable && t.ShouldSuspendWith(steps) && t.CanSuspend() {
-			if steps > 0 {
-				t.RequireCPU(steps)
-			}
-			c.pc = pc
-			c.running = false
-			return c, ErrBudgetSuspended
-		}
 		steps++
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
@@ -673,20 +661,26 @@ RunLoop:
 		case code.Type5Pfx:
 			switch opcode.GetJ() {
 			case code.OpJump:
+				offset := int32(opcode.GetOffset())
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				t.CheckCanceled()
-				pc += int32(opcode.GetOffset())
+				if offset <= 0 {
+					t.CheckCanceled()
+				}
+				pc += offset
 				continue RunLoop
 			case code.OpJumpIf:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				t.CheckCanceled()
 				test := Truth(getReg(regs, opcode.GetA()))
 				if test == opcode.GetF() {
-					pc += int32(opcode.GetOffset())
+					offset := int32(opcode.GetOffset())
+					if offset <= 0 {
+						t.CheckCanceled()
+					}
+					pc += offset
 				} else {
 					pc++
 				}
@@ -742,6 +736,10 @@ RunLoop:
 				// compiler can't, as Push has to call out for varargs).
 				if n := opcode.GetArgCount(); n > 0 {
 					lnext, isLua := next.(*LuaCont)
+					var gnext *GoCont
+					if !isLua {
+						gnext, _ = next.(*GoCont)
+					}
 					for ; n > 0; pc++ {
 						w := opcodeAt(opcodes, pc)
 						clear := w.ArgClears()
@@ -750,22 +748,27 @@ RunLoop:
 								break
 							}
 							arg := getReg(regs, reg)
-							if !isLua {
-								if steps > 0 {
-									t.RequireCPU(steps)
-									steps = 0
+							if isLua {
+								if r := lnext.code[lnext.pc]; r.HasType0() && !r.GetF() {
+									steps++
+									lnext.pc++
+									setReg(lnext.registers, r.GetA(), arg)
+								} else {
+									if steps > 0 {
+										t.RequireCPU(steps)
+										steps = 0
+									}
+									lnext.Push(t.Runtime, arg)
 								}
-								next.Push(t.Runtime, arg)
-							} else if r := lnext.code[lnext.pc]; r.HasType0() && !r.GetF() {
-								steps++
-								lnext.pc++
-								setReg(lnext.registers, r.GetA(), arg)
+							} else if gnext != nil && gnext.nArgs < len(gnext.args) {
+								gnext.args[gnext.nArgs] = arg
+								gnext.nArgs++
 							} else {
 								if steps > 0 {
 									t.RequireCPU(steps)
 									steps = 0
 								}
-								lnext.Push(t.Runtime, arg)
+								next.Push(t.Runtime, arg)
 							}
 							if clear[k] {
 								setReg(regs, reg, NilValue)
@@ -983,7 +986,6 @@ RunLoop:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -998,13 +1000,16 @@ RunLoop:
 						return nil, err
 					}
 				}
-				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
+				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
+				if nextPC <= pc {
+					t.CheckCanceled()
+				}
+				pc = nextPC
 				continue RunLoop
 			case code.OpIfLt:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -1019,13 +1024,16 @@ RunLoop:
 						return nil, err
 					}
 				}
-				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
+				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
+				if nextPC <= pc {
+					t.CheckCanceled()
+				}
+				pc = nextPC
 				continue RunLoop
 			case code.OpIfLeq:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -1040,7 +1048,11 @@ RunLoop:
 						return nil, err
 					}
 				}
-				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
+				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
+				if nextPC <= pc {
+					t.CheckCanceled()
+				}
+				pc = nextPC
 				continue RunLoop
 			default:
 				panic("unsupported")

@@ -1,6 +1,9 @@
 package runtime
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 type GoFunctionFunc func(*Thread, *GoCont) (Cont, error)
 
@@ -11,9 +14,21 @@ type GoFunction struct {
 	safetyFlags ComplianceFlags
 	name        string
 	nArgs       int
+	frameMem    uint64
 	hasEtc      bool
 
 	noYieldAcross bool
+}
+
+func goFrameMemBytes(nArgs int) uint64 {
+	if nArgs <= 0 {
+		return uint64(unsafe.Sizeof(GoCont{}))
+	}
+	hi, lo := bits.Mul64(uint64(unsafe.Sizeof(Value{})), uint64(nArgs))
+	if hi != 0 {
+		return ^uint64(0)
+	}
+	return saturatingAdd(uint64(unsafe.Sizeof(GoCont{})), lo)
 }
 
 func (f *GoFunction) objectID() uint64 {
@@ -57,10 +72,11 @@ var _ Callable = (*GoFunction)(nil)
 // creation within quota contexts, use the method (*Runtime).NewGoFunction.
 func NewGoFunction(f GoFunctionFunc, name string, nArgs int, hasEtc bool, opts ...GoFunctionOption) *GoFunction {
 	gof := &GoFunction{
-		f:      f,
-		name:   name,
-		nArgs:  nArgs,
-		hasEtc: hasEtc,
+		f:        f,
+		name:     name,
+		nArgs:    nArgs,
+		frameMem: goFrameMemBytes(nArgs),
+		hasEtc:   hasEtc,
 	}
 	for _, opt := range opts {
 		opt(gof)

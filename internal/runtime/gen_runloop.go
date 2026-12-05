@@ -33,17 +33,36 @@ func main() {
 	var target *ast.FuncDecl
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if ok && fn.Name.Name == "runLoopChecked" {
+		if ok && fn.Name.Name == "RunInThread" && fn.Recv != nil {
 			target = fn
 			break
 		}
 	}
 	if target == nil {
-		fmt.Fprintln(os.Stderr, "runLoopChecked not found in luacont.go")
+		fmt.Fprintln(os.Stderr, "RunInThread not found in luacont.go")
 		os.Exit(1)
 	}
 
+	// Skip the leading dispatch statements (CheckCanceled, runLoopInstrumented,
+	// runLoopUnchecked) so runLoopUnchecked begins directly at the loop setup.
+	loopStart := -1
+	for i, stmt := range target.Body.List {
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 {
+			continue
+		}
+		if ident, ok := assign.Lhs[0].(*ast.Ident); ok && ident.Name == "pc" {
+			loopStart = i
+			break
+		}
+	}
+	if loopStart < 0 {
+		fmt.Fprintln(os.Stderr, "pc initialization not found in RunInThread")
+		os.Exit(1)
+	}
+	target.Doc = nil
 	target.Name.Name = "runLoopUnchecked"
+	target.Body.List = target.Body.List[loopStart:]
 	ast.Inspect(target.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {

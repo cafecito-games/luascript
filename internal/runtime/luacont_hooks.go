@@ -9,8 +9,9 @@ import (
 )
 
 // runLoopInstrumented executes the continuation with per-instruction line hook
-// checks enabled. It is selected once per RunInThread call when HookFlagLine
-// is active so the default run loop avoids hook checks and line table loads.
+// and resumable suspension checks enabled. It is selected once per RunInThread
+// call when resumable execution or HookFlagLine is active so the default run
+// loop avoids hook checks, suspension checks, and line table loads.
 func (c *LuaCont) runLoopInstrumented(t *Thread) (Cont, error) {
 	pc := c.pc
 	consts := c.consts

@@ -20,23 +20,20 @@ var _ Cont = (*GoCont)(nil)
 
 // NewGoCont returns a new pointer to GoCont for the given GoFunction and Cont.
 func NewGoCont(t *Thread, f *GoFunction, next Cont) *GoCont {
+	t.RequireMem(f.frameMem)
 	var args, etc []Value
 	if f.nArgs > 0 {
-		t.RequireArrSize(unsafe.Sizeof(Value{}), f.nArgs)
 		args = t.argsPool.get(f.nArgs)
 	}
 	if f.hasEtc {
 		etc = t.argsPool.get(0)
 	}
-	t.RequireSize(unsafe.Sizeof(GoCont{}))
 	cont := t.goContPool.get()
-	*cont = GoCont{
-		GoFunction: f,
-		rt:         t.Runtime,
-		args:       args,
-		etc:        etc,
-		next:       next,
-	}
+	cont.GoFunction = f
+	cont.rt = t.Runtime
+	cont.args = args
+	cont.etc = etc
+	cont.next = next
 	return cont
 }
 
@@ -97,24 +94,24 @@ func (c *GoCont) RunInThread(t *Thread) (next Cont, err error) {
 	t.RequireCPU(1)
 	t.CheckCanceled()
 
+	if t.goFunctionCallDepth >= maxGoFunctionCallDepth {
+		return nil, errors.New("stack overflow")
+	}
 	noYieldAcross := c.noYieldAcross
 	t.goFunctionCallDepth++
 	t.totalGoFunctionCallDepth++
 	if noYieldAcross {
 		t.noYieldDepth++
 	}
-	defer func() {
-		if noYieldAcross {
-			t.noYieldDepth--
-		}
-		t.goFunctionCallDepth--
-		t.totalGoFunctionCallDepth--
-	}()
 
-	if t.goFunctionCallDepth > maxGoFunctionCallDepth {
-		return nil, errors.New("stack overflow")
-	}
 	next, err = c.f(t, c)
+
+	if noYieldAcross {
+		t.noYieldDepth--
+	}
+	t.goFunctionCallDepth--
+	t.totalGoFunctionCallDepth--
+
 	t.CheckCanceled()
 	if t.DebugHookFlags&HookFlagReturn != 0 && (err != nil || next == c.next) {
 		// A function that hands over to another continuation has not
@@ -135,16 +132,18 @@ func (c *GoCont) release(r *Runtime) {
 	if c.GoFunction == nil {
 		return
 	}
+	releaseMem := c.frameMem
 	if c.args != nil {
-		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.args))
 		r.argsPool.release(c.args)
 	}
 	if c.hasEtc {
-		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.etc))
+		if len(c.etc) > 0 {
+			releaseMem += uint64(unsafe.Sizeof(Value{})) * uint64(len(c.etc))
+		}
 		r.argsPool.release(c.etc)
 	}
-	r.ReleaseSize(unsafe.Sizeof(GoCont{}))
 	r.goContPool.release(c)
+	r.ReleaseMem(releaseMem)
 }
 
 // Next returns the next continuation.
