@@ -78,7 +78,7 @@ func (c *compiler) ProcessForInStat(s ast.ForInStat) {
 		}
 		nameAttribs[i] = ast.NewNameAttrib(name, attrib)
 	}
-	c.CompileStat(ast.LocalStat{
+	localRegs := c.compileLocalStat(ast.LocalStat{
 		NameAttribs: nameAttribs,
 		Values: []ast.ExpNode{ast.FunctionCall{BFunctionCall: &ast.BFunctionCall{
 			Location: s.Params[0].Locate(), // To report the line where the function is if it fails
@@ -89,7 +89,7 @@ func (c *compiler) ProcessForInStat(s ast.ForInStat) {
 			},
 		}}},
 	})
-	var1, _ := c.GetRegister(ir.Name(s.Vars[0].Val))
+	var1 := localRegs[0]
 
 	endLbl := c.DeclareGotoLabelNoLine(breakLblName)
 	c.emitInstr(s, ir.JumpIfCmp{Op: ops.OpEq, Lsrc: var1, Rsrc: nilReg, Label: endLbl})
@@ -251,6 +251,10 @@ func (c *compiler) ProcessLocalFunctionStat(s ast.LocalFunctionStat) {
 
 // ProcessLocalStat compiles a LocalStat.
 func (c *compiler) ProcessLocalStat(s ast.LocalStat) {
+	c.compileLocalStat(s)
+}
+
+func (c *compiler) compileLocalStat(s ast.LocalStat) []ir.Register {
 	localRegs := make([]ir.Register, len(s.NameAttribs))
 	c.compileExpList(s.Values, localRegs)
 	for i, reg := range localRegs {
@@ -272,6 +276,7 @@ func (c *compiler) ProcessLocalStat(s ast.LocalStat) {
 			}
 		}
 	}
+	return localRegs
 }
 
 // ProcessGlobalFunctionStat compiles a GlobalFunctionStat.
@@ -453,26 +458,30 @@ func (c *compiler) compileBlockNoPop(s ast.BlockStat, complete bool) (pop func()
 		c.CompileStat(stat)
 	}
 	if s.Return != nil {
-		if fc, ok := c.getTailCall(s.Return); ok {
-			c.compileCall(*fc.BFunctionCall, true)
-		} else {
-			contReg := c.getCallerReg()
-			var loc ast.Locator
-			if len(s.Return) > 0 {
-				loc = s.Return[0]
-			}
-			if etc, listed := splitArgs(s.Return); listed {
-				c.compileListedCall(loc, contReg, noRegister, s.Return, true)
-			} else {
-				c.compilePushedCall(loc, contReg, noRegister, s.Return, etc, true)
-			}
-		}
+		c.compileReturn(s.Return)
 	}
 	return func() {
 		for ; totalDepth > 0; totalDepth-- {
 			c.PopContext()
 		}
 	}, totalDepth
+}
+
+func (c *compiler) compileReturn(rtn []ast.ExpNode) {
+	if fc, ok := c.getTailCall(rtn); ok {
+		c.compileCall(*fc.BFunctionCall, true)
+		return
+	}
+	contReg := c.getCallerReg()
+	var loc ast.Locator
+	if len(rtn) > 0 {
+		loc = rtn[0]
+	}
+	if etc, listed := splitArgs(rtn); listed {
+		c.compileListedCall(loc, contReg, noRegister, rtn, true)
+	} else {
+		c.compilePushedCall(loc, contReg, noRegister, rtn, etc, true)
+	}
 }
 
 // Declares goto labels for the statements in order, stopping when encountering

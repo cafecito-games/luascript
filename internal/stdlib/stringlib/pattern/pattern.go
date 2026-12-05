@@ -1,9 +1,15 @@
 package pattern
 
-import "errors"
+import (
+	"errors"
+	"unsafe"
+)
+
+// MaxCaptures is the maximum number of captures allowed in a Lua pattern (LUA_MAXCAPTURES).
+const MaxCaptures = 32
 
 // A Pattern is a data structure able to interpret a Lua "pattern" (see e.g.
-// https://www.lua.org/manual/5.3/manual.html#6.4.1).
+// https://www.lua.org/manual/5.5/manual.html#6.5.1).
 type Pattern struct {
 	items                  []patternItem
 	captureCount           int
@@ -11,56 +17,93 @@ type Pattern struct {
 }
 
 // New returns a new Pattern built from the given string (or an error if it is
-// not a valid pattern string).
+// not a valid pattern string). A leading '^' is interpreted as a start anchor.
 func New(ptn string) (*Pattern, error) {
-	pb := &patternBuilder{ptn: ptn}
+	pb := &patternBuilder{ptn: ptn, allowStartAnchor: true}
 	return pb.getPattern()
 }
 
+// NewUnanchored returns a new Pattern where a leading '^' is treated as a
+// literal character rather than a start anchor (as required by string.gmatch).
+func NewUnanchored(ptn string) (*Pattern, error) {
+	pb := &patternBuilder{ptn: ptn, allowStartAnchor: false}
+	return pb.getPattern()
+}
+
+// HasStartAnchor reports whether the pattern is anchored to the start of the
+// subject string with a leading '^'.
+func (p *Pattern) HasStartAnchor() bool {
+	return p.startAnchor
+}
+
+// MemSize returns the approximate heap memory size of the compiled pattern in bytes.
+func (p *Pattern) MemSize() int {
+	return int(unsafe.Sizeof(*p)) + cap(p.items)*int(unsafe.Sizeof(patternItem{}))
+}
+
 // MatchFromStart returns a slice of Capture instances that match the given
-// string, starting from the `init` index.
-func (p *Pattern) MatchFromStart(s string, init int, budget uint64) (captures []Capture, used uint64) {
-	defer func() {
-		if r := recover(); r != nil {
-			if r == budgetConsumed {
-				captures = nil
-				used = budget + 1
-				return
-			}
-			panic(r)
-		}
-	}()
+// string, starting from the `init` index. If the pattern is start-anchored, it
+// only attempts a match at `init`.
+func (p *Pattern) MatchFromStart(s string, init int, budget uint64) (captures []Capture, used uint64, err error) {
 	matcher := patternMatcher{
 		Pattern: *p,
 		s:       s,
 		si:      init,
 		budget:  budget,
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			if r == budgetConsumed {
+				captures = nil
+				used = matcher.used
+				if budget > 0 && used < budget {
+					used = budget
+				}
+				return
+			}
+			if r == errPatternTooComplex {
+				captures = nil
+				used = matcher.used
+				err = errPatternTooComplex
+				return
+			}
+			panic(r)
+		}
+	}()
 	captures = matcher.findFromStart()
-	return captures, budget - matcher.budget
+	return captures, matcher.used, nil
 }
 
 // Match returns a slice of Capture instances that match the given
-// string, starting from the `init` index.
-func (p *Pattern) Match(s string, init int, budget uint64) (captures []Capture, used uint64) {
-	defer func() {
-		if r := recover(); r != nil {
-			if r == budgetConsumed {
-				captures = nil
-				used = budget + 1
-				return
-			}
-			panic(r)
-		}
-	}()
+// string, scanning forward from the `init` index.
+func (p *Pattern) Match(s string, init int, budget uint64) (captures []Capture, used uint64, err error) {
 	matcher := patternMatcher{
 		Pattern: *p,
 		s:       s,
 		si:      init,
 		budget:  budget,
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			if r == budgetConsumed {
+				captures = nil
+				used = matcher.used
+				if budget > 0 && used < budget {
+					used = budget
+				}
+				return
+			}
+			if r == errPatternTooComplex {
+				captures = nil
+				used = matcher.used
+				err = errPatternTooComplex
+				return
+			}
+			panic(r)
+		}
+	}()
 	captures = matcher.find()
-	return captures, budget - matcher.budget
+	return captures, matcher.used, nil
 }
 
 // A Capture represents a matching substring.
@@ -78,7 +121,7 @@ func (c Capture) End() int {
 	return c.end
 }
 
-// IsEmpty is trye if the Capture is empty.
+// IsEmpty is true if the Capture is an empty position capture.
 func (c Capture) IsEmpty() bool {
 	return c.end == -1
 }
@@ -107,3 +150,4 @@ var errInvalidPattern = errors.New("malformed pattern")
 var errUnfinishedCapture = errors.New("unfinished capture")
 var errInvalidPatternCapture = errors.New("invalid pattern capture")
 var errPatternTooComplex = errors.New("pattern too complex")
+var errTooManyCaptures = errors.New("too many captures")

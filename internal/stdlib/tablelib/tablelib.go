@@ -4,10 +4,32 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"math/bits"
 	"strings"
+	"unsafe"
 
 	rt "github.com/cafecito-games/luascript/internal/runtime"
+)
+
+var (
+	indexMetaName    = rt.StringValue("__index")
+	newindexMetaName = rt.StringValue("__newindex")
+	lenMetaName      = rt.StringValue("__len")
+	callMetaName     = rt.StringValue("__call")
+
+	errInvalidOrder = errors.New("invalid order function for sorting")
+)
+
+type tableAccess uint8
+
+const (
+	tableRead tableAccess = 1 << iota
+	tableWrite
+	tableLen
+
+	tableReadWrite    = tableRead | tableWrite
+	tableReadLen      = tableRead | tableLen
+	tableReadWriteLen = tableRead | tableWrite | tableLen
 )
 
 // Load creates and returns the Lua table standard library.
@@ -19,7 +41,7 @@ func Load(r *rt.Runtime) *rt.Table {
 
 		r.SetEnvGoFunc(pkg, "concat", concat, 4, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "create", create, 2, false, rt.NoYieldAcross),
-		r.SetEnvGoFunc(pkg, "insert", insert, 3, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "insert", insert, 3, true, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "move", move, 5, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "pack", pack, 0, true, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "remove", remove, 2, false, rt.NoYieldAcross),
@@ -31,140 +53,168 @@ func Load(r *rt.Runtime) *rt.Table {
 	return pkg
 }
 
+func checkTable(t *rt.Thread, c *rt.GoCont, argIndex int, access tableAccess) (*rt.Table, error) {
+	value := c.Arg(argIndex)
+	if table, ok := value.TryTable(); ok {
+		return table, nil
+	}
+	meta := t.RawMetatable(value)
+	if meta != nil &&
+		(access&tableRead == 0 || !rt.RawGet(meta, indexMetaName).IsNil()) &&
+		(access&tableWrite == 0 || !rt.RawGet(meta, newindexMetaName).IsNil()) &&
+		(access&tableLen == 0 || !rt.RawGet(meta, lenMetaName).IsNil()) {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("#%d must be a table", argIndex+1)
+}
+
+const maxCallChainLength = 15
+
+func isCallable(t *rt.Thread, value rt.Value) bool {
+	for depth := 0; depth <= maxCallChainLength; depth++ {
+		if _, ok := value.TryCallable(); ok {
+			return true
+		}
+		if depth == maxCallChainLength {
+			return false
+		}
+		meta := t.RawMetatable(value)
+		if meta == nil {
+			return false
+		}
+		value = rt.RawGet(meta, callMetaName)
+		if value.IsNil() {
+			return false
+		}
+	}
+	return false
+}
+
 func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
+	if _, err := checkTable(t, c, 0, tableReadLen); err != nil {
+		return nil, err
+	}
+	tableValue := c.Arg(0)
+	last, err := rt.IntLen(t, tableValue)
 	if err != nil {
 		return nil, err
 	}
-	tblVal := c.Arg(0)
 	var (
-		sep string
-		i   int64 = 1
+		separator string
+		first     int64 = 1
 	)
-	j, err := rt.IntLen(t, tblVal)
+	argCount := c.NArgs()
+	if argCount >= 2 && !c.Arg(1).IsNil() {
+		separator, err = c.StringArg(1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if argCount >= 3 && !c.Arg(2).IsNil() {
+		first, err = c.IntArg(2)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if argCount >= 4 && !c.Arg(3).IsNil() {
+		last, err = c.IntArg(3)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if first > last {
+		return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
+	}
+	item, err := rt.Index(t, tableValue, rt.IntValue(first))
 	if err != nil {
 		return nil, err
 	}
-	switch nargs := c.NArgs(); {
-	case nargs >= 4:
-		j, err = c.IntArg(3)
-		if err != nil {
+	var builder strings.Builder
+	s, ok := item.ToString()
+	if !ok {
+		return nil, errInvalidConcatValue(item, first)
+	}
+	t.RequireBytes(len(s))
+	t.RequireCPU(uint64(len(s)/64 + 1))
+	builder.WriteString(s)
+	for first != math.MaxInt64 {
+		first++
+		if first > last {
 			break
 		}
-		fallthrough
-	case nargs >= 3:
-		i, err = c.IntArg(2)
+		t.RequireBytes(len(separator))
+		t.RequireCPU(uint64(len(separator)/64 + 1))
+		builder.WriteString(separator)
+		item, err = rt.Index(t, tableValue, rt.IntValue(first))
 		if err != nil {
-			break
+			return nil, err
 		}
-		fallthrough
-	case nargs >= 2:
-		sep, err = c.StringArg(1)
-		if err != nil {
-			break
-		}
-		fallthrough
-	default:
-		var item rt.Value
-		if i > j {
-			return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
-		}
-		item, err = rt.Index(t, tblVal, rt.IntValue(i))
-		if err != nil {
-			break
-		}
-		var sb strings.Builder
-		s, ok := item.ToString()
+		s, ok = item.ToString()
 		if !ok {
-			return nil, errInvalidConcatValue(item, i)
+			return nil, errInvalidConcatValue(item, first)
 		}
 		t.RequireBytes(len(s))
 		t.RequireCPU(uint64(len(s)/64 + 1))
-		sb.WriteString(s)
-		for i != math.MaxInt64 {
-
-			i++
-			if i > j {
-				break
-			}
-			t.RequireBytes(len(sep))
-			t.RequireCPU(uint64(len(sep)/64 + 1))
-			sb.WriteString(sep)
-			item, err = rt.Index(t, tblVal, rt.IntValue(i))
-			if err != nil {
-				return nil, err
-			}
-			s, ok = item.ToString()
-			if !ok {
-				return nil, errInvalidConcatValue(item, i)
-			}
-			t.RequireBytes(len(s))
-			t.RequireCPU(uint64(len(s)/64 + 1))
-			sb.WriteString(s)
-		}
-		return c.PushingNext1(t.Runtime, rt.StringValue(sb.String())), nil
+		builder.WriteString(s)
 	}
-	return nil, err
+	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
 
-func errInvalidConcatValue(v rt.Value, i int64) error {
-	s, _ := v.ToString()
-	return fmt.Errorf("invalid value (%s) at index %d in table for 'concat'", s, i)
+func errInvalidConcatValue(value rt.Value, index int64) error {
+	s, _ := value.ToString()
+	return fmt.Errorf("invalid value (%s) at index %d in table for 'concat'", s, index)
 }
 
 func insert(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	if err := c.CheckNArgs(2); err != nil {
+	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
+	if c.NArgs() < 2 || len(c.Etc()) > 0 {
+		return nil, errors.New("wrong number of arguments to 'insert'")
+	}
+	if _, err := checkTable(t, c, 0, tableReadWriteLen); err != nil {
+		return nil, err
+	}
+	tableValue := c.Arg(0)
+	tableLength, err := rt.IntLen(t, tableValue)
 	if err != nil {
 		return nil, err
 	}
-	tblVal := c.Arg(0)
+	if tableLength == math.MaxInt64 {
+		return nil, errors.New("position out of bounds")
+	}
+	endIndex := tableLength + 1
 	var (
-		val rt.Value
-		pos int64
+		value    rt.Value
+		position int64
 	)
-	tblLen, err := rt.IntLen(t, tblVal)
-	if err != nil {
-		return nil, err
-	}
-	if c.NArgs() >= 3 {
-		pos, err = c.IntArg(1)
+	if c.NArgs() == 3 {
+		position, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
 		}
-		if pos <= 0 || pos > tblLen+1 {
+		if position < 1 || position > endIndex {
 			return nil, errors.New("#2 out of range")
 		}
-		val = c.Arg(2)
+		value = c.Arg(2)
 	} else {
-		pos = tblLen + 1
-		val = c.Arg(1)
+		position = endIndex
+		value = c.Arg(1)
 	}
-	var (
-		oldVal rt.Value
-		posVal = rt.IntValue(pos)
-	)
-	for pos <= tblLen {
-		// Don't require CPU because rt.Index and rt.SetIndex will do
-		oldVal, err = rt.Index(t, tblVal, posVal)
+	for index := endIndex; index > position; index-- {
+		// rt.Index and rt.SetIndex charge CPU on every iteration.
+		element, err := rt.Index(t, tableValue, rt.IntValue(index-1))
 		if err != nil {
 			return nil, err
 		}
-		err = rt.SetIndex(t, tblVal, posVal, val)
-		if err != nil {
+		if err := rt.SetIndex(t, tableValue, rt.IntValue(index), element); err != nil {
 			return nil, err
 		}
-		val = oldVal
-		pos++
-		posVal = rt.IntValue(pos)
 	}
-	err = rt.SetIndex(t, tblVal, posVal, val)
-	if err != nil {
+	if err := rt.SetIndex(t, tableValue, rt.IntValue(position), value); err != nil {
 		return nil, err
 	}
 	return c.Next(), nil
@@ -174,259 +224,449 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.CheckNArgs(4); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
+	hasDestination := c.NArgs() >= 5 && !c.Arg(4).IsNil()
+	sourceAccess := tableReadWrite
+	if hasDestination {
+		sourceAccess = tableRead
+	}
+	if _, err := checkTable(t, c, 0, sourceAccess); err != nil {
+		return nil, err
+	}
+	sourceValue := c.Arg(0)
+	sourceStart, err := c.IntArg(1)
 	if err != nil {
 		return nil, err
 	}
-	srcVal := c.Arg(0)
-	srcStart, err := c.IntArg(1)
+	sourceEnd, err := c.IntArg(2)
 	if err != nil {
 		return nil, err
 	}
-	srcEnd, err := c.IntArg(2)
+	destinationStart, err := c.IntArg(3)
 	if err != nil {
 		return nil, err
 	}
-	dstStart, err := c.IntArg(3)
-	if err != nil {
-		return nil, err
-	}
-	dstVal := srcVal
-	if c.NArgs() >= 5 {
-		_, err = c.TableArg(4)
-		if err != nil {
+	destinationValue := sourceValue
+	if hasDestination {
+		if _, err := checkTable(t, c, 4, tableWrite); err != nil {
 			return nil, err
 		}
-		dstVal = c.Arg(4)
+		destinationValue = c.Arg(4)
 	}
-	if srcStart > srcEnd || srcStart == dstStart && dstVal == srcVal {
-		// Nothing to do apparently!
-	} else if srcStart <= 0 && srcStart+math.MaxInt64 <= srcEnd {
-		return nil, errors.New("interval too large")
-	} else if dstStart >= srcStart {
-		// Move in descending order to avoid writing at a position
-		// before moving it
-		offset := srcEnd - srcStart // 0 <= offset < math.MaxInt64
-		if dstStart > math.MaxInt64-offset {
-			// Not enough space to move
+	if sourceStart <= sourceEnd {
+		if sourceStart <= 0 && sourceStart+math.MaxInt64 <= sourceEnd {
+			return nil, errors.New("interval too large")
+		}
+		offset := sourceEnd - sourceStart // 0 <= offset < math.MaxInt64
+		if destinationStart > math.MaxInt64-offset {
 			return nil, errors.New("destination would wrap around")
 		}
-		dstStart += offset
-		for srcEnd >= srcStart {
-			// Don't require CPU because rt.Index and rt.SetIndex will do
-			v, err := rt.Index(t, srcVal, rt.IntValue(srcEnd))
-			if err == nil {
-				err = rt.SetIndex(t, dstVal, rt.IntValue(dstStart), v)
+		if destinationStart >= sourceStart {
+			// Move in descending order to avoid overwriting unread elements even when
+			// source and destination are distinct proxies over shared backing storage.
+			destinationEnd := destinationStart + offset
+			for sourceEnd >= sourceStart {
+				// rt.Index and rt.SetIndex charge CPU on every iteration.
+				value, err := rt.Index(t, sourceValue, rt.IntValue(sourceEnd))
+				if err == nil {
+					err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationEnd), value)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sourceEnd == math.MinInt64 {
+					break
+				}
+				sourceEnd--
+				destinationEnd--
 			}
-			if err != nil {
-				return nil, err
+		} else {
+			// Move in ascending order.
+			for sourceStart <= sourceEnd {
+				// rt.Index and rt.SetIndex charge CPU on every iteration.
+				value, err := rt.Index(t, sourceValue, rt.IntValue(sourceStart))
+				if err == nil {
+					err = rt.SetIndex(t, destinationValue, rt.IntValue(destinationStart), value)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sourceStart == math.MaxInt64 {
+					break
+				}
+				sourceStart++
+				destinationStart++
 			}
-			if srcEnd == math.MinInt64 {
-				// Prevent wrapping around
-				break
-			}
-			srcEnd--
-			dstStart--
-		}
-	} else {
-		// Move in ascending order to avoid writing at a position
-		// before moving it
-		for srcStart <= srcEnd {
-			// Don't require CPU because rt.Index and rt.SetIndex will do
-			v, err := rt.Index(t, srcVal, rt.IntValue(srcStart))
-			if err == nil {
-				err = rt.SetIndex(t, dstVal, rt.IntValue(dstStart), v)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if srcStart == math.MaxInt64 {
-				// Prevent wrapping around
-				break
-			}
-			srcStart++
-			dstStart++
 		}
 	}
-	return c.PushingNext1(t.Runtime, dstVal), nil
+	return c.PushingNext1(t.Runtime, destinationValue), nil
 }
 
 func pack(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	tbl := t.NewTable()
-	// We can use t.SetTable() because tbl has no metatable
-	for i, v := range c.Etc() {
+	table := t.NewTable()
+	// We can use t.SetTable() because table has no metatable.
+	for index, value := range c.Etc() {
 		// SetTable always consumes CPU so the loop is protected.
-		t.SetTable(tbl, rt.IntValue(int64(i+1)), v)
+		t.SetTable(table, rt.IntValue(int64(index+1)), value)
 	}
-	t.SetTable(tbl, rt.StringValue("n"), rt.IntValue(int64(len(c.Etc()))))
-	return c.PushingNext1(t.Runtime, rt.TableValue(tbl)), nil
+	t.SetTable(table, rt.StringValue("n"), rt.IntValue(int64(len(c.Etc()))))
+	return c.PushingNext1(t.Runtime, rt.TableValue(table)), nil
 }
 
 func remove(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
+	if _, err := checkTable(t, c, 0, tableReadWriteLen); err != nil {
+		return nil, err
+	}
+	tableValue := c.Arg(0)
+	tableLength, err := rt.IntLen(t, tableValue)
 	if err != nil {
 		return nil, err
 	}
-	tblVal := c.Arg(0)
-	tblLen, err := rt.IntLen(t, tblVal)
-	if err != nil {
-		return nil, err
-	}
-	pos := tblLen
-	if c.NArgs() >= 2 {
-		pos, err = c.IntArg(1)
+	position := tableLength
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		position, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
 		}
 	}
-	var val rt.Value
-	switch {
-	case pos == tblLen || pos == tblLen+1:
-		posVal := rt.IntValue(pos)
-		val, err = rt.Index(t, tblVal, posVal)
-		if err == nil {
-			err = rt.SetIndex(t, tblVal, posVal, rt.NilValue)
+	if position != tableLength {
+		valid := position >= 1 && (position <= tableLength || (tableLength < math.MaxInt64 && position == tableLength+1))
+		if !valid {
+			return nil, errors.New("#2 out of range")
 		}
+	}
+	removed, err := rt.Index(t, tableValue, rt.IntValue(position))
+	if err != nil {
+		return nil, err
+	}
+	for ; position < tableLength; position++ {
+		// rt.Index and rt.SetIndex charge CPU on every iteration.
+		nextValue, err := rt.Index(t, tableValue, rt.IntValue(position+1))
 		if err != nil {
 			return nil, err
 		}
-	case pos <= 0 || pos > tblLen:
-		return nil, errors.New("#2 out of range")
-	default:
-		var newVal rt.Value
-		for pos <= tblLen {
-			// Don't require CPU because rt.Index and rt.SetIndex will do
-			tblLenVal := rt.IntValue(tblLen)
-			val, err = rt.Index(t, tblVal, tblLenVal)
-			if err == nil {
-				err = rt.SetIndex(t, tblVal, tblLenVal, newVal)
-			}
-			if err != nil {
-				return nil, err
-			}
-			tblLen--
-			newVal = val
+		if err := rt.SetIndex(t, tableValue, rt.IntValue(position), nextValue); err != nil {
+			return nil, err
 		}
 	}
-	return c.PushingNext1(t.Runtime, val), nil
-}
-
-type tableSorter struct {
-	len  func() int
-	less func(i, j int) bool
-	swap func(i, j int)
-}
-
-func (s *tableSorter) Less(i, j int) bool {
-	return s.less(i, j)
-}
-
-func (s *tableSorter) Swap(i, j int) {
-	s.swap(i, j)
-}
-
-func (s *tableSorter) Len() int {
-	return s.len()
+	if err := rt.SetIndex(t, tableValue, rt.IntValue(position), rt.NilValue); err != nil {
+		return nil, err
+	}
+	return c.PushingNext1(t.Runtime, removed), nil
 }
 
 const maxSortSize = 1 << 40
 
-type sortError struct {
-	err error
+type tableSorter struct {
+	thread        *rt.Thread
+	table         *rt.Table
+	tableValue    rt.Value
+	hasComparator bool
+	comparator    rt.Value
+	termination   *rt.Termination
 }
 
-func throwSortError(err error) {
-	panic(sortError{err: err})
+func (s *tableSorter) get(index int) (rt.Value, error) {
+	if s.table != nil && s.table.Metatable() == nil {
+		s.thread.RequireCPU(1)
+		return s.table.Get(rt.IntValue(int64(index + 1))), nil
+	}
+	return rt.Index(s.thread, s.tableValue, rt.IntValue(int64(index+1)))
 }
 
-func sortf(t *rt.Thread, c *rt.GoCont) (next rt.Cont, resErr error) {
+func (s *tableSorter) set(index int, value rt.Value) error {
+	key := rt.IntValue(int64(index + 1))
+	if s.table != nil && s.table.Metatable() == nil {
+		if !s.table.IsFrozen() {
+			s.thread.RequireCPU(1)
+			if s.table.Reset(key, value) {
+				return nil
+			}
+			s.thread.RequireMem(s.table.Set(key, value))
+			return nil
+		}
+		return s.thread.SetTableCheck(s.table, key, value)
+	}
+	return rt.SetIndex(s.thread, s.tableValue, key, value)
+}
+
+func (s *tableSorter) swap(first, second int) error {
+	if first == second {
+		return nil
+	}
+	firstValue, err := s.get(first)
+	if err != nil {
+		return err
+	}
+	secondValue, err := s.get(second)
+	if err != nil {
+		return err
+	}
+	if err := s.set(first, secondValue); err != nil {
+		return err
+	}
+	return s.set(second, firstValue)
+}
+
+func (s *tableSorter) less(first, second int) (bool, error) {
+	firstValue, err := s.get(first)
+	if err != nil {
+		return false, err
+	}
+	secondValue, err := s.get(second)
+	if err != nil {
+		return false, err
+	}
+	if s.hasComparator {
+		s.termination.Reset()
+		callCont, err := rt.Continue(s.thread, s.comparator, s.termination)
+		if err != nil {
+			return false, err
+		}
+		s.thread.Push1(callCont, firstValue)
+		s.thread.Push1(callCont, secondValue)
+		if err := s.thread.RunContinuation(callCont); err != nil {
+			return false, err
+		}
+		return rt.Truth(s.termination.Get(0)), nil
+	}
+	return rt.Lt(s.thread, firstValue, secondValue)
+}
+
+func (s *tableSorter) orderTwo(first, second int) error {
+	smaller, err := s.less(second, first)
+	if err != nil {
+		return err
+	}
+	if smaller {
+		return s.swap(first, second)
+	}
+	return nil
+}
+
+func (s *tableSorter) partition(low, high int) (int, error) {
+	middle := low + (high-low)/2
+	if err := s.orderTwo(low, high); err != nil {
+		return 0, err
+	}
+	if err := s.orderTwo(low, middle); err != nil {
+		return 0, err
+	}
+	if err := s.orderTwo(middle, high); err != nil {
+		return 0, err
+	}
+
+	pivotIndex := high - 1
+	if err := s.swap(middle, pivotIndex); err != nil {
+		return 0, err
+	}
+
+	left := low
+	right := pivotIndex
+	for {
+		for {
+			left++
+			if left == pivotIndex {
+				// Avoid comparing the pivot with itself so plain entries without __lt
+				// remain sortable against entries that provide __lt; verify the high
+				// sentinel instead.
+				smaller, err := s.less(high, pivotIndex)
+				if err != nil {
+					return 0, err
+				}
+				if smaller {
+					return 0, errInvalidOrder
+				}
+				break
+			}
+			smaller, err := s.less(left, pivotIndex)
+			if err != nil {
+				return 0, err
+			}
+			if !smaller {
+				break
+			}
+		}
+		for {
+			right--
+			smaller, err := s.less(pivotIndex, right)
+			if err != nil {
+				return 0, err
+			}
+			if !smaller {
+				break
+			}
+			if right == low {
+				return 0, errInvalidOrder
+			}
+		}
+		if right < left {
+			break
+		}
+		if err := s.swap(left, right); err != nil {
+			return 0, err
+		}
+	}
+	if err := s.swap(pivotIndex, left); err != nil {
+		return 0, err
+	}
+	return left, nil
+}
+
+func (s *tableSorter) siftDown(base, root, count int) error {
+	for {
+		child := 2*root + 1
+		if child >= count {
+			return nil
+		}
+		if child+1 < count {
+			smaller, err := s.less(base+child, base+child+1)
+			if err != nil {
+				return err
+			}
+			if smaller {
+				child++
+			}
+		}
+		smaller, err := s.less(base+root, base+child)
+		if err != nil {
+			return err
+		}
+		if !smaller {
+			return nil
+		}
+		if err := s.swap(base+root, base+child); err != nil {
+			return err
+		}
+		root = child
+	}
+}
+
+func (s *tableSorter) heapSort(low, high int) error {
+	count := high - low + 1
+	for start := count/2 - 1; start >= 0; start-- {
+		if err := s.siftDown(low, start, count); err != nil {
+			return err
+		}
+	}
+	for end := count - 1; end > 0; end-- {
+		if err := s.swap(low, low+end); err != nil {
+			return err
+		}
+		if err := s.siftDown(low, 0, end); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *tableSorter) sortRange(low, high, depthLimit int) error {
+	for low < high {
+		if high-low == 1 {
+			smaller, err := s.less(high, low)
+			if err != nil {
+				return err
+			}
+			if smaller {
+				if err := s.swap(low, high); err != nil {
+					return err
+				}
+				reverse, err := s.less(high, low)
+				if err != nil {
+					return err
+				}
+				if reverse {
+					return errInvalidOrder
+				}
+			}
+			return nil
+		}
+		if depthLimit == 0 {
+			return s.heapSort(low, high)
+		}
+		depthLimit--
+
+		pivot, err := s.partition(low, high)
+		if err != nil {
+			return err
+		}
+		if pivot-low < high-pivot {
+			if err := s.sortRange(low, pivot-1, depthLimit); err != nil {
+				return err
+			}
+			low = pivot + 1
+		} else {
+			if err := s.sortRange(pivot+1, high, depthLimit); err != nil {
+				return err
+			}
+			high = pivot - 1
+		}
+	}
+	return nil
+}
+
+func sortf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
+	table, err := checkTable(t, c, 0, tableReadWriteLen)
 	if err != nil {
 		return nil, err
 	}
-	tblVal := c.Arg(0)
-	get := func(i int) rt.Value {
-		x, err := rt.Index(t, tblVal, rt.IntValue(int64(i+1)))
-		if err != nil {
-			throwSortError(err)
-		}
-		return x
-	}
-	set := func(i int, x rt.Value) {
-		err := rt.SetIndex(t, tblVal, rt.IntValue(int64(i+1)), x)
-		if err != nil {
-			throwSortError(err)
-		}
-	}
-	swap := func(i, j int) {
-		x, y := get(i), get(j)
-		set(i, y)
-		set(j, x)
-	}
-	l, err := rt.IntLen(t, tblVal)
+	tableValue := c.Arg(0)
+	length, err := rt.IntLen(t, tableValue)
 	if err != nil {
 		return nil, err
 	}
 	// The second bound only matters where int is 32 bits: a length from a
-	// __len metamethod can exceed it, and a plain int(l) would wrap it.
-	if l >= maxSortSize || l > math.MaxInt {
+	// __len metamethod can exceed it, and a plain int(length) would wrap it.
+	if length >= maxSortSize || length > math.MaxInt {
 		return nil, errors.New("too big to sort")
 	}
-	if l <= 0 {
+	hasComparator := c.NArgs() >= 2 && !c.Arg(1).IsNil()
+	var comparator rt.Value
+	if hasComparator {
+		comparator = c.Arg(1)
+		if !isCallable(t, comparator) {
+			return nil, errors.New("#2 must be a callable")
+		}
+	}
+	if length <= 1 {
 		return c.Next(), nil
 	}
-	size := int(l)
-	len := func() int {
-		return size
+	size := int(length)
+	sorter := tableSorter{
+		thread:        t,
+		table:         table,
+		tableValue:    tableValue,
+		hasComparator: hasComparator,
+		comparator:    comparator,
 	}
-	var less func(i, j int) bool
-	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		comp := c.Arg(1)
-		term := rt.NewTerminationWith(c, 1, false)
-		less = func(i, j int) bool {
-			term.Reset()
-			err := rt.Call(t, comp, []rt.Value{get(i), get(j)}, term)
-			if err != nil {
-				throwSortError(err)
-			}
-			return rt.Truth(term.Get(0))
+	if hasComparator {
+		sorter.termination = rt.NewTerminationWith(c, 1, false)
+	}
+	if hasComparator {
+		reflexive, err := sorter.less(0, 0)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		less = func(i, j int) bool {
-			res, err := rt.Lt(t, get(i), get(j))
-			if err != nil {
-				throwSortError(err)
-			}
-			return res
+		if reflexive {
+			return nil, errInvalidOrder
 		}
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			next = nil
-			if sortErr, ok := r.(sortError); ok {
-				resErr = sortErr.err
-				return
-			}
-			panic(r)
-		}
-	}()
-	sorter := &tableSorter{len, less, swap}
-	// Because each operation on sorter consumes cpu resources, it's OK to call
-	// sort.Sort.
-	sort.Sort(sorter)
+	maxDepth := 2 * bits.Len(uint(size))
+	if err := sorter.sortRange(0, size-1, maxDepth); err != nil {
+		return nil, err
+	}
 	return c.Next(), nil
 }
 
-// Maximum number of values that can be unpacked from a table.  The manual
-// doesn't specify it.  The reference implementation is limited by the size of
+// Maximum number of values that can be unpacked from a table. The manual
+// doesn't specify it. The reference implementation is limited by the size of
 // its stack, about a million values, and programs rely on unpacking a few
-// thousand (fasta passes 2047 values to string.char).  The values are charged
+// thousand (fasta passes 2047 values to string.char). The values are charged
 // to the memory quota as they are pushed.
 const maxUnpackSize = 1000000
 
@@ -434,84 +674,133 @@ func unpack(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	_, err := c.TableArg(0)
-	if err != nil {
+	argCount := c.NArgs()
+	hasExplicitLast := argCount >= 3 && !c.Arg(2).IsNil()
+	access := tableReadLen
+	if hasExplicitLast {
+		access = tableRead
+	}
+	if _, err := checkTable(t, c, 0, access); err != nil {
 		return nil, err
 	}
-	tblVal := c.Arg(0)
+	tableValue := c.Arg(0)
 	var (
-		i int64 = 1
-		j int64
+		first int64 = 1
+		last  int64
+		err   error
 	)
-	nargs := c.NArgs()
-	if nargs >= 2 {
-		i, err = c.IntArg(1)
+	if argCount >= 2 && !c.Arg(1).IsNil() {
+		first, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if nargs >= 3 && !c.Arg(2).IsNil() {
-		j, err = c.IntArg(2)
+	if hasExplicitLast {
+		last, err = c.IntArg(2)
 	} else {
-		j, err = rt.IntLen(t, tblVal)
+		last, err = rt.IntLen(t, tableValue)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if i < math.MaxInt64-maxUnpackSize && i+maxUnpackSize <= j {
+	if first <= last && uint64(last)-uint64(first) >= maxUnpackSize {
 		return nil, errors.New("too many values to unpack")
 	}
 	next := c.Next()
-	for ; i <= j; i++ {
-		// rt.Index consumes cpu so the loop is OK.
-		val, err := rt.Index(t, tblVal, rt.IntValue(i))
+	for ; first <= last; first++ {
+		// rt.Index consumes CPU so the loop is protected.
+		value, err := rt.Index(t, tableValue, rt.IntValue(first))
 		if err != nil {
 			return nil, err
 		}
-		t.Push1(next, val)
-		if i == math.MaxInt64 {
-			// Prevent wrap around
+		t.Push1(next, value)
+		if first == math.MaxInt64 {
 			break
 		}
 	}
 	return next, nil
 }
 
-// Maximum table size allowed by table.create (matches reference Lua 5.5)
+// Maximum table size allowed by table.create (matches reference Lua 5.5).
 const maxTableCreateSize = 1 << 30
 
+// Maximum per-part capacity preallocated by table.create. Keeping empty
+// preallocated backing slices bounded to 64 slots ensures subsequent next()
+// and sparse array removal scans stay within a single metered CPU unit.
+const maxTablePreallocSlots = 64
+
+// Exact backing storage sizes matching internal/runtime's mixedTable layout so
+// memory quotas are enforced before NewTableWithCapacity allocates.
+var (
+	arrayHeaderBytes = uint64(unsafe.Sizeof([]rt.Value{}) + unsafe.Sizeof(uintptr(0)))
+	valueSlotBytes   = uint64(unsafe.Sizeof(rt.Value{}))
+	hashHeaderBytes  = uint64(5 * unsafe.Sizeof(uintptr(0)))
+	hashSlotBytes    = uint64(2*unsafe.Sizeof(rt.Value{}) + unsafe.Sizeof(uintptr(0)))
+)
+
+func estimateTableCreateMemory(sequenceCapacity, recordCapacity int64) (estimatedBytes uint64, hashSlots uint64, overflow bool) {
+	estimatedBytes = rt.TableHeaderSize
+	if sequenceCapacity > 0 {
+		estimatedBytes += arrayHeaderBytes + uint64(sequenceCapacity)*valueSlotBytes
+	}
+	if recordCapacity > 0 {
+		shift := uint(bits.Len64(uint64(recordCapacity - 1)))
+		if shift >= 63 {
+			return 0, 0, true
+		}
+		hashSlots = uint64(1) << shift
+		if hashSlots > uint64(math.MaxInt) {
+			return 0, 0, true
+		}
+		estimatedBytes += hashHeaderBytes + hashSlots*hashSlotBytes
+	}
+	return estimatedBytes, hashSlots, false
+}
+
 func create(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	// Require at least 1 argument
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-
-	// Extract nseq (required)
-	nseq, err := c.IntArg(0)
+	sequenceCapacity, err := c.IntArg(0)
 	if err != nil {
 		return nil, err
 	}
-	if nseq < 0 {
-		return nil, fmt.Errorf("#1 out of range")
+	if sequenceCapacity < 0 {
+		return nil, errors.New("#1 out of range")
 	}
 
-	// Extract nrec (optional, defaults to 0)
-	nrec := int64(0)
-	if c.NArgs() >= 2 {
-		nrec, err = c.IntArg(1)
+	recordCapacity := int64(0)
+	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+		recordCapacity, err = c.IntArg(1)
 		if err != nil {
 			return nil, err
 		}
-		if nrec < 0 {
-			return nil, fmt.Errorf("#2 out of range")
+		if recordCapacity < 0 {
+			return nil, errors.New("#2 out of range")
 		}
 	}
 
-	// Check for table overflow (matches reference Lua behavior)
-	if nseq > maxTableCreateSize || nrec > maxTableCreateSize {
-		return nil, fmt.Errorf("table overflow")
+	if sequenceCapacity > maxTableCreateSize || recordCapacity > maxTableCreateSize ||
+		sequenceCapacity > int64(math.MaxInt) || recordCapacity > int64(math.MaxInt) {
+		return nil, errors.New("table overflow")
 	}
 
-	tbl := t.NewTable()
-	return c.PushingNext1(t.Runtime, rt.TableValue(tbl)), nil
+	estimatedBytes, _, overflow := estimateTableCreateMemory(sequenceCapacity, recordCapacity)
+	if overflow {
+		return nil, errors.New("table overflow")
+	}
+	// Pre-check memory quota for the requested capacity before allocating so
+	// oversized requests fail cleanly without allocating host memory, then
+	// release the reservation so NewTableWithCapacity records the exact charge.
+	t.RequireMem(estimatedBytes)
+	t.ReleaseMem(estimatedBytes)
+
+	preallocSequence := min(sequenceCapacity, maxTablePreallocSlots)
+	preallocRecord := min(recordCapacity, maxTablePreallocSlots)
+	if preallocSequence > 0 || preallocRecord > 0 {
+		t.RequireCPU(1)
+	}
+
+	table := t.NewTableWithCapacity(int(preallocSequence), int(preallocRecord))
+	return c.PushingNext1(t.Runtime, rt.TableValue(table)), nil
 }

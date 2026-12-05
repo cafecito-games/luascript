@@ -178,19 +178,23 @@ func (p *Parser) Stat(t *token.Token) (ast.Stat, *token.Token) {
 				return p.Global(t, next)
 			default:
 				// "global" is a variable name; continue as prefix expression
-				exp, t := p.prefixExpTail(ast.NewName(t), next)
-				return p.prefixExpStat(exp, t)
+				exp, t, parenthesized := p.prefixExpTail(ast.NewName(t), next, false)
+				return p.prefixExpStat(exp, t, parenthesized)
 			}
 		}
 		var exp ast.ExpNode
-		exp, t = p.PrefixExp(t)
-		return p.prefixExpStat(exp, t)
+		var parenthesized bool
+		exp, t, parenthesized = p.prefixExp(t)
+		return p.prefixExpStat(exp, t, parenthesized)
 	}
 }
 
 // prefixExpStat finishes parsing a statement that started as a prefix
 // expression — either a function call or an assignment.
-func (p *Parser) prefixExpStat(exp ast.ExpNode, t *token.Token) (ast.Stat, *token.Token) {
+func (p *Parser) prefixExpStat(exp ast.ExpNode, t *token.Token, parenthesized bool) (ast.Stat, *token.Token) {
+	if parenthesized {
+		tokenError(t, "")
+	}
 	switch e := exp.(type) {
 	case ast.Stat:
 		// This is a function call
@@ -199,9 +203,10 @@ func (p *Parser) prefixExpStat(exp ast.ExpNode, t *token.Token) (ast.Stat, *toke
 		// This should be the start of 'varlist = explist'
 		vars := []ast.Var{e}
 		var pexp ast.ExpNode
+		var itemParenthesized bool
 		for t.Type == token.SgComma {
-			pexp, t = p.PrefixExp(p.Scan())
-			if v, ok := pexp.(ast.Var); ok {
+			pexp, t, itemParenthesized = p.prefixExp(p.Scan())
+			if v, ok := pexp.(ast.Var); ok && !itemParenthesized {
 				vars = append(vars, v)
 			} else {
 				tokenError(t, "expected variable")
@@ -238,7 +243,7 @@ func (p *Parser) If(t *token.Token) (ast.IfStat, *token.Token) {
 			ifStat = ifStat.WithElse(endTok, elseBlock)
 			return ifStat, p.Scan()
 		default:
-			tokenError(t, "'elseif' or 'end' or 'else'")
+			tokenError(endTok, "'elseif' or 'end' or 'else'")
 		}
 	}
 }
@@ -510,9 +515,10 @@ func (p *Parser) ShortExp(t *token.Token) (ast.ExpNode, *token.Token) {
 		exp, t = p.PrefixExp(t)
 	}
 	if t.Type == token.SgHat {
+		opTok := t
 		var pow ast.ExpNode
 		pow, t = p.ShortExp(p.Scan())
-		exp = ast.NewBinOp(exp, ops.OpPow, t, pow)
+		exp = ast.NewBinOp(exp, ops.OpPow, opTok, pow)
 	}
 	return exp, t
 }
@@ -599,12 +605,22 @@ ParamsLoop:
 // PrefixExp parses an expression made of a name or an expression in brackets
 // followed by zero or more indexing operations or function applications.
 func (p *Parser) PrefixExp(t *token.Token) (ast.ExpNode, *token.Token) {
+	exp, next, _ := p.prefixExp(t)
+	return exp, next
+}
+
+func (p *Parser) prefixExp(t *token.Token) (ast.ExpNode, *token.Token, bool) {
 	var exp ast.ExpNode
+	parenthesized := false
 	switch t.Type {
 	case token.SgOpenBkt:
+		parenthesized = true
 		exp, t = p.Exp(p.Scan())
-		if f, ok := exp.(ast.FunctionCall); ok {
-			exp = f.InBrackets()
+		switch e := exp.(type) {
+		case ast.FunctionCall:
+			exp = e.InBrackets()
+		case ast.Etc:
+			exp = e.InBrackets()
 		}
 		expectType(t, token.SgCloseBkt, "')'")
 	case token.IDENT:
@@ -612,13 +628,13 @@ func (p *Parser) PrefixExp(t *token.Token) (ast.ExpNode, *token.Token) {
 	default:
 		tokenError(t, "")
 	}
-	return p.prefixExpTail(exp, p.Scan())
+	return p.prefixExpTail(exp, p.Scan(), parenthesized)
 }
 
 // prefixExpTail parses the suffix chain (indexing, method calls, function
 // calls) of a prefix expression. exp is the already-parsed head and t is the
 // first token after it.
-func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token) (ast.ExpNode, *token.Token) {
+func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token, parenthesized bool) (ast.ExpNode, *token.Token, bool) {
 	// Each suffix nests the expression one level deeper.
 	opened := 0
 	defer func() { p.levels -= opened }()
@@ -632,10 +648,12 @@ func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token) (ast.ExpNode, *t
 			expectType(t, token.SgCloseSquareBkt, "']'")
 			t = p.Scan()
 			exp = ast.NewIndexExp(exp, idxExp)
+			parenthesized = false
 		case token.SgDot:
 			var name ast.Name
 			name, t = p.Name(p.Scan())
 			exp = ast.NewIndexExp(exp, name.AstString())
+			parenthesized = false
 		case token.SgColon:
 			var name ast.Name
 			var args []ast.ExpNode
@@ -645,13 +663,15 @@ func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token) (ast.ExpNode, *t
 				tokenError(t, "expected function arguments")
 			}
 			exp = ast.NewFunctionCall(exp, name, args)
+			parenthesized = false
 		default:
 			var args []ast.ExpNode
 			args, t = p.Args(t)
 			if args == nil {
-				return exp, t
+				return exp, t, parenthesized
 			}
 			exp = ast.NewFunctionCall(exp, ast.Name{}, args)
+			parenthesized = false
 		}
 	}
 }
@@ -728,9 +748,10 @@ func (p *Parser) Field(t *token.Token) (ast.TableField, *token.Token) {
 		expectType(p.Scan(), token.SgAssign, "'='")
 		val, t = p.Exp(p.Scan())
 	} else {
+		startType := t.Type
 		val, t = p.Exp(t)
 		if t.Type == token.SgAssign {
-			if name, ok := val.(ast.Name); !ok {
+			if name, ok := val.(ast.Name); !ok || startType != token.IDENT {
 				tokenError(t, "")
 			} else {
 				key = name.AstString()

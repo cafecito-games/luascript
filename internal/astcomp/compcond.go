@@ -90,6 +90,9 @@ func isComparison(op ops.Op) bool {
 func (c condJumpCompiler) compareJump(b ast.BinOp) {
 	op := b.Right[0].Op
 	lsrc := c.compileExpNoDestHint(b.Left)
+	if !c.isPureExp(b.Right[0].Operand) {
+		lsrc = c.stable(b.Left, lsrc)
+	}
 	rsrc := c.compileExpNoDestHint(b.Right[0].Operand)
 	not := !c.jumpIf
 	switch op {

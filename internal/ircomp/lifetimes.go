@@ -2,6 +2,7 @@ package ircomp
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -82,18 +83,47 @@ func computeLifetimes(c ir.Code) ir.Code {
 	g := ir.NewGraph(instrs)
 	liveIn, liveOut := g.Liveness(instrs, c.Registers)
 	for b, blk := range g.Blocks {
-		for r := ir.Register(0); r < ir.Register(n); r++ {
-			if liveIn[b].Has(r) {
-				at(r, 2*blk.Start)
+		startPosition := 2 * blk.Start
+		for wordIndex, word := range liveIn[b] {
+			for word != 0 {
+				bit := bits.TrailingZeros64(word)
+				at(ir.Register(wordIndex*64+bit), startPosition)
+				word &= word - 1
 			}
-			if liveOut[b].Has(r) {
-				at(r, 2*blk.End-1)
+		}
+		endPosition := 2*blk.End - 1
+		for wordIndex, word := range liveOut[b] {
+			for word != 0 {
+				bit := bits.TrailingZeros64(word)
+				at(ir.Register(wordIndex*64+bit), endPosition)
+				word &= word - 1
 			}
 		}
 	}
-	first[0], last[0] = 0, 2*len(instrs)-1
+	if n > 0 {
+		first[0], last[0] = 0, 2*len(instrs)-1
+	}
 	for _, r := range c.UpvalueDests {
 		last[r] = -1
+	}
+
+	positionCount := 2 * len(instrs)
+	takeHead := make([]int, positionCount)
+	takeNext := make([]int, n)
+	releaseHead := make([]int, positionCount)
+	releaseNext := make([]int, n)
+	for position := range positionCount {
+		takeHead[position] = -1
+		releaseHead[position] = -1
+	}
+	// Prepending in reverse register order keeps each bucket in ascending register order.
+	for r := n - 1; r >= 0; r-- {
+		if first[r] <= last[r] && first[r] >= 0 && last[r] < positionCount {
+			takeNext[r] = takeHead[first[r]]
+			takeHead[first[r]] = r
+			releaseNext[r] = releaseHead[last[r]]
+			releaseHead[last[r]] = r
+		}
 	}
 
 	out := make([]ir.Instruction, 0, len(instrs)+2*n)
@@ -102,18 +132,14 @@ func computeLifetimes(c ir.Code) ir.Code {
 		out = append(out, instr)
 		outLines = append(outLines, line)
 	}
-	takes := func(pos int) {
-		for r := ir.Register(0); r < ir.Register(n); r++ {
-			if first[r] == pos && last[r] >= pos {
-				emit(ir.TakeRegister{Reg: r}, 0)
-			}
+	takes := func(position int) {
+		for r := takeHead[position]; r >= 0; r = takeNext[r] {
+			emit(ir.TakeRegister{Reg: ir.Register(r)}, 0)
 		}
 	}
-	releases := func(pos int) {
-		for r := ir.Register(0); r < ir.Register(n); r++ {
-			if last[r] == pos && first[r] <= pos {
-				emit(ir.ReleaseRegister{Reg: r}, 0)
-			}
+	releases := func(position int) {
+		for r := releaseHead[position]; r >= 0; r = releaseNext[r] {
+			emit(ir.ReleaseRegister{Reg: ir.Register(r)}, 0)
 		}
 	}
 	for i, instr := range instrs {

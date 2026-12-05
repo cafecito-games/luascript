@@ -2,8 +2,11 @@ package luascript
 
 import (
 	"fmt"
-	"maps"
+	"math"
+	"math/bits"
 	"slices"
+	"strings"
+	"unsafe"
 
 	rt "github.com/cafecito-games/luascript/internal/runtime"
 	"github.com/cafecito-games/luascript/internal/vm"
@@ -47,7 +50,7 @@ func (kind ValueKind) String() string {
 
 // HostCall provides argument inspection and explicit resource charging to host callbacks.
 type HostCall struct {
-	internal *vm.HostCall
+	internal vm.HostCall
 	args     []Value
 }
 
@@ -70,7 +73,7 @@ func (call *HostCall) ArgInt(index int) (int64, error) {
 	if value.kind != KindInt {
 		return 0, fmt.Errorf("argument #%d: expected integer, got %s", index+1, value.kind)
 	}
-	return value.intVal, nil
+	return int64(value.scalar), nil
 }
 
 // ArgString extracts a string argument at zero-based index.
@@ -79,7 +82,7 @@ func (call *HostCall) ArgString(index int) (string, error) {
 	if value.kind != KindString {
 		return "", fmt.Errorf("argument #%d: expected string, got %s", index+1, value.kind)
 	}
-	return value.strVal, nil
+	return value.text, nil
 }
 
 // ArgBool extracts a boolean argument at zero-based index.
@@ -88,7 +91,7 @@ func (call *HostCall) ArgBool(index int) (bool, error) {
 	if value.kind != KindBool {
 		return false, fmt.Errorf("argument #%d: expected boolean, got %s", index+1, value.kind)
 	}
-	return value.boolVal, nil
+	return value.scalar != 0, nil
 }
 
 // ChargeExecution charges metered execution units for host-side work.
@@ -104,20 +107,21 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 // HostFunc is a Go function callable from Lua scripts inside a bounded VM.
 type HostFunc func(call *HostCall) ([]Value, error)
 
+type frozenTableData struct {
+	fields      map[string]Value
+	keys        []rt.Value
+	nonNilCount int
+}
+
 // Value is a detached, immutable Go representation of a Lua value crossing the
 // host/guest boundary. Tables and lists are materialized freshly per call so no
 // mutable Lua state can leak across executions.
 type Value struct {
-	kind     ValueKind
-	boolVal  bool
-	intVal   int64
-	floatVal float64
-	strVal   string
-	tableVal map[string]Value
-	listVal  []Value
-	frozen   bool
-	funcName string
-	funcVal  HostFunc
+	kind   ValueKind
+	frozen bool
+	scalar uint64
+	text   string
+	ref    any
 }
 
 // Nil returns a Lua nil value.
@@ -127,48 +131,71 @@ func Nil() Value {
 
 // Bool returns a Lua boolean value.
 func Bool(value bool) Value {
-	return Value{kind: KindBool, boolVal: value}
+	var bits uint64
+	if value {
+		bits = 1
+	}
+	return Value{kind: KindBool, scalar: bits}
 }
 
 // Int returns a Lua 64-bit integer value.
 func Int(value int64) Value {
-	return Value{kind: KindInt, intVal: value}
+	return Value{kind: KindInt, scalar: uint64(value)}
 }
 
 // Float returns a Lua 64-bit floating-point value.
 func Float(value float64) Value {
-	return Value{kind: KindFloat, floatVal: value}
+	return Value{kind: KindFloat, scalar: math.Float64bits(value)}
 }
 
 // String returns a Lua string value.
 func String(value string) Value {
-	return Value{kind: KindString, strVal: value}
+	return Value{kind: KindString, text: value}
 }
 
 // Table returns a detached Lua table initialized from string-keyed entries.
 func Table(fields map[string]Value) Value {
-	return Value{kind: KindTable, tableVal: fields}
+	return Value{kind: KindTable, ref: fields}
 }
 
 // FrozenTable returns a read-only Lua table initialized from string-keyed entries.
 // Any attempt by Lua code to mutate a frozen table raises a runtime error.
+// Callers must not mutate fields after passing it to FrozenTable.
 func FrozenTable(fields map[string]Value) Value {
-	return Value{kind: KindTable, tableVal: fields, frozen: true}
+	if len(fields) == 0 {
+		return Value{kind: KindTable, ref: fields, frozen: true}
+	}
+	keys := make([]rt.Value, 0, len(fields))
+	nonNilCount := 0
+	for key, val := range fields {
+		keys = append(keys, rt.StringValue(key))
+		if !val.marshalsAsNil() {
+			nonNilCount++
+		}
+	}
+	slices.SortFunc(keys, func(left, right rt.Value) int {
+		return strings.Compare(left.AsString(), right.AsString())
+	})
+	return Value{
+		kind:   KindTable,
+		ref:    &frozenTableData{fields: fields, keys: keys, nonNilCount: nonNilCount},
+		frozen: true,
+	}
 }
 
 // List returns a detached 1-indexed Lua sequence table initialized from items.
 func List(items []Value) Value {
-	return Value{kind: KindList, listVal: items}
+	return Value{kind: KindList, ref: items}
 }
 
 // FrozenList returns a read-only 1-indexed Lua sequence table initialized from items.
 func FrozenList(items []Value) Value {
-	return Value{kind: KindList, listVal: items, frozen: true}
+	return Value{kind: KindList, ref: items, frozen: true}
 }
 
 // Func wraps a Go HostFunc so Lua scripts can call it.
 func Func(name string, callback HostFunc) Value {
-	return Value{kind: KindFunc, funcName: name, funcVal: callback}
+	return Value{kind: KindFunc, text: name, ref: callback}
 }
 
 // Kind returns the Lua type of the value.
@@ -181,12 +208,23 @@ func (value Value) IsNil() bool {
 	return value.kind == KindNil
 }
 
+func (value Value) marshalsAsNil() bool {
+	if value.kind == KindNil {
+		return true
+	}
+	if value.kind == KindFunc {
+		callback, _ := value.ref.(HostFunc)
+		return callback == nil
+	}
+	return false
+}
+
 // AsBool returns the boolean value and true if value is KindBool.
 func (value Value) AsBool() (bool, bool) {
 	if value.kind != KindBool {
 		return false, false
 	}
-	return value.boolVal, true
+	return value.scalar != 0, true
 }
 
 // AsInt returns the int64 value and true if value is KindInt.
@@ -194,16 +232,16 @@ func (value Value) AsInt() (int64, bool) {
 	if value.kind != KindInt {
 		return 0, false
 	}
-	return value.intVal, true
+	return int64(value.scalar), true
 }
 
 // AsFloat returns the float64 value (widening KindInt if needed) and true if numeric.
 func (value Value) AsFloat() (float64, bool) {
 	switch value.kind {
 	case KindFloat:
-		return value.floatVal, true
+		return math.Float64frombits(value.scalar), true
 	case KindInt:
-		return float64(value.intVal), true
+		return float64(int64(value.scalar)), true
 	default:
 		return 0, false
 	}
@@ -214,7 +252,7 @@ func (value Value) AsString() (string, bool) {
 	if value.kind != KindString {
 		return "", false
 	}
-	return value.strVal, true
+	return value.text, true
 }
 
 // AsTable returns the string-keyed entries and true if value is KindTable.
@@ -222,7 +260,14 @@ func (value Value) AsTable() (map[string]Value, bool) {
 	if value.kind != KindTable {
 		return nil, false
 	}
-	return value.tableVal, true
+	switch data := value.ref.(type) {
+	case *frozenTableData:
+		return data.fields, true
+	case map[string]Value:
+		return data, true
+	default:
+		return nil, true
+	}
 }
 
 // AsList returns the sequence elements and true if value is KindList.
@@ -230,13 +275,16 @@ func (value Value) AsList() ([]Value, bool) {
 	if value.kind != KindList {
 		return nil, false
 	}
-	return value.listVal, true
+	items, _ := value.ref.([]Value)
+	return items, true
 }
 
 type valueBridge struct {
-	machine       *vm.Machine
-	strict        bool
-	argumentError *HostArgumentError
+	machine             *vm.Machine
+	strict              bool
+	argumentError       *HostArgumentError
+	secondArgumentError *HostArgumentError
+	results             []Value
 }
 
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, error) {
@@ -248,77 +296,186 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 	case KindNil:
 		return rt.NilValue, nil
 	case KindBool:
-		return rt.BoolValue(value.boolVal), nil
+		return rt.BoolValue(value.scalar != 0), nil
 	case KindInt:
-		return rt.IntValue(value.intVal), nil
+		return rt.IntValue(int64(value.scalar)), nil
 	case KindFloat:
-		return rt.FloatValue(value.floatVal), nil
+		return rt.FloatValue(math.Float64frombits(value.scalar)), nil
 	case KindString:
-		runtimeInstance.RequireBytes(len(value.strVal))
-		return rt.StringValue(value.strVal), nil
+		runtimeInstance.RequireBytes(len(value.text))
+		return rt.StringValue(value.text), nil
 	case KindTable:
-		table := runtimeInstance.NewTable()
-		// Sort keys so table layout and nested object IDs are 100% deterministic.
-		keys := slices.Sorted(maps.Keys(value.tableVal))
-		for _, key := range keys {
-			entry, err := bridge.toRuntimeValue(value.tableVal[key], depth+1)
-			if err != nil {
-				return rt.NilValue, err
+		if frozen, ok := value.ref.(*frozenTableData); ok {
+			vm.EnsureTableCapacityBudget(runtimeInstance, 0, frozen.nonNilCount)
+			table := runtimeInstance.NewTableWithCapacity(0, frozen.nonNilCount)
+			for _, key := range frozen.keys {
+				keyName := key.AsString()
+				entry, err := bridge.toRuntimeValue(frozen.fields[keyName], depth+1)
+				if err != nil {
+					return rt.NilValue, err
+				}
+				if !entry.IsNil() {
+					runtimeInstance.RequireBytes(len(keyName))
+				}
+				runtimeInstance.SetTable(table, key, entry)
 			}
-			runtimeInstance.SetTable(table, rt.StringValue(key), entry)
+			table.Freeze()
+			return rt.TableValue(table), nil
+		}
+		fields, _ := value.ref.(map[string]Value)
+		if unusedMem := runtimeInstance.UnusedMem(); unusedMem > 0 && rt.TableHeaderSize >= unusedMem {
+			runtimeInstance.RequireMem(rt.TableHeaderSize)
+		}
+		if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(fields)) >= unusedCPU {
+			runtimeInstance.RequireCPU(unusedCPU)
+		}
+		nonNilCount := countNonNilFields(fields)
+		vm.EnsureTableCapacityBudget(runtimeInstance, 0, nonNilCount)
+		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
+		if len(fields) > 0 {
+			// Sort keys so table layout and nested object IDs are 100% deterministic.
+			var keyBuffer [16]string
+			keys := keyBuffer[:0]
+			if len(fields) > len(keyBuffer) {
+				keys = make([]string, 0, len(fields))
+			}
+			for key := range fields {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			for _, key := range keys {
+				entry, err := bridge.toRuntimeValue(fields[key], depth+1)
+				if err != nil {
+					return rt.NilValue, err
+				}
+				if !entry.IsNil() {
+					runtimeInstance.RequireBytes(len(key))
+				}
+				runtimeInstance.SetTable(table, rt.StringValue(key), entry)
+			}
 		}
 		if value.frozen {
 			table.Freeze()
 		}
 		return rt.TableValue(table), nil
 	case KindList:
-		table := runtimeInstance.NewTable()
-		for idx, item := range value.listVal {
+		items, _ := value.ref.([]Value)
+		var table *rt.Table
+		unusedCPU := runtimeInstance.UnusedCPU()
+		if len(items) > 0 && (unusedCPU == 0 || uint64(len(items)) < unusedCPU) {
+			denseLength := 0
+			for denseLength < len(items) && !items[denseLength].marshalsAsNil() {
+				denseLength++
+			}
+			hasSparseTail := false
+			for index := denseLength; index < len(items); index++ {
+				if !items[index].marshalsAsNil() {
+					hasSparseTail = true
+					break
+				}
+			}
+			if denseLength > 0 && !hasSparseTail {
+				capacity := denseLength
+				if !value.frozen {
+					// Match the runtime's power-of-two array sizing so appending to a mutable
+					// list does not trigger an oversized non-power-of-two reallocation.
+					capacity = max(4, 1<<bits.Len(uint(denseLength-1)))
+				}
+				vm.EnsureTableCapacityBudget(runtimeInstance, capacity, 0)
+				table = runtimeInstance.NewTableWithCapacity(capacity, 0)
+			}
+		}
+		if table == nil {
+			table = runtimeInstance.NewTable()
+		}
+		for index, item := range items {
 			entry, err := bridge.toRuntimeValue(item, depth+1)
 			if err != nil {
 				return rt.NilValue, err
 			}
-			runtimeInstance.SetTable(table, rt.IntValue(int64(idx+1)), entry)
+			runtimeInstance.SetTable(table, rt.IntValue(int64(index+1)), entry)
 		}
 		if value.frozen {
 			table.Freeze()
 		}
 		return rt.TableValue(table), nil
 	case KindFunc:
-		if value.funcVal == nil {
+		callback, _ := value.ref.(HostFunc)
+		if callback == nil {
 			return rt.NilValue, nil
 		}
-		callback := value.funcVal
-		goFunction := bridge.machine.NewHostFunction(value.funcName, func(call *vm.HostCall) ([]rt.Value, error) {
-			rawArgs := call.Arguments()
-			goArgs := make([]Value, len(rawArgs))
-			decoder := newValueDecoder(bridge.strict)
-			for idx, rawArg := range rawArgs {
-				converted, err := decoder.convert(rawArg, 0)
-				if err != nil {
-					if bridge.strict && bridge.argumentError == nil {
-						bridge.argumentError = &HostArgumentError{Function: value.funcName, Index: idx + 1, Err: err}
-					}
-					return nil, err
+		functionName := value.text
+		goFunction := bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					bridge.machine.CaptureUsage()
+					panic(recovered)
 				}
-				goArgs[idx] = converted
+			}()
+			rawArgs := continuation.Etc()
+			var goArgs []Value
+			if len(rawArgs) > 0 {
+				goArgs = make([]Value, len(rawArgs))
+				decoder := newValueDecoder(thread.Runtime, bridge.strict)
+				for index, rawArg := range rawArgs {
+					converted, err := decoder.convert(rawArg, 0)
+					if err != nil {
+						if bridge.strict {
+							caught := isInsideProtectedCall(continuation)
+							argErr := &HostArgumentError{
+								Function: functionName,
+								Index:    index + 1,
+								Err:      err,
+								Caught:   caught,
+							}
+							if bridge.argumentError == nil {
+								bridge.argumentError = argErr
+								if !caught {
+									bridge.machine.MarkPendingArgError()
+								}
+							} else if bridge.secondArgumentError == nil {
+								bridge.secondArgumentError = argErr
+							}
+						}
+						return nil, err
+					}
+					goArgs[index] = converted
+				}
 			}
-			results, err := callback(&HostCall{
-				internal: call,
+			hostCall := HostCall{
+				internal: vm.NewHostCall(thread.Runtime, rawArgs),
 				args:     goArgs,
-			})
+			}
+			results, err := callback(&hostCall)
 			if err != nil {
 				return nil, err
 			}
-			rawResults := make([]rt.Value, len(results))
-			for idx, res := range results {
-				converted, err := bridge.toRuntimeValue(res, 0)
+			switch len(results) {
+			case 0:
+				return continuation.Next(), nil
+			case 1:
+				converted, err := bridge.toRuntimeValue(results[0], 0)
 				if err != nil {
 					return nil, err
 				}
-				rawResults[idx] = converted
+				return continuation.PushingNext1(thread.Runtime, converted), nil
+			default:
+				var rawBuffer [4]rt.Value
+				rawResults := rawBuffer[:0]
+				if len(results) > len(rawBuffer) {
+					rawResults = make([]rt.Value, 0, len(results))
+				}
+				for _, resultValue := range results {
+					converted, err := bridge.toRuntimeValue(resultValue, 0)
+					if err != nil {
+						return nil, err
+					}
+					rawResults = append(rawResults, converted)
+				}
+				next := continuation.Next()
+				next.PushEtc(thread.Runtime, rawResults)
+				return next, nil
 			}
-			return rawResults, nil
 		})
 		return rt.FunctionValue(goFunction), nil
 	default:
@@ -326,18 +483,59 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 	}
 }
 
-type valueDecoder struct {
-	seen map[*rt.Table]struct{}
-}
+const (
+	decodedTableHeaderBytes uint64 = 64
+	decodedValueSizeBytes          = uint64(unsafe.Sizeof(Value{}))
+	decodedEntryOverhead    uint64 = 48
+)
 
-func newValueDecoder(strict bool) valueDecoder {
-	if strict {
-		return valueDecoder{seen: make(map[*rt.Table]struct{})}
+var metatableNameKey = rt.StringValue("__name")
+
+func countNonNilFields(fields map[string]Value) int {
+	count := 0
+	for _, value := range fields {
+		if !value.marshalsAsNil() {
+			count++
+		}
 	}
-	return valueDecoder{}
+	return count
 }
 
-func (decoder valueDecoder) convert(value rt.Value, depth int) (Value, error) {
+type valueDecoder struct {
+	runtime *rt.Runtime
+	strict  bool
+	seen    map[*rt.Table]struct{}
+	active  map[*rt.Table]struct{}
+}
+
+func newValueDecoder(runtimeInstance *rt.Runtime, strict bool) valueDecoder {
+	return valueDecoder{
+		runtime: runtimeInstance,
+		strict:  strict,
+	}
+}
+
+func (decoder *valueDecoder) chargeTable() {
+	if decoder.runtime == nil {
+		return
+	}
+	decoder.runtime.RequireCPU(1)
+	decoder.runtime.RequireMem(decodedTableHeaderBytes)
+}
+
+func (decoder *valueDecoder) chargeEntry(extraKeyBytes int) {
+	if decoder.runtime == nil {
+		return
+	}
+	decoder.runtime.RequireCPU(1)
+	bytes := decodedValueSizeBytes + decodedEntryOverhead
+	if extraKeyBytes > 0 {
+		bytes += uint64(extraKeyBytes)
+	}
+	decoder.runtime.RequireMem(bytes)
+}
+
+func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 	if depth > vm.MaxValueDepth() {
 		return Value{}, ErrNestingTooDeep
 	}
@@ -354,33 +552,135 @@ func (decoder valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 		return String(value.AsString()), nil
 	case rt.TableType:
 		table := value.AsTable()
-		if decoder.seen != nil {
+		if decoder.strict {
 			return decoder.strictTable(table, depth)
 		}
-		fields := make(map[string]Value)
-		key, val, ok := table.Next(rt.NilValue)
-		for ok && !key.IsNil() {
-			converted, err := decoder.convert(val, depth+1)
-			if err != nil {
-				return Value{}, err
-			}
-			keyStr, _ := key.ToString()
-			fields[keyStr] = converted
-			key, val, ok = table.Next(key)
-		}
-		return Table(fields), nil
+		return decoder.looseTable(table, depth)
 	default:
-		if decoder.seen != nil {
+		if decoder.strict {
 			return Value{}, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
 		}
 		return Nil(), nil
 	}
 }
 
-func (decoder valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {
+func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, error) {
+	if decoder.active == nil {
+		decoder.active = make(map[*rt.Table]struct{})
+	}
+	if _, cyclic := decoder.active[table]; cyclic {
+		return Value{}, fmt.Errorf("%w: cyclic table", ErrUnsupportedValue)
+	}
+	decoder.chargeTable()
+	decoder.active[table] = struct{}{}
+	defer delete(decoder.active, table)
+
+	fields := make(map[string]Value)
+	for key, val, ok := table.Next(rt.NilValue); ok && !key.IsNil(); key, val, ok = table.Next(key) {
+		decoder.chargeEntry(0)
+		converted, err := decoder.convert(val, depth+1)
+		if err != nil {
+			return Value{}, err
+		}
+		keyString, extraBytes, err := decoder.formatLooseKey(key)
+		if err != nil {
+			return Value{}, err
+		}
+		if extraBytes > 0 && decoder.runtime != nil {
+			decoder.runtime.RequireBytes(extraBytes)
+		}
+		fields[keyString] = converted
+	}
+	return Table(fields), nil
+}
+
+func (decoder *valueDecoder) formatLooseKey(key rt.Value) (string, int, error) {
+	switch key.Type() {
+	case rt.StringType:
+		return key.AsString(), 0, nil
+	case rt.TableType, rt.UserDataType:
+		nameBytes, err := validateMetatableNameChain(key)
+		if err != nil {
+			return "", 0, err
+		}
+		if nameBytes > 0 && decoder.runtime != nil {
+			decoder.runtime.RequireBytes(nameBytes)
+		}
+		formatted, _ := key.ToString()
+		extra := max(len(formatted)-nameBytes, 0)
+		return formatted, extra, nil
+	default:
+		formatted, _ := key.ToString()
+		return formatted, len(formatted), nil
+	}
+}
+
+func validateMetatableNameChain(value rt.Value) (int, error) {
+	var visitedTables map[*rt.Table]struct{}
+	var visitedUserData map[*rt.UserData]struct{}
+	current := value
+	for depth := 0; depth <= vm.MaxValueDepth(); depth++ {
+		var meta *rt.Table
+		switch current.Type() {
+		case rt.TableType:
+			table := current.AsTable()
+			if visitedTables == nil {
+				visitedTables = make(map[*rt.Table]struct{}, 4)
+			}
+			if _, seen := visitedTables[table]; seen {
+				return 0, fmt.Errorf("%w: cyclic metatable __name", ErrUnsupportedValue)
+			}
+			visitedTables[table] = struct{}{}
+			meta = table.Metatable()
+		case rt.UserDataType:
+			userData := current.AsUserData()
+			if visitedUserData == nil {
+				visitedUserData = make(map[*rt.UserData]struct{}, 4)
+			}
+			if _, seen := visitedUserData[userData]; seen {
+				return 0, fmt.Errorf("%w: cyclic metatable __name", ErrUnsupportedValue)
+			}
+			visitedUserData[userData] = struct{}{}
+			meta = userData.Metatable()
+		case rt.StringType:
+			return len(current.AsString()), nil
+		default:
+			return 0, nil
+		}
+		if meta == nil {
+			return 0, nil
+		}
+		nameValue := rt.RawGet(meta, metatableNameKey)
+		if nameValue.IsNil() {
+			return 0, nil
+		}
+		current = nameValue
+	}
+	return 0, ErrNestingTooDeep
+}
+
+func isInsideProtectedCall(continuation rt.Cont) bool {
+	for current := continuation.Parent(); current != nil; current = current.Parent() {
+		switch current.(type) {
+		case *rt.LuaCont, *rt.GoCont:
+			continue
+		}
+		info := current.DebugInfo()
+		if info != nil && info.Source == "[Go]" && info.CurrentLine == 0 && (info.Name == "pcall" || info.Name == "xpcall") {
+			return true
+		}
+	}
+	return false
+}
+
+func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {
+	if decoder.seen == nil {
+		decoder.seen = make(map[*rt.Table]struct{})
+	}
 	if _, seen := decoder.seen[table]; seen {
 		return Value{}, fmt.Errorf("%w: cyclic or shared table", ErrUnsupportedValue)
 	}
+	decoder.chargeTable()
 	decoder.seen[table] = struct{}{}
 
 	var fields map[string]Value
@@ -392,6 +692,7 @@ func (decoder valueDecoder) strictTable(table *rt.Table, depth int) (Value, erro
 			if items != nil {
 				return Value{}, fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
 			}
+			decoder.chargeEntry(0)
 			if fields == nil {
 				fields = make(map[string]Value)
 			}
@@ -408,6 +709,7 @@ func (decoder valueDecoder) strictTable(table *rt.Table, depth int) (Value, erro
 			if index < 1 {
 				return Value{}, fmt.Errorf("%w: table index %d must be positive", ErrUnsupportedValue, index)
 			}
+			decoder.chargeEntry(0)
 			if items == nil {
 				items = make(map[int64]Value)
 			}

@@ -26,6 +26,7 @@ func (ic instrCompiler) Emit(opcode code.Opcode) {
 
 func (ic instrCompiler) EmitJump(opcode code.Opcode, lbl code.Label) {
 	ic.builder.EmitJump(opcode, lbl, ic.line)
+	ic.atEntry = false
 }
 
 // ProcessCombineInstr compiles a Combine instruction.
@@ -66,6 +67,7 @@ func (ic instrCompiler) ProcessTransformInstr(t ir.Transform) {
 	dst, src := ic.codeReg(t.Dst), ic.codeReg(t.Src)
 	if t.Op == ops.OpId && dst == src {
 		// A move between two IR registers given the same slot does nothing.
+		ic.atEntry = false
 		return
 	}
 	ic.Emit(code.Transform(codeOp, dst, src))
@@ -73,7 +75,7 @@ func (ic instrCompiler) ProcessTransformInstr(t ir.Transform) {
 
 // ProcessLoadInstr compiles a Load instruction.
 func (ic instrCompiler) ProcessLoadInstr(l ir.Load) {
-	dst, box := ic.codeReg(l.Dst), ic.codeReg(l.Box)
+	dst := ic.codeReg(l.Dst)
 	if up, isUp := ic.upvalueOf[l.Box]; isUp && ic.atEntry && ic.registers[l.Box].IsFixed {
 		// A load of a fixed upvalue at the function's entry, before anything
 		// but the parameters' recv: the frame does it when it is made, so no
@@ -81,7 +83,7 @@ func (ic instrCompiler) ProcessLoadInstr(l ir.Load) {
 		ic.entryLoads = append(ic.entryLoads, code.EntryLoad{Up: uint8(up), Reg: dst.Idx()})
 		return
 	}
-	ic.Emit(code.Load(dst, box))
+	ic.Emit(code.Load(dst, ic.codeReg(l.Box)))
 }
 
 // ProcessStoreInstr compiles a Store instruction.
@@ -306,16 +308,16 @@ func (ic instrCompiler) ProcessReceiveEtcInstr(r ir.ReceiveEtc) {
 
 // ProcessEtcLookupInstr compiles a EtcLookup instruction.
 func (ic instrCompiler) ProcessEtcLookupInstr(l ir.EtcLookup) {
-	if l.Idx < 0 || l.Idx >= 256 {
-		panic("Etc lookup index out of range")
+	if l.Idx < 0 || l.Idx > math.MaxUint8 {
+		panic(&CompilationPanic{msg: ErrEtcLookupIndexOutOfRange.Error(), err: ErrEtcLookupIndexOutOfRange})
 	}
 	ic.Emit(code.LoadEtcLookup(ic.codeReg(l.Dst), ic.codeReg(l.Etc), l.Idx))
 }
 
 // ProcessFillTableInstr compiles a FillTable instruction.
 func (ic instrCompiler) ProcessFillTableInstr(f ir.FillTable) {
-	if f.Idx < 0 || f.Idx >= 256 {
-		panic("Fill table index out of range")
+	if f.Idx < 0 || f.Idx > math.MaxUint8 {
+		panic(&CompilationPanic{msg: ErrFillTableIndexOutOfRange.Error(), err: ErrFillTableIndexOutOfRange})
 	}
 	ic.Emit(code.FillTable(ic.codeReg(f.Dst), ic.codeReg(f.Etc), f.Idx))
 }
@@ -357,6 +359,7 @@ func (ic instrCompiler) ProcessReleaseRegisterInstr(r ir.ReleaseRegister) {
 
 func (ic instrCompiler) ProcessDeclareLabelInstr(l ir.DeclareLabel) {
 	ic.builder.EmitLabel(code.Label(l.Label))
+	ic.atEntry = false
 }
 
 type regAllocation struct {
@@ -446,7 +449,12 @@ func allocReg(regs []int) ([]int, uint8) {
 
 // ErrNotEnoughRegisters is the cause of a compilation error when a function
 // needs more registers than an opcode can name.
-var ErrNotEnoughRegisters = errors.New("not enough registers")
+var (
+	ErrNotEnoughRegisters       = errors.New("not enough registers")
+	ErrTooManyUpvalues          = errors.New("too many upvalues")
+	ErrEtcLookupIndexOutOfRange = errors.New("vararg lookup index out of range")
+	ErrFillTableIndexOutOfRange = errors.New("table constructor tail index out of range")
+)
 
 type CompilationPanic struct {
 	msg  string
@@ -476,10 +484,11 @@ func (p *CompilationPanic) Message() string {
 }
 
 func (p *CompilationPanic) Error() string {
+	message := p.Message()
 	if p.line > 0 {
-		return fmt.Sprintf("%s (around line %d)", p.msg, p.line)
+		return fmt.Sprintf("%s (around line %d)", message, p.line)
 	}
-	return p.msg
+	return message
 }
 
 func notEnoughRegisters() *CompilationPanic {

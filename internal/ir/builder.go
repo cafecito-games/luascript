@@ -34,7 +34,7 @@ type CodeBuilder struct {
 func NewCodeBuilder(chunkName string, constantPool *ConstantPool) *CodeBuilder {
 	return &CodeBuilder{
 		chunkName:    chunkName,
-		context:      lexicalContext{}.pushNew(),
+		context:      newLexicalContext(),
 		constantPool: constantPool,
 	}
 }
@@ -42,7 +42,7 @@ func NewCodeBuilder(chunkName string, constantPool *ConstantPool) *CodeBuilder {
 func (c *CodeBuilder) NewChild(chunkName string) *CodeBuilder {
 	return &CodeBuilder{
 		chunkName:    chunkName,
-		context:      lexicalContext{}.pushNew(),
+		context:      newLexicalContext(),
 		constantPool: c.constantPool,
 		parent:       c,
 	}
@@ -117,16 +117,24 @@ func (c *CodeBuilder) EmitLabelNoLine(lbl Label) error {
 }
 
 func (c *CodeBuilder) GetRegister(name Name) (Register, bool) {
-	return c.getRegister(name, 0)
+	reg, result := c.getRegister(name, 0)
+	return reg, result == regFound
 }
 
-func (c *CodeBuilder) getRegister(name Name, tags uint) (reg Register, ok bool) {
-	reg, ok = c.context.getRegister(name, tags)
-	if ok || c.parent == nil {
-		return
+// GetLocalRegister looks up name in the current function's lexical context
+// without capturing from enclosing functions.
+func (c *CodeBuilder) GetLocalRegister(name Name) (Register, bool) {
+	reg, result := c.context.getRegister(name, 0)
+	return reg, result == regFound
+}
+
+func (c *CodeBuilder) getRegister(name Name, tags uint) (Register, regLookupResult) {
+	reg, result := c.context.getRegister(name, tags)
+	if result != regNotFound || c.parent == nil {
+		return reg, result
 	}
-	reg, ok = c.parent.getRegister(name, regHasUpvalue)
-	if ok {
+	reg, result = c.parent.getRegister(name, regHasUpvalue)
+	if result == regFound {
 		isConstant := c.parent.IsConstantReg(reg)
 		c.parent.registers[reg].IsCell = true
 		c.upvalues = append(c.upvalues, reg)
@@ -137,7 +145,7 @@ func (c *CodeBuilder) getRegister(name Name, tags uint) (reg Register, ok bool) 
 		c.registers[reg].IsConstant = isConstant
 		c.context.addToRoot(name, reg)
 	}
-	return
+	return reg, result
 }
 
 func (c *CodeBuilder) GetFreeRegister() Register {
@@ -147,45 +155,44 @@ func (c *CodeBuilder) GetFreeRegister() Register {
 }
 
 func (c *CodeBuilder) PushContext() {
-	c.context = c.context.pushNew()
+	c.context.pushNew()
 }
 
 func (c *CodeBuilder) PopContext() {
-	context, top := c.context.pop()
-	if top.reg == nil {
-		panic("Cannot pop empty context")
+	prevHeight, oldHeight, clearedRegs := c.context.pop()
+	if prevHeight < oldHeight {
+		c.EmitNoLine(TruncateCloseStack{Height: prevHeight})
 	}
-	c.emitTruncate(context.top())
-	c.context = context
-	c.emitClearReg(top)
+	for _, reg := range clearedRegs {
+		c.EmitNoLine(ClearReg{Dst: reg})
+	}
 }
 
 // PoppingEmits reports whether popping the n innermost contexts would emit
 // instructions: closing the to-be-closed variables declared in them, or
 // clearing the registers of their locals that closures capture.
 func (c *CodeBuilder) PoppingEmits(n int) bool {
-	ctx := c.context
-	for ; n > 0; n-- {
-		var top lexicalScope
-		ctx, top = ctx.pop()
-		if top.height > ctx.top().height {
+	if n <= 0 {
+		return false
+	}
+	firstPopped := len(c.context.scopes) - n
+	baseHeight := 0
+	if firstPopped > 0 {
+		baseHeight = c.context.scopes[firstPopped-1].height
+	}
+	if c.context.getHeight() > baseHeight {
+		return true
+	}
+	if c.context.capturedCount == 0 {
+		return false
+	}
+	localStart := c.context.scopes[firstPopped].localStart
+	for i := localStart; i < len(c.context.localEntries); i++ {
+		if c.context.localEntries[i].tags&regHasUpvalue != 0 {
 			return true
-		}
-		for _, tr := range top.regs() {
-			if tr.tags&regHasUpvalue != 0 {
-				return true
-			}
 		}
 	}
 	return false
-}
-
-func (c *CodeBuilder) emitClearReg(m lexicalScope) {
-	for _, tr := range m.regs() {
-		if tr.tags&regHasUpvalue != 0 {
-			c.EmitNoLine(ClearReg{Dst: tr.reg})
-		}
-	}
 }
 
 // PushCloseAction emits a PushCloseStack instruction and updates the current
@@ -202,27 +209,29 @@ func (c *CodeBuilder) HasPendingCloseActions() bool {
 	return c.context.getHeight() > 0
 }
 
-func (c *CodeBuilder) emitTruncate(m lexicalScope) {
-	if m.height < c.context.top().height {
-		c.EmitNoLine(TruncateCloseStack{Height: m.height})
-	}
-}
-
 func (c *CodeBuilder) EmitJump(lblName Name, line int) bool {
-	var (
-		lc  = c.context
-		top lexicalScope
-	)
-	for len(lc) > 0 {
-		lc, top = lc.pop()
-		if lbl, line, ok := top.getLabel(lblName); ok {
-			c.emitTruncate(top)
-			c.Emit(Jump{Label: lbl}, line)
-			return true
-		}
-		c.emitClearReg(top)
+	target, ok := c.context.getLabelWithDepth(lblName)
+	if !ok {
+		return false
 	}
-	return false
+	if c.context.capturedCount > 0 {
+		for depth := len(c.context.scopes) - 1; depth > target.scopeDepth; depth-- {
+			start := c.context.scopes[depth].localStart
+			end := len(c.context.localEntries)
+			if depth+1 < len(c.context.scopes) {
+				end = c.context.scopes[depth+1].localStart
+			}
+			for _, reg := range c.context.capturedRegsInRange(start, end) {
+				c.EmitNoLine(ClearReg{Dst: reg})
+			}
+		}
+	}
+	targetHeight := c.context.scopes[target.scopeDepth].height
+	if targetHeight < c.context.getHeight() {
+		c.EmitNoLine(TruncateCloseStack{Height: targetHeight})
+	}
+	c.Emit(Jump{Label: target.Label}, line)
+	return true
 }
 
 func (c *CodeBuilder) DeclareLocal(name Name, reg Register) {
@@ -242,35 +251,29 @@ func (c *CodeBuilder) SetGlobalWildcard(declType GlobalDeclType) {
 }
 
 // GetGlobalDeclType returns the declaration type for a global variable.
-// Global declarations are combined across nested functions:
-// - A nested function can access globals declared in parent scope
-// - A nested function can also declare additional globals for its own use
-// - Parent's restrictions still apply for names not declared anywhere
+// Per Lua 5.5 §3.3.7, any explicit global declaration in scope (inner or outer
+// function) takes precedence over wildcard declarations; otherwise the
+// innermost wildcard declaration applies.
 func (c *CodeBuilder) GetGlobalDeclType(name Name) GlobalDeclType {
-	declType := c.context.getGlobalDeclType(name)
-
-	// If this context explicitly allows this name, use it
-	if declType.IsDeclared() || c.parent == nil {
-		return declType
+	hasAnyGlobalDecls := false
+	for curr := c; curr != nil; curr = curr.parent {
+		declType, found, hasAny := curr.context.getExplicitGlobalDecl(name)
+		if found {
+			return declType
+		}
+		if hasAny {
+			hasAnyGlobalDecls = true
+		}
 	}
-
-	// Check parent chain for this name
-	parentDeclType := c.parent.GetGlobalDeclType(name)
-
-	// If parent is in legacy mode (no declarations), child's mode takes precedence
-	if parentDeclType.IsLegacy() {
-		return declType
+	for curr := c; curr != nil; curr = curr.parent {
+		if wildcard := curr.context.getWildcardGlobalDecl(); wildcard != NoDeclaredGlobal {
+			return wildcard
+		}
 	}
-
-	// Parent explicitly declares this name - inherit it
-	// If parent doesn't allow it (NoDeclaredGlobal), that restriction applies
-	// unless this context is also in legacy mode
-	if declType.IsLegacy() {
-		return parentDeclType
+	if hasAnyGlobalDecls {
+		return NoDeclaredGlobal
 	}
-
-	// Both have strict mode. Parent's declaration (or restriction) applies.
-	return parentDeclType
+	return MutableGlobal | LegacyGlobal
 }
 
 func (c *CodeBuilder) MarkConstantReg(reg Register) {
@@ -279,6 +282,11 @@ func (c *CodeBuilder) MarkConstantReg(reg Register) {
 
 func (c *CodeBuilder) IsConstantReg(reg Register) bool {
 	return c.registers[reg].IsConstant
+}
+
+// IsLocalReg returns true if reg holds a named local variable.
+func (c *CodeBuilder) IsLocalReg(reg Register) bool {
+	return c.registers[reg].IsLocal
 }
 
 // IsCellReg returns true if reg is a cell register (a local captured by a

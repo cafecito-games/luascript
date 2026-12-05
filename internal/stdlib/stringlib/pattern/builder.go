@@ -14,6 +14,7 @@ type patternBuilder struct {
 	cStack                  []uint64
 	ptn                     string
 	i                       int
+	allowStartAnchor        bool
 	anchorLeft, anchorRight bool
 }
 
@@ -74,7 +75,7 @@ func (pb *patternBuilder) getPatternItem() error {
 	var s byteSet
 	switch b {
 	case '^':
-		if pb.i == 1 {
+		if pb.allowStartAnchor && pb.i == 1 {
 			pb.anchorLeft = true
 			return nil
 		}
@@ -89,8 +90,8 @@ func (pb *patternBuilder) getPatternItem() error {
 		s, err = pb.getCharClass()
 	case '(':
 		pb.ciMax++
-		if pb.ciMax >= 10 {
-			return errInvalidPattern
+		if pb.ciMax > MaxCaptures {
+			return errTooManyCaptures
 		}
 		b, err = pb.next()
 		if err != nil {
@@ -120,7 +121,11 @@ func (pb *patternBuilder) getPatternItem() error {
 		}
 		switch {
 		case c == 'f':
-			s, err := pb.getCharClass()
+			nextByte, err := pb.next()
+			if err != nil || nextByte != '[' {
+				return errors.New("missing '[' after '%f' in pattern")
+			}
+			s, err := pb.getUnion()
 			if err == nil {
 				pb.emit(patternItem{s, ptnFrontier})
 			}

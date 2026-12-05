@@ -348,7 +348,7 @@ func TestParser_ShortExp(t *testing.T) {
 			input: `function(x) end`,
 			want: ast.Function{
 				ParList: ast.ParList{Params: []ast.Name{name("x")}},
-				Body:    ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body:    ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -426,7 +426,7 @@ func TestParser_FunctionDef(t *testing.T) {
 			input: "() end",
 			want: ast.Function{
 				ParList: ast.ParList{},
-				Body:    ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body:    ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -435,7 +435,7 @@ func TestParser_FunctionDef(t *testing.T) {
 			input: "(...) end",
 			want: ast.Function{
 				ParList: ast.ParList{HasDots: true},
-				Body:    ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body:    ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -446,7 +446,7 @@ func TestParser_FunctionDef(t *testing.T) {
 				ParList: ast.ParList{
 					Params: []ast.Name{name("x")},
 				},
-				Body: ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body: ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -457,7 +457,7 @@ func TestParser_FunctionDef(t *testing.T) {
 				ParList: ast.ParList{
 					Params: []ast.Name{name("x"), name("y")},
 				},
-				Body: ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body: ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -469,7 +469,7 @@ func TestParser_FunctionDef(t *testing.T) {
 					Params:  []ast.Name{name("x"), name("y")},
 					HasDots: true,
 				},
-				Body: ast.NewBlockStat(nil, []ast.ExpNode{}),
+				Body: ast.NewBlockStat(nil, nil),
 			},
 			want1: tok(token.EOF, ""),
 		},
@@ -1121,7 +1121,7 @@ func TestParser_FunctionStat(t *testing.T) {
 				Dest: []ast.Var{name("foo")},
 				Src: []ast.ExpNode{ast.Function{
 					Name: "foo",
-					Body: ast.BlockStat{Return: []ast.ExpNode{}},
+					Body: ast.BlockStat{},
 				}},
 			},
 			want1: tok(token.EOF, ""),
@@ -1140,7 +1140,7 @@ func TestParser_FunctionStat(t *testing.T) {
 					}},
 				Src: []ast.ExpNode{ast.Function{
 					Name: "baz",
-					Body: ast.BlockStat{Return: []ast.ExpNode{}},
+					Body: ast.BlockStat{},
 				}},
 			},
 			want1: tok(token.EOF, ""),
@@ -1157,7 +1157,7 @@ func TestParser_FunctionStat(t *testing.T) {
 				Src: []ast.ExpNode{ast.Function{
 					Name:    "bark",
 					ParList: ast.ParList{Params: []ast.Name{name("self"), name("at")}},
-					Body:    ast.BlockStat{Return: []ast.ExpNode{}},
+					Body:    ast.BlockStat{},
 				}},
 			},
 			want1: tok(token.EOF, ""),
@@ -1282,7 +1282,7 @@ func TestParser_Stat(t *testing.T) {
 				Dest: []ast.Var{name("foo")},
 				Src: []ast.ExpNode{ast.Function{
 					Name: "foo",
-					Body: ast.BlockStat{Return: []ast.ExpNode{}},
+					Body: ast.BlockStat{},
 				}},
 			},
 			want1: tok(token.EOF, ""),
@@ -1437,7 +1437,7 @@ func TestParser_Global(t *testing.T) {
 				Name: name("foo"),
 				Function: ast.Function{
 					Name: "foo",
-					Body: ast.BlockStat{Return: []ast.ExpNode{}},
+					Body: ast.BlockStat{},
 				},
 			},
 			want1: tok(token.EOF, ""),
@@ -1575,5 +1575,84 @@ func TestError_Error(t *testing.T) {
 				t.Errorf("Error.Error() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParenthesizedSyntaxRules(t *testing.T) {
+	t.Run("parenthesized etc adjusts to single value", func(t *testing.T) {
+		exp, err := ParseExp(scanner.New("test", []byte("(...)")))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := exp.(ast.BEtc); !ok {
+			t.Fatalf("expected ast.BEtc, got %T", exp)
+		}
+		if _, isTail := exp.(ast.TailExpNode); isTail {
+			t.Fatalf("parenthesized (...) must not implement TailExpNode")
+		}
+	})
+
+	invalid := []string{
+		"(x) = 1",
+		"((x)) = 1",
+		"a, (x) = 1, 2",
+		"(t.k) = 1",
+		"(t[1]) = 1",
+		"a, (t.k) = 1, 2",
+		"local t = { (x) = 1 }",
+		"local t = { ((x)) = 1 }",
+	}
+	for _, src := range invalid {
+		t.Run("reject "+src, func(t *testing.T) {
+			if _, err := ParseChunk(scanner.New("test", []byte(src))); err == nil {
+				t.Fatalf("expected syntax error for %q, got nil", src)
+			}
+		})
+	}
+
+	valid := []string{
+		"(t).k = 1",
+		"(t)[1] = 1",
+		"(f()).k = 1",
+		"(f)()",
+		"local t = { [(x)] = 1, (x), y = 2 }",
+	}
+	for _, src := range valid {
+		t.Run("accept "+src, func(t *testing.T) {
+			if _, err := ParseChunk(scanner.New("test", []byte(src))); err != nil {
+				t.Fatalf("unexpected error for %q: %v", src, err)
+			}
+		})
+	}
+}
+
+func TestIfUnexpectedCloserErrorReportsCloserToken(t *testing.T) {
+	_, err := ParseChunk(scanner.New("test", []byte("if true then\n  x = 1\nuntil")))
+	if err == nil {
+		t.Fatal("expected parse error")
+	}
+	parseErr, ok := err.(Error)
+	if !ok {
+		t.Fatalf("expected parsing.Error, got %T", err)
+	}
+	if parseErr.Got == nil || string(parseErr.Got.Lit) != "until" || parseErr.Got.Line != 3 {
+		t.Fatalf("expected error near 'until' on line 3, got %v", parseErr)
+	}
+}
+
+func TestPowerOpRecordsOperatorTokenLocation(t *testing.T) {
+	exp, err := ParseExp(scanner.New("test", []byte("2\n^\n3")))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	binOp, ok := exp.(*ast.BinOp)
+	if !ok {
+		t.Fatalf("expected *ast.BinOp, got %T", exp)
+	}
+	if len(binOp.Right) != 1 || binOp.Right[0].Op != ops.OpPow {
+		t.Fatalf("expected single OpPow, got %+v", binOp.Right)
+	}
+	if gotLine := binOp.StartPos().Line; gotLine != 2 {
+		t.Fatalf("expected '^' operator on line 2, got line %d", gotLine)
 	}
 }
