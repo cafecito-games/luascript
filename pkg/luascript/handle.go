@@ -222,7 +222,7 @@ func (bridge *valueBridge) buildHandleMethodTable(handleType *HandleType) *rt.Ta
 	methodTable := runtimeInstance.NewTableWithCapacity(0, len(handleType.methods))
 	for _, method := range handleType.methods {
 		functionName := handleType.name + "." + method.name
-		goFunction := bridge.newHostGoFunction(functionName, method.callback)
+		goFunction := bridge.newHostGoFunctionWithReceiver(functionName, method.callback, handleType)
 		runtimeInstance.RequireBytes(len(method.name))
 		runtimeInstance.SetTable(methodTable, rt.StringValue(method.name), rt.FunctionValue(goFunction))
 	}
@@ -261,7 +261,7 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
 		if methodTable != nil {
-			if methodValue := methodTable.Get(rawKey); !methodValue.IsNil() {
+			if methodValue := thread.TableGet(methodTable, rawKey); !methodValue.IsNil() {
 				return continuation.PushingNext1(thread.Runtime, methodValue), nil
 			}
 		}

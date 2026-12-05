@@ -88,18 +88,10 @@ type HostCall struct {
 // Receiver returns the underlying Go value of the receiver handle for a handle
 // index callback or handle method call, or nil if no handle receiver is present.
 func (call *HostCall) Receiver() any {
-	if call == nil {
+	if call == nil || call.receiver == nil {
 		return nil
 	}
-	if call.receiver != nil {
-		return call.receiver.value
-	}
-	if len(call.args) > 0 {
-		if handle, ok := call.args[0].AsHandle(); ok {
-			return handle.Value
-		}
-	}
-	return nil
+	return call.receiver.value
 }
 
 // Args returns a detached copy of all arguments passed from Lua to the host function.
@@ -638,6 +630,10 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 }
 
 func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostFunc) *rt.GoFunction {
+	return bridge.newHostGoFunctionWithReceiver(functionName, callback, nil)
+}
+
+func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, callback HostFunc, receiverType *HandleType) *rt.GoFunction {
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall HostCall
 		defer func() {
@@ -690,9 +686,16 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 				goArgs[index] = converted
 			}
 		}
+		var receiver *handleData
+		if receiverType != nil && len(goArgs) > 0 && goArgs[0].kind == KindHandle {
+			if data, ok := goArgs[0].ref.(*handleData); ok && data != nil && data.handleType == receiverType {
+				receiver = data
+			}
+		}
 		hostCall = HostCall{
 			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
 			args:     goArgs,
+			receiver: receiver,
 		}
 		results, err := callback(&hostCall)
 		hostCall.internal.Invalidate()

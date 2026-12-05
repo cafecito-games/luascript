@@ -719,7 +719,7 @@ var luaSymbolDefinitions = map[string]luaSymbolDefinition{
 			"---@param s string|number",
 			"---@param pattern string|number",
 			"---@param init? integer",
-			"---@return fun(): string, ...",
+			"---@return fun(): string|integer, ...",
 		},
 		declaration: "function string.gmatch(s, pattern, init) end",
 	},

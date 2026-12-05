@@ -2,6 +2,7 @@ package luascript_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1095,4 +1096,94 @@ func TestHandleContextAllocatesLessThanFrozenTable(t *testing.T) {
 
 	t.Logf("allocs/run: frozen_table=%.1f lazy_handle=%.1f", tableAllocs, handleAllocs)
 	assert.Less(t, handleAllocs, tableAllocs, "lazy handle path should allocate less than eager FrozenTable marshaling")
+}
+
+func TestHostCallReceiverIgnoresStandaloneFuncAndWrongHandleType(t *testing.T) {
+	firstType, err := luascript.NewHandleType("first", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"check": func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return []luascript.Value{luascript.Bool(call.Receiver() != nil)}, nil
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	secondType, err := luascript.NewHandleType("second", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
+	standaloneFunc := luascript.Func("standalone", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		return []luascript.Value{luascript.Bool(call.Receiver() != nil)}, nil
+	})
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("receiver.lua", []byte(`
+		return function(firstHandle, secondHandle)
+			return standalone(firstHandle), firstHandle:check(), firstHandle.check(secondHandle)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	res, err := vm.Call(chunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"standalone": standaloneFunc,
+		},
+	}, firstType.New("first-payload"), secondType.New("second-payload"))
+	require.NoError(t, err)
+	require.Len(t, res.Values, 3)
+	assert.Equal(t, luascript.Bool(false), res.Values[0], "standalone Func must not report a handle argument as Receiver")
+	assert.Equal(t, luascript.Bool(true), res.Values[1], "handle method invoked on its own handle type must report Receiver")
+	assert.Equal(t, luascript.Bool(false), res.Values[2], "handle method invoked with a different handle type must not report Receiver")
+}
+
+func TestHandleLazyIndexChargesMethodTableCollisions(t *testing.T) {
+	// Populate a method table with enough entries so hash collisions occur, and verify
+	// that missing field lookups on the lazy handle cost at least as many execution units
+	// as missing lookups on an ordinary table with the exact same keys.
+	const methodCount = 64
+	methods := make(map[string]luascript.HostFunc, methodCount)
+	tableFields := make(map[string]luascript.Value, methodCount)
+	for index := range methodCount {
+		name := fmt.Sprintf("method_%03d", index)
+		methods[name] = func(_ *luascript.HostCall) ([]luascript.Value, error) {
+			return []luascript.Value{luascript.Int(int64(index))}, nil
+		}
+		tableFields[name] = luascript.Int(int64(index))
+	}
+
+	handleType, err := luascript.NewHandleType("crowded", luascript.HandleTypeOptions{
+		Methods: methods,
+		Index: func(_ *luascript.HostCall, _ string) (luascript.Value, error) {
+			return luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("collision.lua", []byte(`
+		return function(target)
+			local count = 0
+			for i = 1, 200 do
+				if target.missing_key_alpha == nil then count = count + 1 end
+				if target.missing_key_beta == nil then count = count + 1 end
+				if target.missing_key_gamma == nil then count = count + 1 end
+			end
+			return count
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	tableRes, err := vm.Call(chunk, luascript.CallOptions{}, luascript.FrozenTable(tableFields))
+	require.NoError(t, err)
+	assert.Equal(t, luascript.Int(600), tableRes.First())
+
+	handleRes, err := vm.Call(chunk, luascript.CallOptions{}, handleType.New("crowded"))
+	require.NoError(t, err)
+	assert.Equal(t, luascript.Int(600), handleRes.First())
+
+	assert.GreaterOrEqual(t, handleRes.Usage.ExecutionUnits, tableRes.Usage.ExecutionUnits,
+		"lazy handle lookup must charge at least as many execution units as an equivalent table lookup")
 }
