@@ -272,7 +272,13 @@ func (test fixtureCase) prepare(defaults luascript.Limits, compileOptions luascr
 		return nil, fmt.Errorf("modules: %w", err)
 	}
 	prepared := &preparedCase{name: test.Name, limits: limits, seed: test.Seed, modules: modules, errorCode: test.Error}
-	builder := fixtureValues{mocks: make(map[string]luascript.Value), callback: prepared.mocks.call}
+	handleTypes := make(map[string]*luascript.HandleType)
+	builder := fixtureValues{
+		mocks:       make(map[string]luascript.Value),
+		allowMock:   true,
+		callback:    prepared.mocks.call,
+		handleTypes: handleTypes,
+	}
 	prepared.args, err = builder.list(test.Args, 0)
 	if err != nil {
 		return nil, fmt.Errorf("args: %w", err)
@@ -288,6 +294,12 @@ func (test fixtureCase) prepare(defaults luascript.Limits, compileOptions luascr
 			return nil, fmt.Errorf("returns: %w", err)
 		}
 	}
+	callReturnBuilder := fixtureValues{
+		mocks:       builder.mocks,
+		allowMock:   false,
+		callback:    prepared.mocks.call,
+		handleTypes: handleTypes,
+	}
 	for i, call := range test.Calls {
 		if _, ok := builder.mocks[call.Mock]; !ok {
 			return nil, fmt.Errorf("call %d references undeclared mock %q", i+1, call.Mock)
@@ -296,7 +308,7 @@ func (test fixtureCase) prepare(defaults luascript.Limits, compileOptions luascr
 		if err != nil {
 			return nil, fmt.Errorf("call %d args: %w", i+1, err)
 		}
-		returns, err := (fixtureValues{}).list(call.Returns, 0)
+		returns, err := callReturnBuilder.list(call.Returns, 0)
 		if err != nil {
 			return nil, fmt.Errorf("call %d returns: %w", i+1, err)
 		}
@@ -453,14 +465,24 @@ func describeValues(values []encodedValue) string {
 	return string(data)
 }
 
+type fixtureHandleRef struct {
+	Type string
+	ID   string
+}
+
 type fixtureValues struct {
 	mocks       map[string]luascript.Value
+	allowMock   bool
 	callback    func(string, *luascript.HostCall) ([]luascript.Value, error)
+	handleTypes map[string]*luascript.HandleType
 	expectation bool
 }
 
 func fixtureExpected(items []any) ([]encodedValue, error) {
-	values, err := (fixtureValues{expectation: true}).list(items, 0)
+	values, err := (fixtureValues{
+		expectation: true,
+		handleTypes: make(map[string]*luascript.HandleType),
+	}).list(items, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -539,8 +561,11 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 		}
 		return luascript.FrozenList(items), nil
 	case map[string]any:
+		if marker, ok := item["$handle"]; ok {
+			return builder.handleValue(marker, item)
+		}
 		if marker, ok := item["$mock"]; ok {
-			if builder.mocks != nil {
+			if builder.allowMock {
 				name, ok := marker.(string)
 				if !ok || strings.TrimSpace(name) == "" || len(item) != 1 {
 					return luascript.Value{}, errors.New("a mock must be an object with only a nonempty $mock name")
@@ -564,4 +589,88 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 	default:
 		return luascript.Value{}, fmt.Errorf("unsupported JSON value %T", item)
 	}
+}
+
+func (builder fixtureValues) handleValue(marker any, item map[string]any) (luascript.Value, error) {
+	id, ok := marker.(string)
+	if !ok || strings.TrimSpace(id) == "" {
+		return luascript.Value{}, errors.New("$handle must be a nonempty string")
+	}
+	typeVal, hasType := item["type"]
+	typeName, ok := typeVal.(string)
+	if !hasType || !ok || strings.TrimSpace(typeName) == "" {
+		return luascript.Value{}, errors.New("$handle requires a nonempty type string")
+	}
+	for key := range item {
+		if key != "$handle" && key != "type" && key != "methods" {
+			return luascript.Value{}, fmt.Errorf("unexpected field %q in $handle object", key)
+		}
+	}
+	var methods map[string]string
+	if rawMethods, hasMethods := item["methods"]; hasMethods {
+		if builder.expectation {
+			return luascript.Value{}, errors.New("$handle methods are not allowed in expectations")
+		}
+		methodMap, ok := rawMethods.(map[string]any)
+		if !ok {
+			return luascript.Value{}, errors.New("$handle methods must be an object mapping method names to mock names")
+		}
+		methods = make(map[string]string, len(methodMap))
+		for methodName, rawMockName := range methodMap {
+			if strings.TrimSpace(methodName) == "" {
+				return luascript.Value{}, errors.New("$handle method name must not be empty")
+			}
+			mockName, ok := rawMockName.(string)
+			if !ok || strings.TrimSpace(mockName) == "" {
+				return luascript.Value{}, fmt.Errorf("$handle method %q must map to a nonempty mock name", methodName)
+			}
+			methods[methodName] = mockName
+		}
+	}
+
+	var keyBuilder strings.Builder
+	keyBuilder.WriteString(strconv.Itoa(len(typeName)))
+	keyBuilder.WriteByte(':')
+	keyBuilder.WriteString(typeName)
+	for _, methodName := range sortedKeys(methods) {
+		mockName := methods[methodName]
+		keyBuilder.WriteByte('|')
+		keyBuilder.WriteString(strconv.Itoa(len(methodName)))
+		keyBuilder.WriteByte(':')
+		keyBuilder.WriteString(methodName)
+		keyBuilder.WriteByte('=')
+		keyBuilder.WriteString(strconv.Itoa(len(mockName)))
+		keyBuilder.WriteByte(':')
+		keyBuilder.WriteString(mockName)
+	}
+	cacheKey := keyBuilder.String()
+
+	handleType, ok := builder.handleTypes[cacheKey]
+	if !ok {
+		hostMethods := make(map[string]luascript.HostFunc, len(methods))
+		for _, methodName := range sortedKeys(methods) {
+			mockName := methods[methodName]
+			callback := builder.callback
+			boundMock := mockName
+			if builder.mocks != nil {
+				if _, exists := builder.mocks[boundMock]; !exists {
+					builder.mocks[boundMock] = luascript.Func(boundMock, func(call *luascript.HostCall) ([]luascript.Value, error) {
+						return callback(boundMock, call)
+					})
+				}
+			}
+			hostMethods[methodName] = func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return callback(boundMock, call)
+			}
+		}
+		var err error
+		handleType, err = luascript.NewHandleType(typeName, hostMethods)
+		if err != nil {
+			return luascript.Value{}, err
+		}
+		if builder.handleTypes != nil {
+			builder.handleTypes[cacheKey] = handleType
+		}
+	}
+	return handleType.New(fixtureHandleRef{Type: typeName, ID: id}), nil
 }

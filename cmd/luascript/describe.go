@@ -19,6 +19,7 @@ type capabilities struct {
 	LuaVersion     string              `json:"lua_version"`
 	Globals        []string            `json:"globals"`
 	Libraries      map[string][]string `json:"libraries"`
+	HandleTypes    []string            `json:"handle_types"`
 	CompileOptions compileDefaults     `json:"compile_options"`
 	DefaultLimits  *limitReport        `json:"default_limits"`
 }
@@ -35,6 +36,7 @@ func describe() *capabilities {
 		BuildDate:     date,
 		LuaVersion:    env.Get(rt.StringValue("_VERSION")).AsString(),
 		Libraries:     make(map[string][]string),
+		HandleTypes:   []string{},
 		DefaultLimits: limitsReport(luascript.DefaultLimits()),
 	}
 	for key, value, ok := env.Next(rt.NilValue); ok && !key.IsNil(); key, value, ok = env.Next(key) {
@@ -70,6 +72,11 @@ func (info capabilities) writeText(output io.Writer) error {
 	}
 	for _, library := range sortedKeys(info.Libraries) {
 		if _, err := fmt.Fprintf(output, "%s: %s\n", library, strings.Join(info.Libraries[library], ", ")); err != nil {
+			return err
+		}
+	}
+	if len(info.HandleTypes) > 0 {
+		if _, err := fmt.Fprintf(output, "Handle types: %s\n", strings.Join(info.HandleTypes, ", ")); err != nil {
 			return err
 		}
 	}

@@ -343,6 +343,10 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	bridge.results = nil
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
+	bridge.handleMetatables = nil
+	bridge.handleByValue = nil
+	bridge.handleByData = nil
+	bridge.readOnlyNewIndex = nil
 }
 
 func (bridge *valueBridge) hasPendingGlobal(name string) bool {
@@ -431,6 +435,10 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err
 	bridge.results = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
+	bridge.handleMetatables = nil
+	bridge.handleByValue = nil
+	bridge.handleByData = nil
+	bridge.readOnlyNewIndex = nil
 
 	result := EvalResult{
 		Usage: Usage{

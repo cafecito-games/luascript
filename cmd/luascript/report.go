@@ -204,6 +204,9 @@ func textValue(value luascript.Value) any {
 	case luascript.KindString:
 		item, _ := value.AsString()
 		return item
+	case luascript.KindHandle:
+		handle, _ := value.AsHandle()
+		return fmt.Sprintf("handle(%s)", handle.Type)
 	case luascript.KindUnsupported:
 		if luaType, ok := value.UnsupportedType(); ok && luaType != "" {
 			return luaType
@@ -278,6 +281,13 @@ func encodeValue(value luascript.Value) (encodedValue, error) {
 			entries[key] = entry
 		}
 		item.Value = entries
+	case luascript.KindHandle:
+		handle, _ := value.AsHandle()
+		if ref, ok := handle.Value.(fixtureHandleRef); ok {
+			item.Value = map[string]string{"type": ref.Type, "id": ref.ID}
+		} else {
+			item.Value = map[string]string{"type": handle.Type}
+		}
 	default:
 		return encodedValue{}, fmt.Errorf("%w: %s", luascript.ErrUnsupportedValue, value.Kind())
 	}
