@@ -79,13 +79,13 @@ func ToString(t *rt.Thread, v rt.Value) (string, error) {
 		if v.Type() == rt.TableType || v.Type() == rt.UserDataType {
 			if nameStr, ok := rt.RawGet(meta, nameMetaName).TryString(); ok {
 				t.RequireCPU(uint64(len(nameStr)/64 + 1))
-				estimated := t.RequireBytes(len(nameStr) + 24)
+				// Output is "%s: 0x%x" (at least len(nameStr)+5 bytes); charge the
+				// lower bound before v.ToString() allocates, then top up to len(s).
+				minBytes := len(nameStr) + 5
+				t.RequireBytes(minBytes)
 				s, _ := v.ToString()
-				actual := uint64(len(s))
-				if estimated > actual {
-					t.ReleaseMem(estimated - actual)
-				} else if actual > estimated {
-					t.RequireMem(actual - estimated)
+				if len(s) > minBytes {
+					t.RequireBytes(len(s) - minBytes)
 				}
 				return s, nil
 			}

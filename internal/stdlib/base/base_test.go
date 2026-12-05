@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	rt "github.com/cafecito-games/luascript/internal/runtime"
+	"github.com/cafecito-games/luascript/internal/stdlib/base"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -504,6 +506,26 @@ func TestToStringLargeNameRespectsMemoryQuotaAndBaseEnvID(t *testing.T) {
 
 	_, err = vm.Eval(chunk, luascript.CallOptions{})
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Named table whose formatted output fits in remaining quota must not be
+	// rejected by over-reservation.
+	runtime := rt.New(nil)
+	namedTable := runtime.NewTable()
+	meta := runtime.NewTable()
+	meta.Set(rt.StringValue("__name"), rt.StringValue("table"))
+	namedTable.SetMetatable(meta)
+	expected, _ := rt.TableValue(namedTable).ToString()
+
+	runtime.PushContext(rt.RuntimeContextDef{
+		HardLimits: rt.RuntimeResources{
+			Cpu:    1000,
+			Memory: uint64(len(expected) + 1),
+		},
+	})
+	got, toStrErr := base.ToString(runtime.MainThread(), rt.TableValue(namedTable))
+	runtime.PopContext()
+	require.NoError(t, toStrErr)
+	assert.Equal(t, expected, got)
 }
 
 func TestAssertMessageContext(t *testing.T) {
