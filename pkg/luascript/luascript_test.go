@@ -1,6 +1,7 @@
 package luascript_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -146,6 +147,33 @@ func TestNewVMAndReset(t *testing.T) {
 	callVal, ok := callRes.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(42), callVal)
+
+	// Resetting through a value copy updates the shared machine's limits used for env sizing.
+	tightVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 100,
+			MaxMemoryBytes:    70_000,
+		},
+	})
+	require.NoError(t, err)
+	copiedVM := *tightVM
+	require.NoError(t, copiedVM.Reset(luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 10_000,
+		MaxMemoryBytes:    70_000,
+	}))
+	oneChunk, err := luascript.Compile("one.lua", []byte("return 1"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	manyGlobals := make(map[string]luascript.Value, 1_000)
+	for index := range 1_000 {
+		manyGlobals[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
+	}
+	resAfterReset, err := tightVM.Eval(oneChunk, luascript.CallOptions{Globals: manyGlobals})
+	require.NoError(t, err)
+	oneVal, ok := resAfterReset.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), oneVal)
 }
 
 func TestErrorFormatting(t *testing.T) {

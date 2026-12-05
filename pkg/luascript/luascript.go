@@ -192,7 +192,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	}
 
 	instance.bridge.prepare(options.Globals, nil)
-	envCapacity := envTableLayout(instance.machine, options.Globals, instance.limits.MaxExecutionUnits)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
 	if len(options.Globals) > 0 {
@@ -229,7 +229,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	if len(arguments) > 0 {
 		buildArguments = instance.buildArgumentsFn
 	}
-	envCapacity := envTableLayout(instance.machine, options.Globals, instance.limits.MaxExecutionUnits)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
 	if len(options.Globals) > 0 {
@@ -247,11 +247,12 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	return instance.bridge.finalizeResult(usage, err)
 }
 
-func envTableLayout(machine *vm.Machine, globals map[string]Value, maxExecutionUnits uint64) int {
+func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
 	capacity := machine.BaseGlobalCount() + 1
 	if len(globals) == 0 {
 		return capacity
 	}
+	maxExecutionUnits := machine.Limits().MaxExecutionUnits
 	if maxExecutionUnits > 0 && uint64(len(globals)) >= maxExecutionUnits {
 		return capacity
 	}
