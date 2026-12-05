@@ -200,3 +200,73 @@ func TestHardenedStdlibEdgeCasesDoNotPanic(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.First().IsNil())
 }
+
+func TestGlobalEnvHasNoMetatableAndSupportsRemovalWithoutLeakingBaseEnv(t *testing.T) {
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	// Per Lua 5.5, _G has no metatable and directly holds stdlib globals.
+	metaChunk, err := luascript.Compile("env_meta.lua", []byte(`
+		assert(getmetatable(_G) == nil, "expected _G metatable to be nil")
+		assert(rawget(_G, "math") == math, "expected math to live directly in _G")
+		assert(rawget(_G, "_G") == _G, "expected _G._G == _G")
+		return true
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err := instance.Eval(metaChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	okVal, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, okVal)
+
+	// Clearing _G or stdlib globals in Lua yields nil instead of falling back to BaseEnv.
+	clearInLuaChunk, err := luascript.Compile("clear_lua.lua", []byte(`
+		_G = nil
+		math = nil
+		pcall = nil
+		return _G == nil, math == nil, pcall == nil
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err = instance.Eval(clearInLuaChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	require.Len(t, res.Values, 3)
+	for i, val := range res.Values {
+		b, isBool := val.AsBool()
+		require.True(t, isBool, "value %d should be bool", i)
+		assert.True(t, b, "value %d should be true", i)
+	}
+
+	// Next call still gets a clean fresh environment with all stdlib globals intact.
+	checkRestoredChunk, err := luascript.Compile("restored.lua", []byte(`
+		return _G ~= nil, math ~= nil, pcall ~= nil
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err = instance.Eval(checkRestoredChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	require.Len(t, res.Values, 3)
+	for i, val := range res.Values {
+		b, isBool := val.AsBool()
+		require.True(t, isBool)
+		assert.True(t, b, "restored global %d should be non-nil", i)
+	}
+
+	// Removing _G, math, and pcall via CallOptions.Globals yields nil and never leaks BaseEnv.
+	removeViaHostChunk, err := luascript.Compile("remove_host.lua", []byte(`
+		return _G == nil, math == nil, pcall == nil, string ~= nil
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err = instance.Eval(removeViaHostChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{
+			"_G":    luascript.Nil(),
+			"math":  luascript.Nil(),
+			"pcall": luascript.Nil(),
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Values, 4)
+	for i, val := range res.Values {
+		b, isBool := val.AsBool()
+		require.True(t, isBool)
+		assert.True(t, b, "host-removed check %d should be true", i)
+	}
+}

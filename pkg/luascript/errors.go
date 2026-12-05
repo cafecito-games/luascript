@@ -73,3 +73,20 @@ func (runtimeErr *RuntimeError) Error() string {
 	}
 	return runtimeErr.Message
 }
+
+type wrappedRuntimeError struct {
+	runtime *RuntimeError
+	cause   error
+}
+
+func (wrapped *wrappedRuntimeError) Error() string {
+	return wrapped.runtime.Error()
+}
+
+func (wrapped *wrappedRuntimeError) Unwrap() error {
+	return wrapped.runtime
+}
+
+func (wrapped *wrappedRuntimeError) Is(target error) bool {
+	return errors.Is(wrapped.cause, target)
+}
