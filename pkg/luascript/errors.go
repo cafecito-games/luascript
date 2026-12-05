@@ -28,10 +28,14 @@ var (
 
 // CompileError reports a syntax or compilation failure in Lua source code.
 type CompileError struct {
+	// ChunkName is the logical name passed to Compile.
 	ChunkName string
-	Line      int
-	Column    int
-	Message   string
+	// Line is the 1-based source line where the error occurred, or 0 if unavailable.
+	Line int
+	// Column is the 1-based source column where the error occurred, or 0 if unavailable.
+	Column int
+	// Message describes the syntax or compilation failure.
+	Message string
 }
 
 func (compileErr *CompileError) Error() string {
@@ -46,15 +50,36 @@ func (compileErr *CompileError) Error() string {
 
 // RuntimeError reports an execution failure raised by Lua code or a host callback.
 type RuntimeError struct {
-	Message   string
+	// Message is the string representation of the raised Lua error value.
+	Message string
+	// Traceback is the formatted Lua call stack where the error occurred.
 	Traceback string
+	// Value is the decoded Lua error value (for example, a table passed to error()).
+	// It is decoded without additional quota metering after the call terminates;
+	// if decoding fails (such as for a cyclic table), Value is Nil().
+	Value Value
+}
+
+// PanicError reports a Go panic recovered from a host callback during VM execution.
+type PanicError struct {
+	// Value is the value passed to panic (or the Go runtime error from a runtime panic).
+	Value any
+	// Stack is the Go goroutine stack trace captured where the panic was recovered.
+	Stack []byte
+}
+
+func (panicErr *PanicError) Error() string {
+	return fmt.Sprintf("luascript: host callback panic: %v", panicErr.Value)
 }
 
 // HostArgumentError reports a Lua argument that could not cross the strict host callback boundary.
 type HostArgumentError struct {
+	// Function is the registered host callback name.
 	Function string
-	Index    int
-	Err      error
+	// Index is the 1-based Lua argument position that failed to decode.
+	Index int
+	// Err is the underlying decoding error.
+	Err error
 	// Caught reports whether Lua caught the argument error with pcall or xpcall.
 	Caught bool
 }
@@ -83,10 +108,6 @@ func (wrapped *wrappedRuntimeError) Error() string {
 	return wrapped.runtime.Error()
 }
 
-func (wrapped *wrappedRuntimeError) Unwrap() error {
-	return wrapped.runtime
-}
-
-func (wrapped *wrappedRuntimeError) Is(target error) bool {
-	return errors.Is(wrapped.cause, target)
+func (wrapped *wrappedRuntimeError) Unwrap() []error {
+	return []error{wrapped.runtime, wrapped.cause}
 }

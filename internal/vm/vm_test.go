@@ -146,9 +146,10 @@ func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
 	}, nil)
 
 	require.Error(t, err)
-	var runtimeErr *RuntimeError
-	require.ErrorAs(t, err, &runtimeErr)
-	assert.Contains(t, runtimeErr.Message, "host callback panic")
+	var panicErr *PanicError
+	require.ErrorAs(t, err, &panicErr)
+	assert.Equal(t, "host callback panic", panicErr.Value)
+	assert.NotEmpty(t, panicErr.Stack)
 	assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(300))
 	assert.GreaterOrEqual(t, usage.MemoryBytes, uint64(256))
 }
@@ -175,9 +176,10 @@ func TestMachineRecoveredHostPanicDuringCloseCleanupPreservesUsage(t *testing.T)
 	}, nil)
 
 	require.Error(t, err)
-	var runtimeErr *RuntimeError
-	require.ErrorAs(t, err, &runtimeErr)
-	assert.Contains(t, runtimeErr.Message, "close callback panic")
+	var panicErr *PanicError
+	require.ErrorAs(t, err, &panicErr)
+	assert.Equal(t, "close callback panic", panicErr.Value)
+	assert.NotEmpty(t, panicErr.Stack)
 	assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(3_000))
 	assert.GreaterOrEqual(t, usage.MemoryBytes, uint64(32_768))
 }

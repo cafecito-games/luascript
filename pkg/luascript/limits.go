@@ -13,7 +13,10 @@ const (
 
 // Limits defines resource bounds enforced during compilation and execution.
 type Limits struct {
-	// MaxSourceBytes caps the input Lua source size in bytes.
+	// MaxSourceBytes caps the input Lua source size in bytes when passed to
+	// Compile via CompileOptions(). It is a compile-time cap only and is not
+	// enforced by VM.Eval or VM.Call on already-compiled chunks; zero is allowed
+	// when configuring a VM.
 	MaxSourceBytes int
 	// MaxExecutionUnits caps metered VM work per execution.
 	MaxExecutionUnits uint64
@@ -30,10 +33,11 @@ func DefaultLimits() Limits {
 	}
 }
 
-// Validate checks that all configured resource limits are strictly positive.
+// Validate checks that execution and memory limits are strictly positive
+// and that MaxSourceBytes is not negative.
 func (limits Limits) Validate() error {
-	if limits.MaxSourceBytes <= 0 {
-		return fmt.Errorf("%w: MaxSourceBytes must be positive", ErrInvalidLimits)
+	if limits.MaxSourceBytes < 0 {
+		return fmt.Errorf("%w: MaxSourceBytes must not be negative", ErrInvalidLimits)
 	}
 	if limits.MaxExecutionUnits == 0 {
 		return fmt.Errorf("%w: MaxExecutionUnits must be positive", ErrInvalidLimits)
@@ -44,8 +48,18 @@ func (limits Limits) Validate() error {
 	return nil
 }
 
+// CompileOptions returns CompileOptions configured with limits.MaxSourceBytes.
+func (limits Limits) CompileOptions() CompileOptions {
+	return CompileOptions{
+		MaxSourceBytes: limits.MaxSourceBytes,
+	}
+}
+
 // Usage reports the metered execution units and memory consumed by a VM run.
 type Usage struct {
+	// ExecutionUnits is the metered VM work consumed during the run.
 	ExecutionUnits uint64
-	MemoryBytes    uint64
+	// MemoryBytes is the metered guest memory consumed during the run,
+	// clamped to MaxMemoryBytes if the memory limit was exceeded.
+	MemoryBytes uint64
 }

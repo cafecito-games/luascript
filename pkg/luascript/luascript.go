@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
@@ -91,8 +92,13 @@ type CallOptions struct {
 
 // EvalResult holds the converted return values and metered resource usage of a VM call.
 type EvalResult struct {
+	// Values holds the decoded return values from the executed Lua chunk or function.
 	Values []Value
-	Usage  Usage
+	// Usage reports the metered execution units and memory consumed by the run.
+	Usage Usage
+	// CallbackErrors records errors returned by host callbacks during the run,
+	// including errors caught by Lua code via pcall or xpcall.
+	CallbackErrors []error
 }
 
 // First returns the first returned value, or Nil() if the call returned no values.
@@ -135,6 +141,7 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 	}
 
 	machine := vm.New(vm.Limits{
+		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
 	})
@@ -161,15 +168,25 @@ func (instance *VM) Limits() Limits {
 }
 
 // Reset clears per-run state and applies new resource limits for the next call.
+// Passing zero Limits{} clears per-run state while preserving the VM's current limits.
 func (instance *VM) Reset(limits Limits) error {
 	if instance.machine.IsRunning() {
 		return &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if limits == (Limits{}) {
+		active := instance.machine.Limits()
+		limits = Limits{
+			MaxSourceBytes:    active.MaxSourceBytes,
+			MaxExecutionUnits: active.MaxExecutionUnits,
+			MaxMemoryBytes:    active.MaxMemoryBytes,
+		}
 	}
 	if err := limits.Validate(); err != nil {
 		return err
 	}
 	instance.limits = limits
 	instance.machine.Reset(vm.Limits{
+		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
 	})
@@ -269,6 +286,7 @@ func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
 func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) {
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
+	bridge.callbackErrors = nil
 	bridge.results = nil
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
@@ -286,7 +304,7 @@ func (bridge *valueBridge) buildPendingArguments(buffer []rt.Value) ([]rt.Value,
 		converted = make([]rt.Value, 0, len(arguments))
 	}
 	for _, argument := range arguments {
-		runtimeValue, err := bridge.toRuntimeValue(argument, 0)
+		runtimeValue, err := bridge.toRuntimeValue(argument, 0, false)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +332,7 @@ func (bridge *valueBridge) applyPendingGlobals(env *rt.Table) error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		val, err := bridge.toRuntimeValue(globals[key], 0)
+		val, err := bridge.toRuntimeValue(globals[key], 0, false)
 		if err != nil {
 			return err
 		}
@@ -352,9 +370,11 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult, error) {
 	argumentError := bridge.argumentError
 	secondArgumentError := bridge.secondArgumentError
+	callbackErrors := bridge.callbackErrors
 	results := bridge.results
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
+	bridge.callbackErrors = nil
 	bridge.results = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
@@ -364,6 +384,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 			ExecutionUnits: usage.ExecutionUnits,
 			MemoryBytes:    usage.MemoryBytes,
 		},
+		CallbackErrors: callbackErrors,
 	}
 	if argumentError != nil {
 		var joined []error
@@ -407,9 +428,17 @@ func translateObservedError(machine *vm.Machine, err error) error {
 func translateVMError(err error) error {
 	switch {
 	case errors.Is(err, vm.ErrExecutionLimitExceeded):
-		return fmt.Errorf("%w: %s", ErrExecutionLimitExceeded, err.Error())
+		detail := strings.TrimPrefix(err.Error(), vm.ErrExecutionLimitExceeded.Error()+": ")
+		if detail == vm.ErrExecutionLimitExceeded.Error() || detail == "" {
+			return ErrExecutionLimitExceeded
+		}
+		return fmt.Errorf("%w: %s", ErrExecutionLimitExceeded, detail)
 	case errors.Is(err, vm.ErrMemoryLimitExceeded):
-		return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, err.Error())
+		detail := strings.TrimPrefix(err.Error(), vm.ErrMemoryLimitExceeded.Error()+": ")
+		if detail == vm.ErrMemoryLimitExceeded.Error() || detail == "" {
+			return ErrMemoryLimitExceeded
+		}
+		return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, detail)
 	case errors.Is(err, vm.ErrNotCallable):
 		return ErrNotCallable
 	case errors.Is(err, vm.ErrNestingTooDeep):
@@ -417,11 +446,26 @@ func translateVMError(err error) error {
 	case errors.Is(err, vm.ErrReentrantCall):
 		return &RuntimeError{Message: err.Error()}
 	}
+	var panicErr *vm.PanicError
+	if errors.As(err, &panicErr) {
+		return &PanicError{
+			Value: panicErr.Value,
+			Stack: panicErr.Stack,
+		}
+	}
 	var runtimeErr *vm.RuntimeError
 	if errors.As(err, &runtimeErr) {
+		decodedValue := Nil()
+		if !runtimeErr.Value.IsNil() {
+			decoder := newValueDecoder(nil, false)
+			if converted, convErr := decoder.convert(runtimeErr.Value, 0); convErr == nil {
+				decodedValue = converted
+			}
+		}
 		return &RuntimeError{
 			Message:   runtimeErr.Message,
 			Traceback: runtimeErr.Traceback,
+			Value:     decodedValue,
 		}
 	}
 	return err

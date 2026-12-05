@@ -18,8 +18,16 @@ linters:
   settings:
     revive:
       rules:
+        - name: exported
+          disabled: false
         - name: package-comments
           disabled: true
+  exclusions:
+    rules:
+      - path-except: ^pkg/
+        linters:
+          - revive
+        text: "exported:"
 
 formatters:
   enable:
