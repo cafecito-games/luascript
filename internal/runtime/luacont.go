@@ -189,13 +189,15 @@ func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
 	if t.areFlagsEnabled(HookFlagLine) {
 		return c.runLoopInstrumented(t)
 	}
+	if t.resumable {
+		if t.uncheckedBytecode && !c.fromBinary {
+			return c.runLoopUncheckedResumable(t)
+		}
+		return c.runLoopResumable(t)
+	}
 	if t.uncheckedBytecode && !c.fromBinary {
 		return c.runLoopUnchecked(t)
 	}
-	return c.runLoopChecked(t)
-}
-
-func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	pc := c.pc
 	consts := c.consts
 	c.running = true
@@ -204,14 +206,6 @@ func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	var steps uint64
 RunLoop:
 	for {
-		if t.resumable && t.ShouldSuspendWith(steps) && t.CanSuspend() {
-			if steps > 0 {
-				t.RequireCPU(steps)
-			}
-			c.pc = pc
-			c.running = false
-			return c, ErrBudgetSuspended
-		}
 		steps++
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
@@ -742,6 +736,10 @@ RunLoop:
 				// compiler can't, as Push has to call out for varargs).
 				if n := opcode.GetArgCount(); n > 0 {
 					lnext, isLua := next.(*LuaCont)
+					var gnext *GoCont
+					if !isLua {
+						gnext, _ = next.(*GoCont)
+					}
 					for ; n > 0; pc++ {
 						w := opcodeAt(opcodes, pc)
 						clear := w.ArgClears()
@@ -750,22 +748,27 @@ RunLoop:
 								break
 							}
 							arg := getReg(regs, reg)
-							if !isLua {
-								if steps > 0 {
-									t.RequireCPU(steps)
-									steps = 0
+							if isLua {
+								if r := lnext.code[lnext.pc]; r.HasType0() && !r.GetF() {
+									steps++
+									lnext.pc++
+									setReg(lnext.registers, r.GetA(), arg)
+								} else {
+									if steps > 0 {
+										t.RequireCPU(steps)
+										steps = 0
+									}
+									lnext.Push(t.Runtime, arg)
 								}
-								next.Push(t.Runtime, arg)
-							} else if r := lnext.code[lnext.pc]; r.HasType0() && !r.GetF() {
-								steps++
-								lnext.pc++
-								setReg(lnext.registers, r.GetA(), arg)
+							} else if gnext != nil && gnext.nArgs < len(gnext.args) {
+								gnext.args[gnext.nArgs] = arg
+								gnext.nArgs++
 							} else {
 								if steps > 0 {
 									t.RequireCPU(steps)
 									steps = 0
 								}
-								lnext.Push(t.Runtime, arg)
+								next.Push(t.Runtime, arg)
 							}
 							if clear[k] {
 								setReg(regs, reg, NilValue)

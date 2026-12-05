@@ -114,10 +114,23 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 	if current != nil && c != nil {
 		stop = c.Next()
 	}
+	savedGoDepth := t.goFunctionCallDepth
+	savedTotalGoDepth := t.totalGoFunctionCallDepth
+	savedNoYieldDepth := t.noYieldDepth
+	var activeThread *Thread
+	var activeGoDepth int
+	var activeNoYieldDepth int
 	t.runContinuationDepth++
 	t.totalRunContinuationDepth++
 	defer func() {
 		if r := recover(); r != nil {
+			t.goFunctionCallDepth = savedGoDepth
+			t.totalGoFunctionCallDepth = savedTotalGoDepth
+			t.noYieldDepth = savedNoYieldDepth
+			if activeThread != nil && activeThread != t {
+				activeThread.goFunctionCallDepth = activeGoDepth
+				activeThread.noYieldDepth = activeNoYieldDepth
+			}
 			t.runContinuationDepth--
 			t.totalRunContinuationDepth--
 			if termErr, ok := r.(ContextTerminationError); ok {
@@ -144,7 +157,15 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 	for c != nil {
 		active := t.runningThread
 		active.currentCont = c
-		if active.ShouldSuspend() && active.CanSuspend() {
+		if active != t {
+			activeThread = active
+			activeGoDepth = active.goFunctionCallDepth
+			activeNoYieldDepth = active.noYieldDepth
+		} else {
+			activeThread = nil
+		}
+		if active.resumable && active.ShouldSuspend() && active.CanSuspend() {
+			active.CheckCanceled()
 			return c, ErrBudgetSuspended
 		}
 		next, err = c.RunInThread(active)

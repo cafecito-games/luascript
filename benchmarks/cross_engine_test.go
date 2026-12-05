@@ -37,12 +37,12 @@ var benchmarkEngines = []engineSpec{
 		prepare: prepareLuascriptWithReset,
 	},
 	{
-		name:    "luascript_no_reset",
-		prepare: prepareLuascriptWithoutReset,
+		name:    "luascript_unchecked",
+		prepare: prepareLuascriptUncheckedWithReset,
 	},
 	{
-		name:    "luascript_unchecked",
-		prepare: prepareLuascriptUnchecked,
+		name:    "luascript_no_reset",
+		prepare: prepareLuascriptWithoutReset,
 	},
 	{
 		name:    "gopher_lua",
@@ -66,71 +66,40 @@ var benchmarkEngines = []engineSpec{
 }
 
 func prepareLuascriptWithReset(script benchmarkScript) (*preparedEngine, error) {
-	chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
-	if err != nil {
-		return nil, err
-	}
-	instance, err := luascript.NewVM(luascript.VMOptions{Limits: benchmarkLimits})
-	if err != nil {
-		return nil, err
-	}
-	return &preparedEngine{
-		run: func() (int64, error) {
-			if resetErr := instance.Reset(benchmarkLimits); resetErr != nil {
-				return 0, resetErr
-			}
-			result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
-			if evalErr != nil {
-				return 0, evalErr
-			}
-			return extractLuascriptInt64(result.First())
-		},
-		close: func() {},
-	}, nil
+	return prepareLuascript(script, true, false)
 }
 
-// prepareLuascriptUnchecked measures VMOptions.UncheckedBytecode, which runs
-// compiler-produced, verified bytecode without re-checking register, opcode,
-// and constant indexes. It is off by default; this row is what the option buys.
-// Chunks loaded from binary always run bounds-checked regardless.
-func prepareLuascriptUnchecked(script benchmarkScript) (*preparedEngine, error) {
+// prepareLuascriptUncheckedWithReset measures VMOptions.UncheckedBytecode, which
+// runs compiler-produced, verified bytecode without re-checking register,
+// opcode, and constant indexes. It is off by default; this row is what the
+// option buys. Chunks loaded from binary always run bounds-checked regardless.
+func prepareLuascriptUncheckedWithReset(script benchmarkScript) (*preparedEngine, error) {
+	return prepareLuascript(script, true, true)
+}
+
+func prepareLuascriptWithoutReset(script benchmarkScript) (*preparedEngine, error) {
+	return prepareLuascript(script, false, false)
+}
+
+func prepareLuascript(script benchmarkScript, reset bool, unchecked bool) (*preparedEngine, error) {
 	chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
 	if err != nil {
 		return nil, err
 	}
 	instance, err := luascript.NewVM(luascript.VMOptions{
 		Limits:            benchmarkLimits,
-		UncheckedBytecode: true,
+		UncheckedBytecode: unchecked,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &preparedEngine{
 		run: func() (int64, error) {
-			if resetErr := instance.Reset(benchmarkLimits); resetErr != nil {
-				return 0, resetErr
+			if reset {
+				if resetErr := instance.Reset(benchmarkLimits); resetErr != nil {
+					return 0, resetErr
+				}
 			}
-			result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
-			if evalErr != nil {
-				return 0, evalErr
-			}
-			return extractLuascriptInt64(result.First())
-		},
-		close: func() {},
-	}, nil
-}
-
-func prepareLuascriptWithoutReset(script benchmarkScript) (*preparedEngine, error) {
-	chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
-	if err != nil {
-		return nil, err
-	}
-	instance, err := luascript.NewVM(luascript.VMOptions{Limits: benchmarkLimits})
-	if err != nil {
-		return nil, err
-	}
-	return &preparedEngine{
-		run: func() (int64, error) {
 			result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
 			if evalErr != nil {
 				return 0, evalErr
