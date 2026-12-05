@@ -157,6 +157,13 @@ func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {
 		end
 		assert(#words == 2 and words[1] == "one" and words[2] == "two")
 
+		-- Exhausted gmatch iterator returns 0 values (not 1 nil).
+		local iter = ("ab"):gmatch("a")
+		assert(select("#", iter()) == 1)
+		assert(select("#", iter()) == 0)
+		assert(select("#", iter()) == 0)
+		assert(select("#", ("ab"):gmatch("^a")()) == 0)
+
 		return true
 	`
 	res, err := evalLua(t, script)
@@ -165,12 +172,12 @@ func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, val)
 
-	// Retaining many compiled patterns via gmatch closures must hit memory quota.
+	// Retaining many distinct compiled patterns via gmatch closures must hit memory quota.
 	quotaScript := `
-		local pat = string.rep("a", 200)
+		local base = string.rep("a", 200)
 		local iters = {}
 		for i = 1, 50 do
-			iters[i] = string.gmatch("x", pat)
+			iters[i] = string.gmatch("x", base .. tostring(i))
 		end
 		return #iters
 	`
@@ -181,6 +188,51 @@ func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {
 	}
 	_, err = evalLua(t, quotaScript, limits)
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Draining many gmatch iterators in a loop must not leak compiled-pattern memory.
+	// 400 iterations (which previously exhausted the 128 KiB default quota) now fit
+	// easily under 64 KiB, and 2000 iterations use far less than one compiled pattern
+	// (~430 bytes) per iteration.
+	drainLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 50_000_000,
+		MaxMemoryBytes:    64 * 1024,
+	}
+	res400, err := evalLua(t, `
+		local words = 0
+		for _ = 1, 400 do
+			for _ in ("alpha beta gamma"):gmatch("%a+") do
+				words = words + 1
+			end
+		end
+		return words
+	`, drainLimits)
+	require.NoError(t, err)
+	words400, ok := res400.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1200), words400)
+
+	drainLimits2000 := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 50_000_000,
+		MaxMemoryBytes:    256 * 1024,
+	}
+	res2000, err := evalLua(t, `
+		local words = 0
+		for _ = 1, 2000 do
+			for _ in ("alpha beta gamma"):gmatch("%a+") do
+				words = words + 1
+			end
+		end
+		return words
+	`, drainLimits2000)
+	require.NoError(t, err)
+	words2000, ok := res2000.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(6000), words2000)
+	// Per-iteration overhead is only the iterator GoFunction + captured substrings (~70 B/iter),
+	// not a ~430 B compiled pattern per call.
+	assert.Less(t, res2000.Usage.MemoryBytes, uint64(2000*100))
 }
 
 func TestPatternTrackbackOverflowIsCatchableError(t *testing.T) {
@@ -546,6 +598,17 @@ func TestStringFormatInfNaNNulFastPathAndPerfHelpers(t *testing.T) {
 		assert(string.format("%G", math.huge) == "INF")
 		assert(string.format("%a", math.huge) == "inf")
 		assert(string.format("%A", math.huge) == "INF")
+		-- Minimal binary exponent for %a, %A, and %q floats (Lua 5.5 / C99).
+		assert(string.format("%a", 1.0) == "0x1p+0")
+		assert(string.format("%a", 0.0) == "0x0p+0")
+		assert(string.format("%a", 255.5) == "0x1.ffp+7")
+		assert(string.format("%a", 1e300) == "0x1.7e43c8800759cp+996")
+		assert(string.format("%A", 1.5) == "0X1.8P+0")
+		assert(string.format("%10a", 1.0) == "    0x1p+0")
+		assert(string.format("%-10a", 1.0) == "0x1p+0    ")
+		assert(string.format("%q", 1.0) == "0x1p+0")
+		assert(string.format("%q", 0.1) == "0x1.999999999999ap-4")
+		assert(string.format("%e", 1.0) == "1.000000e+00")
 		assert(string.format("%f", -math.huge) == "-inf")
 		assert(string.format("%F", -math.huge) == "-INF")
 		assert(string.format("%+f", math.huge) == "+inf")
@@ -637,4 +700,163 @@ func TestStringFormatInfNaNNulFastPathAndPerfHelpers(t *testing.T) {
 	formattedLen, ok := res.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(18000), formattedLen)
+}
+
+func TestPatternCacheAnchorIsolationAndVMReset(t *testing.T) {
+	// Patterns differing only in start-anchor interpretation (^a in match vs gmatch)
+	// and patterns with vs without leading ^ must never collide in the cache.
+	script := `
+		assert(string.match("ab", "^a") == "a")
+		assert(string.match("^ab", "^a") == nil)
+		local g1 = {}
+		for m in string.gmatch("^ab", "^a") do g1[#g1 + 1] = m end
+		assert(#g1 == 1 and g1[1] == "^a")
+		assert(string.match("ab", "^a") == "a")
+		assert(string.match("ba", "a") == "a")
+		assert(string.match("ba", "^a") == nil)
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+
+	// Cache entries must not survive a VM reset: running the same script before and
+	// after vm.Reset must report identical memory and CPU usage.
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    128 * 1024,
+	}
+	vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile(
+		"pattern_reset_test.lua",
+		[]byte(`return string.match("key = value_123", "^(%w+)%s*=%s*([%w_.]+)$")`),
+		luascript.CompileOptions{},
+	)
+	require.NoError(t, err)
+
+	firstRes, err := vm.Eval(chunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	require.NoError(t, vm.Reset(limits))
+	secondRes, err := vm.Eval(chunk, luascript.CallOptions{})
+	require.NoError(t, err)
+
+	assert.Equal(t, firstRes.Usage.MemoryBytes, secondRes.Usage.MemoryBytes)
+	assert.Equal(t, firstRes.Usage.ExecutionUnits, secondRes.Usage.ExecutionUnits)
+}
+
+func TestPatternCacheReducesAllocationsForConstantPattern(t *testing.T) {
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 5_000_000,
+		MaxMemoryBytes:    512 * 1024,
+	}
+	vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	require.NoError(t, err)
+
+	constChunk, err := luascript.Compile("const_pattern.lua", []byte(`
+		local count = 0
+		for i = 1, 200 do
+			if string.match("key = value_123", "^(%w+)%s*=%s*([%w_.]+)$") then
+				count = count + 1
+			end
+		end
+		return count
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	distinctChunk, err := luascript.Compile("distinct_pattern.lua", []byte(`
+		local patterns = {}
+		for i = 1, 200 do
+			patterns[i] = "^(%w+)%s*=%s*([%w_.]+)" .. string.char(65 + (i % 26)) .. "$"
+		end
+		local count = 0
+		for i = 1, 200 do
+			if string.match("key = value_123A", patterns[i]) then
+				count = count + 1
+			end
+		end
+		return count
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	constAllocs := testing.AllocsPerRun(5, func() {
+		_, evalErr := vm.Eval(constChunk, luascript.CallOptions{})
+		require.NoError(t, evalErr)
+	})
+	distinctAllocs := testing.AllocsPerRun(5, func() {
+		_, evalErr := vm.Eval(distinctChunk, luascript.CallOptions{})
+		require.NoError(t, evalErr)
+	})
+	assert.Less(t, constAllocs, distinctAllocs)
+}
+
+func BenchmarkStringMatchConstantPattern(b *testing.B) {
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 5_000_000,
+		MaxMemoryBytes:    512 * 1024,
+	}
+	vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	if err != nil {
+		b.Fatal(err)
+	}
+	chunk, err := luascript.Compile("bench_const_pattern.lua", []byte(`
+		local count = 0
+		for i = 1, 100 do
+			if string.match("key = value_123", "^(%w+)%s*=%s*([%w_.]+)$") then
+				count = count + 1
+			end
+		end
+		return count
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := vm.Eval(chunk, luascript.CallOptions{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStringMatchDistinctPatterns(b *testing.B) {
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 5_000_000,
+		MaxMemoryBytes:    512 * 1024,
+	}
+	vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	if err != nil {
+		b.Fatal(err)
+	}
+	chunk, err := luascript.Compile("bench_distinct_pattern.lua", []byte(`
+		local patterns = {}
+		for i = 1, 100 do
+			patterns[i] = "^(%w+)%s*=%s*([%w_.]+)" .. tostring(i) .. "$"
+		end
+		local count = 0
+		for i = 1, 100 do
+			if string.match("key = value_1231", patterns[i]) then
+				count = count + 1
+			end
+		end
+		return count
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := vm.Eval(chunk, luascript.CallOptions{}); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

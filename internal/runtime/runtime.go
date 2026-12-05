@@ -19,8 +19,9 @@ type Runtime struct {
 	mainThread *Thread   // Initialized main thread
 	registry   *Table    // Runtime-local registry table
 
-	reservedGlobal bool   // When true, "global" is a reserved keyword
-	objectCounter  uint64 // Monotonic deterministic ID generator for reference values
+	reservedGlobal  bool   // When true, "global" is a reserved keyword
+	objectCounter   uint64 // Monotonic deterministic ID generator for reference values
+	resetGeneration uint64 // Incremented on thread or root resets to invalidate per-runtime caches
 
 	runtimeContextManager
 
@@ -114,6 +115,7 @@ const maxRetainedCloseStackCap = 64
 
 // ResetThread resets transient main-thread state between pooled executions.
 func (r *Runtime) ResetThread() {
+	r.resetGeneration++
 	t := r.mainThread
 	t.status = ThreadOK
 	t.currentCont = nil
@@ -126,6 +128,12 @@ func (r *Runtime) ResetThread() {
 	if cap(t.stack) > maxRetainedCloseStackCap {
 		t.stack = nil
 	}
+}
+
+// ResetGeneration returns a counter incremented whenever the runtime's thread or
+// root context is reset, allowing per-runtime caches to invalidate across resets.
+func (r *Runtime) ResetGeneration() uint64 {
+	return r.resetGeneration + r.rootResetGeneration
 }
 
 // GlobalEnv returns the global environment of the runtime.

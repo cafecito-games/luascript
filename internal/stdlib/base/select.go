@@ -11,7 +11,7 @@ func selectF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	if s, ok := c.Arg(0).TryString(); ok {
-		if s == "#" {
+		if len(s) > 0 && s[0] == '#' {
 			return c.PushingNext1(t.Runtime, rt.IntValue(int64(len(c.Etc())))), nil
 		}
 		chargeStringConversionCPU(t, c.Arg(0))

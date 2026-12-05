@@ -13,6 +13,73 @@ import (
 
 var errInvalidReplPct = errors.New("invalid use of '%' in replacement string")
 
+const patternCacheCapacity = 32
+
+type patternCacheKey struct {
+	pattern  string
+	anchored bool
+}
+
+type patternCacheEntry struct {
+	key patternCacheKey
+	pat *pattern.Pattern
+	mem uint64
+}
+
+type patternCache struct {
+	generation uint64
+	entries    [patternCacheCapacity]patternCacheEntry
+	count      int
+	nextSlot   int
+	index      map[patternCacheKey]int
+}
+
+func newPatternCache(generation uint64) *patternCache {
+	return &patternCache{
+		generation: generation,
+		index:      make(map[patternCacheKey]int, patternCacheCapacity),
+	}
+}
+
+func (cache *patternCache) clear() {
+	clear(cache.entries[:cache.count])
+	clear(cache.index)
+	cache.count = 0
+	cache.nextSlot = 0
+}
+
+func (cache *patternCache) get(t *rt.Thread, patternStr string, anchored bool) (*pattern.Pattern, error) {
+	if gen := t.ResetGeneration(); gen != cache.generation {
+		cache.clear()
+		cache.generation = gen
+	}
+	key := patternCacheKey{pattern: patternStr, anchored: anchored}
+	if slot, ok := cache.index[key]; ok {
+		t.RequireCPU(1)
+		return cache.entries[slot].pat, nil
+	}
+	pat, patternMem, err := compilePattern(t, patternStr, anchored)
+	if err != nil {
+		return nil, err
+	}
+	slot := cache.nextSlot
+	if cache.count == patternCacheCapacity {
+		evicted := cache.entries[slot]
+		delete(cache.index, evicted.key)
+		t.ReleaseMem(evicted.mem)
+	} else {
+		cache.count++
+	}
+	cache.entries[slot] = patternCacheEntry{
+		key: key,
+		pat: pat,
+		mem: patternMem,
+	}
+	cache.index[key] = slot
+	cache.nextSlot = (slot + 1) % patternCacheCapacity
+	return pat, nil
+}
+
 func compilePattern(t *rt.Thread, patternStr string, anchored bool) (*pattern.Pattern, uint64, error) {
 	t.RequireCPU(uint64(len(patternStr) + 1))
 	if anchored {
@@ -21,7 +88,7 @@ func compilePattern(t *rt.Thread, patternStr string, anchored bool) (*pattern.Pa
 	return pattern.NewUnanchoredWithMemory(patternStr, t.RequireBytes, t.ReleaseMem)
 }
 
-func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+func (cache *patternCache) find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
 		s, patternStr string
 		init          int64 = 1
@@ -59,11 +126,10 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 			t.Push1(next, rt.IntValue(int64(si+i+len(patternStr))))
 		}
 	default:
-		pat, patternMem, err := compilePattern(t, patternStr, true)
+		pat, err := cache.get(t, patternStr, true)
 		if err != nil {
 			return nil, err
 		}
-		defer t.ReleaseMem(patternMem)
 		captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 		t.RequireCPU(usedCPU)
 		if matchErr != nil {
@@ -81,7 +147,7 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return next, nil
 }
 
-func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+func (cache *patternCache) match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
 		s, patternStr string
 		init          int64 = 1
@@ -105,11 +171,10 @@ func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		t.Push1(next, rt.NilValue)
 		return next, nil
 	}
-	pat, patternMem, patternErr := compilePattern(t, patternStr, true)
+	pat, patternErr := cache.get(t, patternStr, true)
 	if patternErr != nil {
 		return nil, patternErr
 	}
-	defer t.ReleaseMem(patternMem)
 	captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 	t.RequireCPU(usedCPU)
 	if matchErr != nil {
@@ -149,7 +214,7 @@ func captureValue(r *rt.Runtime, c pattern.Capture, s string) rt.Value {
 	return rt.StringValue(s[c.Start():c.End()])
 }
 
-func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+func (cache *patternCache) gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
 		s, patternStr string
 		err                 = c.CheckNArgs(2)
@@ -168,7 +233,7 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	// In Lua 5.5, a leading '^' in string.gmatch is a literal character, not an anchor.
-	pat, _, patternErr := compilePattern(t, patternStr, false)
+	pat, patternErr := cache.get(t, patternStr, false)
 	if patternErr != nil {
 		return nil, patternErr
 	}
@@ -189,7 +254,7 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 				return nil, matchErr
 			}
 			if len(captures) == 0 {
-				break
+				return next, nil
 			}
 			gc := captures[0]
 			start, end := gc.Start(), gc.End()
@@ -282,7 +347,7 @@ func writeGsubReplacement(t *rt.Thread, out *strings.Builder, replacementString,
 	return chargedMem, nil
 }
 
-func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+func (cache *patternCache) gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
 		s, patternStr   string
 		maxReplacements int64
@@ -304,11 +369,10 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	replacement = c.Arg(2)
-	pat, patternMem, patternErr := compilePattern(t, patternStr, true)
+	pat, patternErr := cache.get(t, patternStr, true)
 	if patternErr != nil {
 		return nil, patternErr
 	}
-	defer t.ReleaseMem(patternMem)
 
 	var (
 		replacementString string

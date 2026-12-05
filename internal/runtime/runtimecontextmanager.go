@@ -40,9 +40,10 @@ type contextFrame struct {
 
 type runtimeContextManager struct {
 	contextFrame
-	nextFrameID uint64
-	parents     []contextFrame
-	parentBuf   [4]contextFrame
+	nextFrameID         uint64
+	rootResetGeneration uint64
+	parents             []contextFrame
+	parentBuf           [4]contextFrame
 }
 
 type contextSnapshot struct {
@@ -317,6 +318,7 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 		m.parents = m.parentBuf[:0]
 	}
 	m.nextFrameID++
+	m.rootResetGeneration++
 	m.contextFrame = contextFrame{
 		id:            m.nextFrameID,
 		hardLimits:    hardLimits,

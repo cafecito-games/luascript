@@ -149,8 +149,9 @@ func TestPattern(t *testing.T) {
 			invalid: true,
 		},
 		{
-			ptn:     "%e",
-			invalid: true,
+			ptn:      "%e",
+			s:        "e",
+			captures: []Capture{{0, 1}},
 		},
 		{
 			ptn:      "%[",
@@ -162,8 +163,9 @@ func TestPattern(t *testing.T) {
 			invalid: true,
 		},
 		{
-			ptn:     "[%e]",
-			invalid: true,
+			ptn:      "[%e]",
+			s:        "e",
+			captures: []Capture{{0, 1}},
 		},
 		{
 			ptn:     "[x",
@@ -514,5 +516,86 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 	}
 	if peak <= used {
 		t.Fatalf("expected transient growth peak (%d) > steady-state (%d)", peak, used)
+	}
+}
+
+func TestUnknownPatternClassesMatchLiterally(t *testing.T) {
+	pat, err := New("%k")
+	if err != nil {
+		t.Fatalf("unexpected error for %%k: %v", err)
+	}
+	captures, _, err := pat.Match("k", 0, 0)
+	if err != nil || len(captures) != 1 || captures[0] != (Capture{0, 1}) {
+		t.Fatalf("expected %%k to match 'k', got captures=%v err=%v", captures, err)
+	}
+
+	multiPat, err := New("%k%y%q")
+	if err != nil {
+		t.Fatalf("unexpected error for %%k%%y%%q: %v", err)
+	}
+	captures, _, err = multiPat.Match("kyq", 0, 0)
+	if err != nil || len(captures) != 1 || captures[0] != (Capture{0, 3}) {
+		t.Fatalf("expected %%k%%y%%q to match 'kyq', got captures=%v err=%v", captures, err)
+	}
+
+	// %z must still match NUL only, not literal 'z'.
+	zPat, err := New("%z")
+	if err != nil {
+		t.Fatalf("unexpected error for %%z: %v", err)
+	}
+	if captures, _, err := zPat.Match("z", 0, 0); err != nil || len(captures) != 0 {
+		t.Fatalf("expected %%z not to match 'z', got captures=%v err=%v", captures, err)
+	}
+	if captures, _, err := zPat.Match("\x00", 0, 0); err != nil || len(captures) != 1 || captures[0] != (Capture{0, 1}) {
+		t.Fatalf("expected %%z to match NUL, got captures=%v err=%v", captures, err)
+	}
+
+	// %0 must still return an invalid capture index error, and [%1] must still error.
+	if _, err := New("%0"); err == nil {
+		t.Fatal("expected %0 to error")
+	}
+	if _, err := New("[%1]"); err == nil {
+		t.Fatal("expected [%1] to error")
+	}
+}
+
+func TestMatchCapturelessAllocations(t *testing.T) {
+	pat, err := New("%a+")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		captures, _, matchErr := pat.Match("123 alpha beta", 0, 10_000)
+		if matchErr != nil || len(captures) != 1 {
+			t.Fatalf("unexpected match result: captures=%v err=%v", captures, matchErr)
+		}
+	})
+	if allocs > 1 {
+		t.Fatalf("expected at most 1 alloc per capture-less match, got %.1f", allocs)
+	}
+
+	noMatchAllocs := testing.AllocsPerRun(100, func() {
+		captures, _, matchErr := pat.Match("1234567890", 0, 10_000)
+		if matchErr != nil || len(captures) != 0 {
+			t.Fatalf("unexpected no-match result: captures=%v err=%v", captures, matchErr)
+		}
+	})
+	if noMatchAllocs > 0 {
+		t.Fatalf("expected 0 allocs on no-match, got %.1f", noMatchAllocs)
+	}
+}
+
+func BenchmarkMatchNoCapture(b *testing.B) {
+	pat, err := New("%a+")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		captures, _, matchErr := pat.Match("123 alpha beta", 0, 10_000)
+		if matchErr != nil || len(captures) != 1 {
+			b.Fatalf("unexpected match result: captures=%v err=%v", captures, matchErr)
+		}
 	}
 }

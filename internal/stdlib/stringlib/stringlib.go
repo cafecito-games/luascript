@@ -15,18 +15,19 @@ import (
 func Load(r *rt.Runtime) *rt.Table {
 	pkg := rt.NewTable()
 	pkgVal := rt.TableValue(pkg)
+	cache := newPatternCache(r.ResetGeneration())
 
 	rt.SolemnlyDeclareCompliance(
 		rt.ComplyCpuSafe|rt.ComplyMemSafe|rt.ComplyTimeSafe|rt.ComplyIoSafe,
 
 		r.SetEnvGoFunc(pkg, "byte", bytef, 3, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "char", char, 0, true, rt.NoYieldAcross),
-		r.SetEnvGoFunc(pkg, "find", find, 4, false, rt.NoYieldAcross),
-		r.SetEnvGoFunc(pkg, "gmatch", gmatch, 3, false, rt.NoYieldAcross),
-		r.SetEnvGoFunc(pkg, "gsub", gsub, 4, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "find", cache.find, 4, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "gmatch", cache.gmatch, 3, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "gsub", cache.gsub, 4, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "len", lenf, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "lower", lower, 1, false, rt.NoYieldAcross),
-		r.SetEnvGoFunc(pkg, "match", match, 3, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "match", cache.match, 3, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "upper", upper, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "rep", rep, 3, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "reverse", reverse, 1, false, rt.NoYieldAcross),

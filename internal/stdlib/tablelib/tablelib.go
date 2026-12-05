@@ -701,15 +701,6 @@ func sortf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if hasComparator {
 		sorter.termination = rt.NewTerminationWith(c, 1, false)
 	}
-	if hasComparator {
-		reflexive, err := sorter.less(0, 0)
-		if err != nil {
-			return nil, err
-		}
-		if reflexive {
-			return nil, errInvalidOrder
-		}
-	}
 	maxDepth := 2 * bits.Len(uint(size))
 	if err := sorter.sortRange(0, size-1, maxDepth); err != nil {
 		return nil, err

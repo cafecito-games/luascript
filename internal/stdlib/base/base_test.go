@@ -63,19 +63,34 @@ func TestXpcallRejectsNilHandler(t *testing.T) {
 
 func TestErrorNilAndLevels(t *testing.T) {
 	result := evalLua(t, `
+		assert(select("#", pcall(error)) == 2)
 		local ok, err = pcall(error, nil)
 		assert(ok == false)
-		assert(err == nil)
+		assert(err == "<no error object>")
 
 		ok, err = pcall(error)
 		assert(ok == false)
-		assert(err == nil)
+		assert(err == "<no error object>")
+
+		ok, err = pcall(function() error(nil) end)
+		assert(ok == false)
+		assert(err == "<no error object>")
+
+		ok, err = pcall(function() error(false) end)
+		assert(ok == false)
+		assert(err == false)
 
 		ok, err = xpcall(function() error(nil) end, function(e)
 			return e == nil
 		end)
 		assert(ok == false)
 		assert(err == true)
+
+		ok, err = xpcall(function() error("boom") end, function()
+			return nil
+		end)
+		assert(ok == false)
+		assert(err == "<no error object>")
 
 		-- Explicit nil level defaults to level 1 (attaches file:line context).
 		ok, err = pcall(function() error("boom", nil) end)
@@ -543,9 +558,9 @@ func TestAssertMessageContext(t *testing.T) {
 		assert(string.find(err, "base_test.lua:", 1, true) ~= nil)
 		assert(string.find(err, "boom", 1, true) ~= nil)
 
-		-- Non-string error objects are preserved verbatim.
+		-- Non-string error objects are preserved verbatim (nil becomes "<no error object>" in Lua 5.5).
 		ok, err = pcall(function() assert(false, nil) end)
-		assert(ok == false and err == nil)
+		assert(ok == false and err == "<no error object>")
 
 		ok, err = pcall(function() assert(false, 42) end)
 		assert(ok == false and err == 42)
@@ -557,6 +572,46 @@ func TestAssertMessageContext(t *testing.T) {
 		-- Truthy assert returns all arguments.
 		local a, b, c = assert("ok", 1, 2)
 		assert(a == "ok" and b == 1 and c == 2)
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}
+
+func TestToStringNumericMetamethod(t *testing.T) {
+	result := evalLua(t, `
+		local intObj = setmetatable({}, { __tostring = function() return 5 end })
+		local floatObj = setmetatable({}, { __tostring = function() return 5.5 end })
+		assert(tostring(intObj) == "5")
+		assert(tostring(floatObj) == "5.5")
+		assert(string.format("%s", intObj) == "5")
+		assert(string.format("%s", floatObj) == "5.5")
+
+		local badObj = setmetatable({}, { __tostring = function() return {} end })
+		local ok, err = pcall(tostring, badObj)
+		assert(ok == false)
+		assert(string.find(err, "'__tostring' must return a string", 1, true) ~= nil)
+
+		local okFmt, errFmt = pcall(string.format, "%s", badObj)
+		assert(okFmt == false)
+		assert(string.find(errFmt, "'__tostring' must return a string", 1, true) ~= nil)
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}
+
+func TestSelectHashPrefix(t *testing.T) {
+	result := evalLua(t, `
+		assert(select("#", 1, 2) == 2)
+		assert(select("#x", 1, 2) == 2)
+		assert(select("#anything") == 0)
+
+		local ok, err = pcall(select, "x", 1)
+		assert(ok == false)
+		assert(string.find(err, "#1 must be an integer or '#'", 1, true) ~= nil)
 		return true
 	`)
 	ok, valid := result.First().AsBool()

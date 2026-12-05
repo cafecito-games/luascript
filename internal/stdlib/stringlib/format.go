@@ -325,6 +325,25 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			t.RequireMem(estimate)
 			specStr := buildPrintfSpec(flagMinus, flagPlus, flagSpace, flagHash, flagZero, hasWidth, width, hasPrec, precision, goVerb)
 			formatted := fmt.Sprintf(specStr, f)
+			if spec == 'a' || spec == 'A' {
+				if trimmed, changed := trimHexFloatExponent(formatted); changed {
+					formatted = trimmed
+					if hasWidth && len(formatted) < width {
+						switch {
+						case flagMinus:
+							formatted += " "
+						case flagZero:
+							if len(formatted) > 0 && (formatted[0] == '-' || formatted[0] == '+' || formatted[0] == ' ') {
+								formatted = formatted[:1] + "0" + formatted[1:]
+							} else {
+								formatted = "0" + formatted
+							}
+						default:
+							formatted = " " + formatted
+						}
+					}
+				}
+			}
 			formattedLen := uint64(len(formatted))
 			if estimate > formattedLen {
 				t.ReleaseMem(estimate - formattedLen)
@@ -459,10 +478,31 @@ func quoteNonString(v rt.Value) (string, bool) {
 		if math.IsNaN(x) {
 			return "(0/0)", true
 		}
-		return strconv.FormatFloat(x, 'x', -1, 64), true
+		trimmed, _ := trimHexFloatExponent(strconv.FormatFloat(x, 'x', -1, 64))
+		return trimmed, true
 	case rt.BoolType:
 		return strconv.FormatBool(v.AsBool()), true
 	default:
 		return "", false
 	}
+}
+
+func trimHexFloatExponent(formatted string) (string, bool) {
+	expIndex := strings.LastIndexAny(formatted, "pP")
+	if expIndex < 0 || expIndex+3 >= len(formatted) {
+		return formatted, false
+	}
+	sign := formatted[expIndex+1]
+	if sign != '+' && sign != '-' {
+		return formatted, false
+	}
+	digitsStart := expIndex + 2
+	digitsEnd := digitsStart
+	for digitsEnd < len(formatted) && formatted[digitsEnd] >= '0' && formatted[digitsEnd] <= '9' {
+		digitsEnd++
+	}
+	if digitsEnd-digitsStart > 1 && formatted[digitsStart] == '0' {
+		return formatted[:digitsStart] + formatted[digitsStart+1:], true
+	}
+	return formatted, false
 }

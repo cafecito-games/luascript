@@ -337,5 +337,8 @@ func (c *messageHandlerCont) PushEtc(r *Runtime, etc []Value) {
 }
 
 func (c *messageHandlerCont) RunInThread(_ *Thread) (Cont, error) {
+	if c.err.IsNil() {
+		return nil, newHandledError(StringValue("<no error object>"))
+	}
 	return nil, newHandledError(c.err)
 }
