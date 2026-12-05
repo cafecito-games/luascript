@@ -87,12 +87,14 @@ func TestVerifyOpcodes(t *testing.T) {
 		{"type3 closure constant not code", code.LoadClosure(r1, code.KIndex(0)), false},
 		{"type3 push to r0 allowed", code.LoadInt16(r0, 42) | 1<<27, true},
 		{"type3 load into r0 rejected", code.LoadInt16(r0, 1), false},
-		// Type8: A and B are registers; K is a constant index.
+		// Type8: A and B are registers; K is a string constant index.
 		{"type8 in range", code.LoadLookupK(r1, r1, 1), true},
-		{"type8 set in range", code.SetIndexK(r0, r1, 0), true},
+		{"type8 set in range", code.SetIndexK(r0, r1, 1), true},
+		{"type8 load constant not string", code.LoadLookupK(r1, r1, 0), false},
+		{"type8 set constant not string", code.SetIndexK(r0, r1, 0), false},
 		{"type8 load into r0 rejected", code.LoadLookupK(r0, r1, 1), false},
-		{"type8 bad A", code.LoadLookupK(r2, r0, 0), false},
-		{"type8 bad B", code.SetIndexK(r0, r2, 0), false},
+		{"type8 bad A", code.LoadLookupK(r2, r0, 1), false},
+		{"type8 bad B", code.SetIndexK(r0, r2, 1), false},
 		{"type8 constant out of range", code.LoadLookupK(r1, r0, 2), false},
 		// Type4a: A and B are registers.
 		{"type4a in range", code.Transform(code.OpNeg, r1, r0), true},

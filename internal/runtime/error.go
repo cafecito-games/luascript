@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -59,6 +60,26 @@ func ErrorValue(err error) Value {
 	return StringValue(err.Error())
 }
 
+func runtimeOfCont(c Cont) *Runtime {
+	for c != nil {
+		switch x := c.(type) {
+		case *LuaCont:
+			return x.rt
+		case *GoCont:
+			return x.rt
+		case *protectedCall:
+			return x.rt
+		case *Termination:
+			c = x.parent
+		case *messageHandlerCont:
+			c = x.c
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 // AddContext returns a new error with the lineno / source fields set if not
 // already set. Levels <= 0 omit file/line context per Lua's error() semantics.
 func (e *Error) AddContext(c Cont, depth int) *Error {
@@ -73,14 +94,18 @@ func (e *Error) AddContext(c Cont, depth int) *Error {
 	if depth <= 0 {
 		return e
 	}
+	r := runtimeOfCont(c)
 	for depth > 1 && c != nil {
+		if r != nil {
+			r.RequireCPU(1)
+		}
 		c = c.Parent()
 		depth--
 	}
-	return e.attachContContext(c)
+	return e.attachContContext(r, c)
 }
 
-func (e *Error) addNearestLuaContext(c Cont) *Error {
+func (e *Error) addNearestLuaContext(r *Runtime, c Cont) *Error {
 	if e.lineno != 0 || e.handled {
 		return e
 	}
@@ -93,12 +118,15 @@ func (e *Error) addNearestLuaContext(c Cont) *Error {
 		if _, ok := c.(*LuaCont); ok {
 			break
 		}
+		if r != nil {
+			r.RequireCPU(1)
+		}
 		c = c.Parent()
 	}
-	return e.attachContContext(c)
+	return e.attachContContext(r, c)
 }
 
-func (e *Error) attachContContext(c Cont) *Error {
+func (e *Error) attachContContext(r *Runtime, c Cont) *Error {
 	if c == nil {
 		return e
 	}
@@ -112,7 +140,15 @@ func (e *Error) attachContContext(c Cont) *Error {
 	e.source = info.Source
 	s, ok := e.message.TryString()
 	if ok && e.lineno > 0 {
-		e.message = StringValue(fmt.Sprintf("%s:%d: %s", shortSource(e.source), e.lineno, s))
+		src := shortSource(e.source)
+		var lineBuf [24]byte
+		lineBytes := strconv.AppendInt(lineBuf[:0], int64(e.lineno), 10)
+		outLen := len(src) + 1 + len(lineBytes) + 2 + len(s)
+		if r != nil {
+			r.RequireCPU(uint64(outLen/64) + 1)
+			r.RequireBytes(outLen)
+		}
+		e.message = StringValue(src + ":" + string(lineBytes) + ": " + s)
 	}
 	return e
 }
@@ -157,6 +193,9 @@ func (e *Error) Traceback() string {
 }
 
 func (e *Error) captureTraceback(c Cont) {
+	if e.trace != "" {
+		return
+	}
 	const maxFrames = 32
 	var trace strings.Builder
 	for range maxFrames {

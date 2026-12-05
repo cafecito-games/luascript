@@ -106,7 +106,7 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (err error) {
 func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
 	rtErr := ToError(err)
 	if !rtErr.Handled() {
-		rtErr = rtErr.addNearestLuaContext(c)
+		rtErr = rtErr.addNearestLuaContext(t.Runtime, c)
 		handler, handlerDepth := t.messageHandlerFor(c)
 		switch {
 		case handlerDepth >= maxErrorsInMessageHandler:
@@ -122,16 +122,40 @@ func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
 		}
 	}
 	if p := protectedCallFor(c); p != nil {
+		releaseUnwoundConts(t.Runtime, c, p)
 		return p.caught(t, rtErr), nil
 	}
 	rtErr.captureTraceback(c)
+	releaseUnwoundConts(t.Runtime, c, nil)
 	return nil, rtErr
 }
 
-func (t *Thread) call(c Callable, args []Value, next Cont) error {
-	cont := c.Continuation(t, next)
-	t.Push(cont, args...)
-	return t.RunContinuation(cont)
+func releaseUnwoundConts(r *Runtime, from Cont, stop Cont) {
+	for cur := from; cur != nil && cur != stop; {
+		switch cont := cur.(type) {
+		case *messageHandlerCont:
+			cur = cont.c
+		case *LuaCont:
+			next := cont.Next()
+			cont.releaseUnwound(r)
+			cur = next
+		case *GoCont:
+			next := cont.Next()
+			cont.release(r)
+			cur = next
+		default:
+			cur = cur.Next()
+		}
+	}
+}
+
+func releaseCont(r *Runtime, c Cont) {
+	switch cont := c.(type) {
+	case *LuaCont:
+		cont.releaseUnwound(r)
+	case *GoCont:
+		cont.release(r)
+	}
 }
 
 // CallContext pushes a quota context, executes f, and tears down to-be-closed values on exit.
@@ -143,7 +167,7 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	defer func() {
 		t.protectedCallDepth = protectedCallDepth
 		if r := recover(); r != nil {
-			t.truncate(h)
+			t.truncateCloseStack(h)
 			ctx = t.PopContext()
 			termErr, ok := r.(ContextTerminationError)
 			if !ok {
@@ -156,7 +180,7 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	}()
 	err = f()
 	if t.Runtime.Status() == StatusKilled {
-		t.truncate(h)
+		t.truncateCloseStack(h)
 		err = t.termErr
 		return
 	}
@@ -191,11 +215,19 @@ func (s *closeStack) pop() (Value, bool) {
 	return v, true
 }
 
-func (s *closeStack) truncate(h int) {
+func (s *closeStack) truncate(h int) int {
 	sz := len(s.stack)
 	if sz > h {
 		clear(s.stack[h:sz])
 		s.stack = s.stack[:h]
+		return sz - h
+	}
+	return 0
+}
+
+func (t *Thread) truncateCloseStack(h int) {
+	if removed := t.truncate(h); removed > 0 {
+		t.ReleaseArrSize(unsafe.Sizeof(Value{}), removed)
 	}
 }
 
@@ -205,6 +237,7 @@ func (t *Thread) pushToBeClosed(v Value) error {
 			return errors.New("to be closed value missing a __close metamethod")
 		}
 	}
+	t.RequireSize(unsafe.Sizeof(Value{}))
 	t.push(v)
 	return nil
 }
@@ -213,6 +246,7 @@ func (t *Thread) cleanupCloseStack(c Cont, h int, err error) error {
 	closeStack := &t.closeStack
 	for closeStack.size() > h {
 		v, _ := closeStack.pop()
+		t.ReleaseSize(unsafe.Sizeof(Value{}))
 		if Truth(v) {
 			var args []Value
 			if err == nil {

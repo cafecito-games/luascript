@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -24,10 +26,52 @@ type Value struct {
 // not stored in the iface field, but their type is, using a single interface{}
 // value for each scalar type.
 var (
-	dummyInt64   any = int64(0)   // All IntValue instances share this iface
-	dummyFloat64 any = float64(0) // All FloatValue instances share this iface
-	dummyBool    any = false      // All BoolVale instances share this iface
+	dummyInt64       any = int64(0)   // All IntValue instances share this iface
+	dummyFloat64     any = float64(0) // All FloatValue instances share this iface
+	dummyBool        any = false      // All BoolValue instances share this iface
+	dummyShortString any = ""         // All short StringValue (len <= 7) instances share this iface
 )
+
+var singleByteStrings [256]string
+
+func init() {
+	var all [256]byte
+	for i := range all {
+		all[i] = byte(i)
+	}
+	s := string(all[:])
+	for i := range singleByteStrings {
+		singleByteStrings[i] = s[i : i+1]
+	}
+}
+
+type shortStringEntry struct {
+	scalar uint64
+	str    string
+}
+
+const shortStringCacheBits = 11
+
+var shortStringCache [1 << shortStringCacheBits]atomic.Pointer[shortStringEntry]
+
+func decodeShortString(scalar uint64) string {
+	n := scalar >> 56
+	if n == 0 {
+		return ""
+	}
+	if n == 1 {
+		return singleByteStrings[byte(scalar)]
+	}
+	idx := (scalar * 0x9e3779b97f4a7c15) >> (64 - shortStringCacheBits)
+	if entry := shortStringCache[idx].Load(); entry != nil && entry.scalar == scalar {
+		return entry.str
+	}
+	var bs [8]byte
+	binary.LittleEndian.PutUint64(bs[:], scalar)
+	s := string(bs[:n])
+	shortStringCache[idx].Store(&shortStringEntry{scalar: scalar, str: s})
+	return s
+}
 
 // AsValue returns a Value for the passed interface.  Use carefully, as it may
 // trigger allocations (e.g. AsValue(1) will allocate as the interface holding 1
@@ -69,6 +113,8 @@ func (v Value) Interface() any {
 		return v.AsFloat()
 	case bool:
 		return v.AsBool()
+	case string:
+		return v.AsString()
 	default:
 		return v.iface
 	}
@@ -200,14 +246,15 @@ const hashedStringTag = 0xFF << 56
 
 // StringValue returns a Value holding the given arg.
 func StringValue(s string) (v Value) {
-	v.iface = s
 	ls := len(s)
 	if ls <= 7 {
+		v.iface = dummyShortString
 		var bs [8]byte
 		copy(bs[:], s)
 		bs[7] = byte(ls)
-		v.scalar = *(*uint64)(unsafe.Pointer(&bs[0]))
+		v.scalar = binary.LittleEndian.Uint64(bs[:])
 	} else {
+		v.iface = s
 		v.scalar = hashedStringTag | hashStringBytes(s)
 	}
 	return
@@ -405,8 +452,7 @@ func (v Value) ToString() (string, bool) {
 
 func getName(defaultName string, meta *Table) string {
 	if v := RawGet(meta, metaNames[metaName]); !v.IsNil() {
-		s, ok := v.ToString()
-		if ok {
+		if s, ok := v.TryString(); ok {
 			return s
 		}
 	}
@@ -469,7 +515,22 @@ func (v Value) AsBool() bool {
 
 // AsString returns v as a string (or panics).
 func (v Value) AsString() string {
-	return v.iface.(string)
+	s := v.iface.(string)
+	if v.scalar < hashedStringTag {
+		return decodeShortString(v.scalar)
+	}
+	return s
+}
+
+func (v Value) stringLen() (int, bool) {
+	s, ok := v.iface.(string)
+	if !ok {
+		return 0, false
+	}
+	if v.scalar < hashedStringTag {
+		return int(v.scalar >> 56), true
+	}
+	return len(s), true
 }
 
 // AsTable returns v as a *Table (or panics).
@@ -555,6 +616,9 @@ func (v Value) TryFloat() (n float64, ok bool) {
 // TryString converts v to type string if possible (ok is false otherwise).
 func (v Value) TryString() (s string, ok bool) {
 	s, ok = v.iface.(string)
+	if ok && v.scalar < hashedStringTag {
+		s = decodeShortString(v.scalar)
+	}
 	return
 }
 

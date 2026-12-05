@@ -13,6 +13,7 @@ import (
 // some state.
 type LuaCont struct {
 	*Closure
+	rt             *Runtime
 	registers      []Value
 	pc             int32
 	acc            []Value
@@ -48,6 +49,7 @@ func NewLuaCont(t *Thread, clos *Closure, next Cont) *LuaCont {
 	// is a new one: only the fields that aren't need setting.  Assigning a
 	// whole LuaCont would write every field again.
 	cont.Closure = clos
+	cont.rt = t.Runtime
 	cont.registers = registers
 	cont.closeStackBase = t.size()
 	return cont
@@ -65,6 +67,9 @@ func init() {
 }
 
 func (c *LuaCont) release(r *Runtime) {
+	if c.Closure == nil {
+		return
+	}
 	if len(c.acc) > 0 {
 		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
 		c.acc = nil
@@ -77,6 +82,28 @@ func (c *LuaCont) release(r *Runtime) {
 	r.ReleaseArrSize(unsafe.Sizeof(Value{}), int(c.RegCount))
 	r.luaContPool.release(c)
 	r.ReleaseSize(unsafe.Sizeof(LuaCont{}))
+}
+
+func (c *LuaCont) releaseUnwound(r *Runtime) {
+	if c.Closure == nil {
+		return
+	}
+	next := c.Next()
+	for i := 1; i < len(c.registers); i++ {
+		switch pending := c.registers[i].iface.(type) {
+		case *LuaCont:
+			if pending != c && pending != next {
+				c.registers[i] = NilValue
+				pending.releaseUnwound(r)
+			}
+		case *GoCont:
+			if pending != next {
+				c.registers[i] = NilValue
+				pending.release(r)
+			}
+		}
+	}
+	c.release(r)
 }
 
 func (c *LuaCont) reconcileEtcMem(r *Runtime, skipReg code.Reg) {
@@ -112,10 +139,23 @@ func (c *LuaCont) Push(r *Runtime, val Value) {
 	}
 }
 
-// PushEtc implements Cont.PushEtc.  TODO: optimise.
+// PushEtc implements Cont.PushEtc.
 func (c *LuaCont) PushEtc(r *Runtime, vals []Value) {
-	for _, val := range vals {
-		c.Push(r, val)
+	for i, val := range vals {
+		opcode := c.code[c.pc]
+		if !opcode.HasType0() {
+			return
+		}
+		if opcode.GetF() {
+			rem := vals[i:]
+			r.RequireCPU(uint64(len(rem)))
+			r.RequireArrSize(unsafe.Sizeof(Value{}), len(rem))
+			c.acc = append(c.acc, rem...)
+			return
+		}
+		r.RequireCPU(1)
+		c.pc++
+		setReg(c.registers, opcode.GetA(), val)
 	}
 }
 
@@ -145,7 +185,7 @@ RunLoop:
 	for {
 		t.RequireCPU(1)
 
-		if t.areFlagsEnabled(HookFlagLine) {
+		if t.areFlagsEnabled(HookFlagLine) && int(pc) < len(lines) {
 			line := lines[pc]
 			if line > 0 && line != lastLine {
 				lastLine, c.pc = line, pc // the hook can ask where this is
@@ -169,74 +209,96 @@ RunLoop:
 			case code.OpAdd:
 				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
 					res = Value{x.scalar + y.scalar, dummyInt64}
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					res = FloatValue(x.AsFloat() + y.AsFloat())
 				} else if res, ok = Add(x, y); !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaAdd, x, y)
 				}
 			case code.OpSub:
 				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
 					res = Value{x.scalar - y.scalar, dummyInt64}
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					res = FloatValue(x.AsFloat() - y.AsFloat())
 				} else if res, ok = Sub(x, y); !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaSub, x, y)
 				}
 			case code.OpMul:
 				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
 					res = Value{x.scalar * y.scalar, dummyInt64}
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					res = FloatValue(x.AsFloat() * y.AsFloat())
 				} else if res, ok = Mul(x, y); !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaMul, x, y)
 				}
 			case code.OpDiv:
 				if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() / y.AsFloat())
 				} else if res, ok = Div(x, y); !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaDiv, x, y)
 				}
 			case code.OpFloorDiv:
 				res, ok, err = Idiv(x, y)
 				if !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaIdiv, x, y)
 				}
 			case code.OpMod:
 				res, ok, err = Mod(x, y)
 				if !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaMod, x, y)
 				}
 			case code.OpPow:
 				res, ok = Pow(x, y)
 				if !ok {
+					c.pc = pc
 					res, err = binaryArithFallback(t, metaPow, x, y)
 				}
 
 			// Bitwise
 
 			case code.OpBitAnd:
+				c.pc = pc
 				res, err = band(t, x, y)
 			case code.OpBitOr:
+				c.pc = pc
 				res, err = bor(t, x, y)
 			case code.OpBitXor:
+				c.pc = pc
 				res, err = bxor(t, x, y)
 			case code.OpShiftL:
+				c.pc = pc
 				res, err = shl(t, x, y)
 			case code.OpShiftR:
+				c.pc = pc
 				res, err = shr(t, x, y)
 
 			// Comparison
 
 			case code.OpEq:
 				var r bool
+				c.pc = pc
 				r, err = eq(t, x, y)
 				res = BoolValue(r)
 			case code.OpLt:
 				var r bool
+				c.pc = pc
 				r, err = Lt(t, x, y)
 				res = BoolValue(r)
 			case code.OpLeq:
 				var r bool
+				c.pc = pc
 				r, err = le(t, x, y)
 				res = BoolValue(r)
 
 			// Concatenation
 
 			case code.OpConcat:
+				c.pc = pc
 				res, err = Concat(t, x, y)
 			default:
 				panic("unsupported")
@@ -291,9 +353,9 @@ RunLoop:
 					val = *slot
 				} else {
 					var err error
+					c.pc = pc
 					val, err = Index(t, coll, idx)
 					if err != nil {
-						c.pc = pc
 						return nil, err
 					}
 				}
@@ -303,9 +365,11 @@ RunLoop:
 				if slot != nil && !slot.IsNil() && !val.IsNil() && !coll.AsTable().frozen {
 					t.RequireCPU(1)
 					*slot = val
-				} else if err := SetIndex(t, coll, idx, val); err != nil {
+				} else {
 					c.pc = pc
-					return nil, err
+					if err := SetIndex(t, coll, idx, val); err != nil {
+						return nil, err
+					}
 				}
 			}
 			pc++
@@ -315,15 +379,14 @@ RunLoop:
 			coll := getReg(regs, opcode.GetB())
 			key := constAt(consts, uintptr(opcode.GetK8()))
 			hint := hintAt(c.slotCache, pc)
+			c.pc = pc
 			if !opcode.GetF() {
 				val, err := indexStringAt(t, coll, key, hint)
 				if err != nil {
-					c.pc = pc
 					return nil, err
 				}
 				setReg(regs, reg, val)
 			} else if err := setIndexStringAt(t, coll, key, getReg(regs, reg), hint); err != nil {
-				c.pc = pc
 				return nil, err
 			}
 			pc++
@@ -335,8 +398,7 @@ RunLoop:
 			case code.OpInt16:
 				val = IntValue(int64(int16(n)))
 			case code.OpStr2:
-				bytes := [2]byte{byte(n), byte(n >> 8)}
-				val = StringValue(string(bytes[:]))
+				val = Value{scalar: uint64(2)<<56 | uint64(uint16(n)), iface: dummyShortString}
 			case code.OpK:
 				val = constAt(consts, uintptr(n))
 			case code.OpClosureK:
@@ -365,11 +427,14 @@ RunLoop:
 				case code.OpNeg:
 					res, ok = Unm(val)
 					if !ok {
+						c.pc = pc
 						res, err = unaryArithFallback(t, metaUnm, val)
 					}
 				case code.OpBitNot:
+					c.pc = pc
 					res, err = bnot(t, val)
 				case code.OpLen:
+					c.pc = pc
 					res, err = Len(t, val)
 				case code.OpCont, code.OpTailCont:
 					// Continue, inlined by hand: the compiler won't, as
@@ -453,12 +518,12 @@ RunLoop:
 					// indexed as any value is, so it needn't be a table.
 					env := getReg(regs, dst) // rA = _ENV
 					// val is rB = index (name)
+					c.pc = pc
 					v, err := Index(t, env, val)
 					if err == nil && !v.IsNil() {
 						err = fmt.Errorf("global '%s' already defined", val.AsString())
 					}
 					if err != nil {
-						c.pc = pc
 						return nil, err
 					}
 					pc++
@@ -596,6 +661,9 @@ RunLoop:
 					// left to close, before debug hooks are called.  There is
 					// seldom anything, hence the test before the call.
 					if err := t.cleanupCloseStack(c, c.closeStackBase, nil); err != nil {
+						if !isCont {
+							releaseCont(t.Runtime, next)
+						}
 						return nil, err
 					}
 				}
@@ -638,8 +706,8 @@ RunLoop:
 				} else {
 					// Truncate close stack
 					h := c.closeStackBase + int(opcode.GetClStackOffset())
+					c.pc = pc
 					if err := t.cleanupCloseStack(c, h, nil); err != nil {
-						c.pc = pc
 						return nil, err
 					}
 				}
@@ -709,9 +777,9 @@ RunLoop:
 				continue RunLoop
 			case code.OpPrepFor:
 				startReg, stopReg, stepReg := opcode.GetA(), opcode.GetB(), opcode.GetC()
-				start, tstart := ToNumberValue(getReg(regs, startReg))
-				stop, tstop := ToNumberValue(getReg(regs, stopReg))
-				step, tstep := ToNumberValue(getReg(regs, stepReg))
+				start, tstart := toNumberValueMetered(t.Runtime, getReg(regs, startReg))
+				stop, tstop := toNumberValueMetered(t.Runtime, getReg(regs, stopReg))
+				step, tstep := toNumberValueMetered(t.Runtime, getReg(regs, stepReg))
 				if tstart == NaN || tstop == NaN || tstep == NaN {
 					c.pc = pc
 					var (
@@ -765,26 +833,56 @@ RunLoop:
 			// The predicates: the comparison decides the jump.
 
 			case code.OpIfEq:
-				r, err := eq(t, getReg(regs, opcode.GetB()), getReg(regs, opcode.GetC()))
-				if err != nil {
+				x := getReg(regs, opcode.GetB())
+				y := getReg(regs, opcode.GetC())
+				var r bool
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					r = x.scalar == y.scalar
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					r = x.AsFloat() == y.AsFloat()
+				} else {
+					var err error
 					c.pc = pc
-					return nil, err
+					r, err = eq(t, x, y)
+					if err != nil {
+						return nil, err
+					}
 				}
 				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLt:
-				r, err := Lt(t, getReg(regs, opcode.GetB()), getReg(regs, opcode.GetC()))
-				if err != nil {
+				x := getReg(regs, opcode.GetB())
+				y := getReg(regs, opcode.GetC())
+				var r bool
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					r = x.AsInt() < y.AsInt()
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					r = x.AsFloat() < y.AsFloat()
+				} else {
+					var err error
 					c.pc = pc
-					return nil, err
+					r, err = Lt(t, x, y)
+					if err != nil {
+						return nil, err
+					}
 				}
 				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLeq:
-				r, err := le(t, getReg(regs, opcode.GetB()), getReg(regs, opcode.GetC()))
-				if err != nil {
+				x := getReg(regs, opcode.GetB())
+				y := getReg(regs, opcode.GetC())
+				var r bool
+				if ifaceType(x.iface) == int64IfaceType && ifaceType(y.iface) == int64IfaceType {
+					r = x.AsInt() <= y.AsInt()
+				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
+					r = x.AsFloat() <= y.AsFloat()
+				} else {
+					var err error
 					c.pc = pc
-					return nil, err
+					r, err = le(t, x, y)
+					if err != nil {
+						return nil, err
+					}
 				}
 				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
@@ -887,4 +985,11 @@ func (c *LuaCont) DebugInfo() *DebugInfo {
 
 func (c *LuaCont) clearReg(reg code.Reg) {
 	c.registers[reg] = NilValue
+}
+
+func toNumberValueMetered(r *Runtime, v Value) (Value, NumberType) {
+	if slen, ok := v.stringLen(); ok && slen > 64 {
+		r.RequireCPU(uint64(slen / 64))
+	}
+	return ToNumberValue(v)
 }

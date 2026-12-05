@@ -472,7 +472,7 @@ func TestMixedTableLenBinarySearchHashPart(t *testing.T) {
 	mt := &mixedTable{}
 	for i := int64(1); i <= 10000; i++ {
 		if mt.full() {
-			mt.hashTable = mt.hashTable.grow()
+			mt.hashTable = mt.grow()
 		}
 		mt.set(IntValue(i), IntValue(i))
 	}

@@ -29,6 +29,7 @@ import (
 // A protectedCall is the continuation that a function called in protected
 // mode returns to.
 type protectedCall struct {
+	rt      *Runtime
 	next    Cont     // Where the protected call returns
 	handler Callable // The message handler, if there is one
 	name    string   // The function that made the call, for tracebacks
@@ -57,6 +58,7 @@ const maxProtectedCallDepth = 1000
 func (t *Thread) ProtectedCall(name string, f Value, args []Value, handler Callable, next Cont) Cont {
 	t.RequireSize(unsafe.Sizeof(protectedCall{}))
 	p := &protectedCall{
+		rt:               t.Runtime,
 		next:             next,
 		handler:          handler,
 		name:             name,
@@ -123,6 +125,10 @@ func (p *protectedCall) Push(r *Runtime, v Value) {
 
 // PushEtc implements Cont.PushEtc.
 func (p *protectedCall) PushEtc(r *Runtime, etc []Value) {
+	if len(etc) == 0 {
+		return
+	}
+	r.RequireCPU(uint64(len(etc)))
 	r.RequireArrSize(unsafe.Sizeof(Value{}), len(etc))
 	p.results = append(p.results, etc...)
 }

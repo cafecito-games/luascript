@@ -145,14 +145,22 @@ func (t *Table) getString(k Value) Value {
 	return t.findString(k)
 }
 
+func (t *Table) getStringWithRuntime(r *Runtime, k Value) Value {
+	return t.findStringWithRuntime(r, k)
+}
+
 func (t *Table) resetString(k, v Value) (wasSet bool) {
+	return t.resetStringWithRuntime(nil, k, v)
+}
+
+func (t *Table) resetStringWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	if t.frozen {
 		return false
 	}
 	if v.IsNil() {
-		return t.remove(k)
+		return t.removeWithRuntime(r, k)
 	}
-	return t.hashTable.resetString(k, v)
+	return t.hashTable.resetStringWithRuntime(r, k, v)
 }
 
 func (t *Table) setInArrayRoom(k, v Value) bool {
@@ -174,18 +182,30 @@ func (t *Table) Set(k, v Value) uint64 {
 	return t.mixedTable.storage().allocatedSince(before)
 }
 
+func (t *Table) setWithRuntime(r *Runtime, k, v Value) {
+	if v.IsNil() {
+		t.removeWithRuntime(r, k)
+		return
+	}
+	t.insertWithRuntime(r, k, v)
+}
+
 // TableHeaderSize is the memory a new empty table takes.
 const TableHeaderSize = uint64(unsafe.Sizeof(Table{}) + unsafe.Sizeof(mixedTable{}))
 
 // Reset implements t[k] = v only if t[k] was already non-nil.
 func (t *Table) Reset(k, v Value) (wasSet bool) {
+	return t.resetWithRuntime(nil, k, v)
+}
+
+func (t *Table) resetWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	if t.frozen {
 		return false
 	}
 	if v.IsNil() {
-		return t.remove(k)
+		return t.removeWithRuntime(r, k)
 	}
-	return t.reset(k, v)
+	return t.mixedTable.resetWithRuntime(r, k, v)
 }
 
 // Len returns a length for t.
