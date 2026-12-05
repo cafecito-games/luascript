@@ -844,14 +844,29 @@ func (m *runtimeContextManager) ReleaseMem(memAmount uint64) {
 		memAmount = m.usedResources.Memory
 	}
 	m.usedResources.Memory -= memAmount
+	if m.status == StatusKilled || m.stopLevel&HardStop != 0 {
+		m.releaseMemSlow(memAmount)
+		return
+	}
 	if sum := m.releasedMem + memAmount; sum >= m.releasedMem {
 		m.releasedMem = sum
 	} else {
 		m.releasedMem = ^uint64(0)
 	}
-	if m.status == StatusKilled || m.stopLevel&HardStop != 0 {
-		m.memFastLimit = m.usedResources.Memory
+}
+
+//go:noinline
+func (m *runtimeContextManager) releaseMemSlow(memAmount uint64) {
+	m.memFastLimit = m.usedResources.Memory
+	if m.killedMemOffset > 0 {
+		if memAmount <= m.killedMemOffset {
+			m.killedMemOffset -= memAmount
+			return
+		}
+		memAmount -= m.killedMemOffset
+		m.killedMemOffset = 0
 	}
+	m.releasedMem = saturatingAdd(m.releasedMem, memAmount)
 }
 
 func (m *runtimeContextManager) ReleaseSize(sz uintptr) {

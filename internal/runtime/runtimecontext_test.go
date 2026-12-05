@@ -128,4 +128,12 @@ func TestAllocatedMemUnchangedByKilledChildPop(t *testing.T) {
 	require.NotNil(t, popped)
 	assert.Equal(t, uint64(30), manager.UsedResources().Memory)
 	assert.Equal(t, uint64(10), manager.AllocatedMem())
+
+	manager.ReleaseMem(20)
+	assert.Equal(t, uint64(10), manager.UsedResources().Memory)
+	assert.Equal(t, uint64(10), manager.AllocatedMem())
+
+	manager.ReleaseMem(5)
+	assert.Equal(t, uint64(5), manager.UsedResources().Memory)
+	assert.Equal(t, uint64(10), manager.AllocatedMem())
 }

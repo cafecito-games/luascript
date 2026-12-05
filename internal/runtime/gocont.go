@@ -106,18 +106,18 @@ func (c *GoCont) RunInThread(t *Thread) (next Cont, err error) {
 
 	next, err = c.f(t, c)
 
-	if noYieldAcross {
-		t.noYieldDepth--
-	}
-	t.goFunctionCallDepth--
-	t.totalGoFunctionCallDepth--
-
 	t.CheckCanceled()
 	if t.DebugHookFlags&HookFlagReturn != 0 && (err != nil || next == c.next) {
 		// A function that hands over to another continuation has not
 		// returned: that is for what it handed over to (a protected call).
 		_ = t.triggerReturn(t, c)
 	}
+
+	if noYieldAcross {
+		t.noYieldDepth--
+	}
+	t.goFunctionCallDepth--
+	t.totalGoFunctionCallDepth--
 
 	if err != nil {
 		// If there is an error, c is still potentially needed for error
