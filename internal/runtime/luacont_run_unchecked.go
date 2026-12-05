@@ -44,9 +44,9 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() + y.AsFloat())
 				} else if res, ok = Add(x, y); !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaAdd, x, y)
 				}
 			case code.OpSub:
@@ -55,9 +55,9 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() - y.AsFloat())
 				} else if res, ok = Sub(x, y); !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaSub, x, y)
 				}
 			case code.OpMul:
@@ -66,107 +66,107 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() * y.AsFloat())
 				} else if res, ok = Mul(x, y); !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaMul, x, y)
 				}
 			case code.OpDiv:
 				if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() / y.AsFloat())
 				} else if res, ok = Div(x, y); !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaDiv, x, y)
 				}
 			case code.OpFloorDiv:
 				res, ok, err = Idiv(x, y)
 				if !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaIdiv, x, y)
 				}
 			case code.OpMod:
 				res, ok, err = Mod(x, y)
 				if !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaMod, x, y)
 				}
 			case code.OpPow:
 				res, ok = Pow(x, y)
 				if !ok {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = binaryArithFallback(t, metaPow, x, y)
 				}
 
 			case code.OpBitAnd:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = band(t, x, y)
 			case code.OpBitOr:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = bor(t, x, y)
 			case code.OpBitXor:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = bxor(t, x, y)
 			case code.OpShiftL:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = shl(t, x, y)
 			case code.OpShiftR:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = shr(t, x, y)
 
 			case code.OpEq:
 				var r bool
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				r, err = eq(t, x, y)
 				res = BoolValue(r)
 			case code.OpLt:
 				var r bool
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				r, err = Lt(t, x, y)
 				res = BoolValue(r)
 			case code.OpLeq:
 				var r bool
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				r, err = le(t, x, y)
 				res = BoolValue(r)
 
 			case code.OpConcat:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				c.pc = pc
 				res, err = Concat(t, x, y)
 			default:
 				panic("unsupported")
 			}
 			if err != nil {
+				c.pc = pc
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
 				t.CheckCanceled()
-				c.pc = pc
 				return nil, err
 			}
 			setRegUnchecked(regs, dst, res)
@@ -213,9 +213,9 @@ RunLoop:
 					val = *slot
 				} else {
 					var err error
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					val, err = Index(t, coll, idx)
 					if err != nil {
 						return nil, err
@@ -228,9 +228,9 @@ RunLoop:
 					steps++
 					*slot = val
 				} else {
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					if err := SetIndex(t, coll, idx, val); err != nil {
 						return nil, err
 					}
@@ -239,13 +239,13 @@ RunLoop:
 			pc++
 			continue RunLoop
 		case code.Type8Pfx:
+			c.pc = pc
 			t.RequireCPU(steps)
 			steps = 0
 			reg := opcode.GetA()
 			coll := getRegUnchecked(regs, opcode.GetB())
 			key := constAtUnchecked(consts, uintptr(opcode.GetK8()))
 			hint := hintAtUnchecked(c.slotCache, pc)
-			c.pc = pc
 			if !opcode.GetF() {
 				val, err := indexStringAt(t, coll, key, hint)
 				if err != nil {
@@ -268,6 +268,7 @@ RunLoop:
 			case code.OpK:
 				val = constAtUnchecked(consts, uintptr(n))
 			case code.OpClosureK:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				val = FunctionValue(NewClosure(t.Runtime, constAtUnchecked(consts, uintptr(n)).AsCode()))
@@ -276,6 +277,7 @@ RunLoop:
 			}
 			dst := opcode.GetA()
 			if opcode.GetF() {
+				c.pc = pc
 				if steps > 0 {
 					t.RequireCPU(steps)
 					steps = 0
@@ -299,23 +301,24 @@ RunLoop:
 				case code.OpNeg:
 					res, ok = Unm(val)
 					if !ok {
+						c.pc = pc
 						t.RequireCPU(steps)
 						steps = 0
-						c.pc = pc
 						res, err = unaryArithFallback(t, metaUnm, val)
 					}
 				case code.OpBitNot:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = bnot(t, val)
 				case code.OpLen:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
-					c.pc = pc
 					res, err = Len(t, val)
 				case code.OpCont, code.OpTailCont:
 
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					var next Cont = c
@@ -363,6 +366,7 @@ RunLoop:
 					}
 					err = errNotABox
 				case code.OpEtcId:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					cont := getRegUnchecked(regs, dst).AsCont()
@@ -383,6 +387,7 @@ RunLoop:
 				case code.OpNot:
 					res = BoolValue(!Truth(val))
 				case code.OpMkVarargTable:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					arr := val.AsArray()
@@ -400,11 +405,11 @@ RunLoop:
 					res = tbl
 				case code.OpCheckNotDefined:
 
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					env := getRegUnchecked(regs, dst)
 
-					c.pc = pc
 					v, err := Index(t, env, val)
 					if err == nil && !v.IsNil() {
 						err = fmt.Errorf("global '%s' already defined", val.AsString())
@@ -423,6 +428,7 @@ RunLoop:
 				case code.OpCC:
 					res = ContValue(c)
 				case code.OpTable:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					res = TableValue(t.NewTableWithCapacity(opcode.GetL().TableCapacity()))
@@ -435,6 +441,7 @@ RunLoop:
 				case code.OpNil:
 					res = NilValue
 				case code.OpNewBox:
+					c.pc = pc
 					t.RequireCPU(steps)
 					steps = 0
 					t.RequireSize(unsafe.Sizeof(cellBox{}))
@@ -444,14 +451,15 @@ RunLoop:
 				}
 			}
 			if err != nil {
+				c.pc = pc
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
 				t.CheckCanceled()
-				c.pc = pc
 				return nil, err
 			}
 			if opcode.GetF() {
+				c.pc = pc
 				if steps > 0 {
 					t.RequireCPU(steps)
 					steps = 0
@@ -465,12 +473,14 @@ RunLoop:
 		case code.Type5Pfx:
 			switch opcode.GetJ() {
 			case code.OpJump:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
 				pc += int32(opcode.GetOffset())
 				continue RunLoop
 			case code.OpJumpIf:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
@@ -482,6 +492,7 @@ RunLoop:
 				}
 				continue RunLoop
 			case code.OpCall:
+				c.pc = pc
 				contReg := opcode.GetA()
 				isTail := opcode.GetF()
 
@@ -593,19 +604,18 @@ RunLoop:
 				}
 				return next, nil
 			case code.OpClStack:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				if opcode.GetF() {
 
 					v := getRegUnchecked(regs, opcode.GetA())
 					if err := t.pushToBeClosed(v); err != nil {
-						c.pc = pc
 						return nil, err
 					}
 				} else {
 
 					h := c.closeStackBase + int(opcode.GetClStackOffset())
-					c.pc = pc
 					if err := t.cleanupCloseStack(c, h, nil); err != nil {
 						return nil, err
 					}
@@ -616,12 +626,12 @@ RunLoop:
 				panic("unsupported")
 			}
 		case code.Type6Pfx:
+			c.pc = pc
 			t.RequireCPU(steps)
 			steps = 0
 			dst := opcode.GetA()
 			etc, etcMem, etcErr := expandVarargs(t, getRegUnchecked(regs, opcode.GetB()))
 			if etcErr != nil {
-				c.pc = pc
 				return nil, etcErr
 			}
 			idx := int(opcode.GetM())
@@ -672,12 +682,14 @@ RunLoop:
 				if !done {
 					setRegUnchecked(regs, startReg, next)
 				}
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
 				pc = jumpAfterUnchecked(opcodes, pc, !done)
 				continue RunLoop
 			case code.OpPrepFor:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
@@ -742,6 +754,7 @@ RunLoop:
 				continue RunLoop
 
 			case code.OpIfEq:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
@@ -754,7 +767,6 @@ RunLoop:
 					r = x.AsFloat() == y.AsFloat()
 				} else {
 					var err error
-					c.pc = pc
 					r, err = eq(t, x, y)
 					if err != nil {
 						return nil, err
@@ -763,6 +775,7 @@ RunLoop:
 				pc = jumpAfterUnchecked(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLt:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
@@ -775,7 +788,6 @@ RunLoop:
 					r = x.AsFloat() < y.AsFloat()
 				} else {
 					var err error
-					c.pc = pc
 					r, err = Lt(t, x, y)
 					if err != nil {
 						return nil, err
@@ -784,6 +796,7 @@ RunLoop:
 				pc = jumpAfterUnchecked(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLeq:
+				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
 				t.CheckCanceled()
@@ -796,7 +809,6 @@ RunLoop:
 					r = x.AsFloat() <= y.AsFloat()
 				} else {
 					var err error
-					c.pc = pc
 					r, err = le(t, x, y)
 					if err != nil {
 						return nil, err

@@ -26,6 +26,7 @@ RunLoop:
 			c.running = false
 			return c, ErrBudgetSuspended
 		}
+		c.pc = pc
 		t.RequireCPU(1)
 		t.CheckCanceled()
 

@@ -87,6 +87,7 @@ func errorDiagnostic(code, file string, err error) diagnostic {
 	primary := primaryError(err)
 	entry := diagnostic{Code: errorCode(primary, code), File: file, Message: primary.Error()}
 	var compileErr *luascript.CompileError
+	var limitErr *luascript.LimitError
 	var runtimeErr *luascript.RuntimeError
 	switch {
 	case errors.As(primary, &compileErr):
@@ -94,6 +95,12 @@ func errorDiagnostic(code, file string, err error) diagnostic {
 		entry.Line = compileErr.Line
 		entry.Column = compileErr.Column
 		entry.Message = compileErr.Message
+	case errors.As(primary, &limitErr):
+		if limitErr.ChunkName != "" {
+			entry.File = limitErr.ChunkName
+		}
+		entry.Line = limitErr.Line
+		entry.Traceback = limitErr.Traceback
 	case errors.As(primary, &runtimeErr):
 		entry.Message = runtimeErr.Message
 		entry.Traceback = runtimeErr.Traceback

@@ -724,6 +724,26 @@ func translateObservedError(machine *vm.Machine, err error) error {
 }
 
 func translateVMError(err error) error {
+	var vmLimitErr *vm.LimitError
+	if errors.As(err, &vmLimitErr) {
+		var sentinel error
+		switch {
+		case errors.Is(err, vm.ErrExecutionLimitExceeded):
+			sentinel = ErrExecutionLimitExceeded
+		case errors.Is(err, vm.ErrMemoryLimitExceeded):
+			sentinel = ErrMemoryLimitExceeded
+		default:
+			sentinel = err
+		}
+		return &LimitError{
+			Err:       sentinel,
+			Detail:    vmLimitErr.Detail,
+			ChunkName: vmLimitErr.Source,
+			Function:  vmLimitErr.Function,
+			Line:      vmLimitErr.Line,
+			Traceback: vmLimitErr.Traceback,
+		}
+	}
 	switch {
 	case errors.Is(err, vm.ErrExecutionLimitExceeded):
 		detail := strings.TrimPrefix(err.Error(), vm.ErrExecutionLimitExceeded.Error()+": ")

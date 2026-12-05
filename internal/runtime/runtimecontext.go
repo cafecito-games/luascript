@@ -39,9 +39,13 @@ const (
 // ContextTerminationError is raised when a runtime context exhausts its resource limits
 // or is canceled.
 type ContextTerminationError struct {
-	message string
-	kind    TerminationKind
-	cause   error
+	message   string
+	kind      TerminationKind
+	cause     error
+	source    string
+	function  string
+	line      int
+	traceback string
 }
 
 // TerminationKind identifies why a runtime context was terminated.
@@ -74,6 +78,26 @@ func (e ContextTerminationError) Cause() error {
 // Unwrap returns the underlying cancellation cause for errors.Is/errors.As.
 func (e ContextTerminationError) Unwrap() error {
 	return e.cause
+}
+
+// Source returns the short Lua source name where execution stopped, if known.
+func (e ContextTerminationError) Source() string {
+	return e.source
+}
+
+// Function returns the Lua function name where execution stopped, if known.
+func (e ContextTerminationError) Function() string {
+	return e.function
+}
+
+// Line returns the 1-based Lua source line where execution stopped, or 0 if unknown.
+func (e ContextTerminationError) Line() int {
+	return e.line
+}
+
+// Traceback returns the bounded Lua call stack captured when execution stopped.
+func (e ContextTerminationError) Traceback() string {
+	return e.traceback
 }
 
 // RuntimeContextStatus describes the lifecycle status of a context.

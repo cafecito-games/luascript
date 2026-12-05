@@ -65,6 +65,44 @@ func (canceledErr *CanceledError) Unwrap() []error {
 	return []error{ErrCanceled, canceledErr.Cause}
 }
 
+// LimitError reports a quota breach along with the Lua source location where execution stopped.
+type LimitError struct {
+	Kind      rt.TerminationKind
+	Detail    string
+	Source    string
+	Function  string
+	Line      int
+	Traceback string
+}
+
+func (limitErr *LimitError) Error() string {
+	base := limitErr.Unwrap()
+	if base == nil {
+		return limitErr.Detail
+	}
+	if limitErr.Source != "" && limitErr.Line > 0 {
+		if limitErr.Detail != "" {
+			return fmt.Sprintf("%s at %s:%d: %s", base.Error(), limitErr.Source, limitErr.Line, limitErr.Detail)
+		}
+		return fmt.Sprintf("%s at %s:%d", base.Error(), limitErr.Source, limitErr.Line)
+	}
+	if limitErr.Detail != "" {
+		return fmt.Sprintf("%s: %s", base.Error(), limitErr.Detail)
+	}
+	return base.Error()
+}
+
+func (limitErr *LimitError) Unwrap() error {
+	switch limitErr.Kind {
+	case rt.TerminationCPULimit:
+		return ErrExecutionLimitExceeded
+	case rt.TerminationMemoryLimit:
+		return ErrMemoryLimitExceeded
+	default:
+		return nil
+	}
+}
+
 // Limits defines the per-execution resource bounds for a VM run.
 type Limits struct {
 	MaxSourceBytes    int
@@ -1530,10 +1568,15 @@ func translatePanic(recovered any) error {
 	}
 	if termErr, ok := recovered.(rt.ContextTerminationError); ok {
 		switch termErr.Kind() {
-		case rt.TerminationCPULimit:
-			return fmt.Errorf("%w: %s", ErrExecutionLimitExceeded, termErr.Error())
-		case rt.TerminationMemoryLimit:
-			return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, termErr.Error())
+		case rt.TerminationCPULimit, rt.TerminationMemoryLimit:
+			return &LimitError{
+				Kind:      termErr.Kind(),
+				Detail:    termErr.Error(),
+				Source:    termErr.Source(),
+				Function:  termErr.Function(),
+				Line:      termErr.Line(),
+				Traceback: termErr.Traceback(),
+			}
 		case rt.TerminationCanceled:
 			return &CanceledError{Cause: termErr.Cause()}
 		default:

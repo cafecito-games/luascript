@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"unsafe"
 )
 
@@ -103,6 +104,17 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 	}
 	t.runContinuationDepth++
 	defer func() {
+		if r := recover(); r != nil {
+			if termErr, ok := r.(ContextTerminationError); ok {
+				termErr = attachTerminationLocation(termErr, t.currentCont)
+				t.runContinuationDepth--
+				t.currentCont = current
+				panic(termErr)
+			}
+			t.runContinuationDepth--
+			t.currentCont = current
+			panic(r)
+		}
 		t.runContinuationDepth--
 		t.currentCont = current
 	}()
@@ -232,9 +244,12 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	defer func() {
 		t.protectedCallDepth = protectedCallDepth
 		if r := recover(); r != nil {
+			termErr, ok := r.(ContextTerminationError)
+			if ok {
+				termErr = attachTerminationLocation(termErr, t.CurrentCont())
+			}
 			t.truncateCloseStack(h)
 			ctx = t.PopContext()
-			termErr, ok := r.(ContextTerminationError)
 			if !ok {
 				panic(r)
 			}
@@ -245,8 +260,9 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	}()
 	err = f()
 	if t.Runtime.Status() == StatusKilled {
+		termErr := attachTerminationLocation(t.termErr, t.CurrentCont())
 		t.truncateCloseStack(h)
-		err = t.termErr
+		err = termErr
 		return
 	}
 	err = t.cleanupCloseStack(c, h, err)
@@ -349,6 +365,53 @@ func (t *Thread) ResumeCallContext(
 		t.setStatus(StatusError)
 	}
 	return nil, nil, err
+}
+
+func attachTerminationLocation(termErr ContextTerminationError, c Cont) ContextTerminationError {
+	if c == nil || termErr.source != "" || termErr.traceback != "" {
+		return termErr
+	}
+	for cursor := c; cursor != nil; {
+		if luaCont, ok := cursor.(*LuaCont); ok {
+			if info := luaCont.DebugInfo(); info != nil {
+				termErr.source = shortSource(info.Source)
+				termErr.function = info.Name
+				if info.CurrentLine > 0 {
+					termErr.line = int(info.CurrentLine)
+				}
+			}
+			break
+		}
+		switch cont := cursor.(type) {
+		case *Termination:
+			cursor = cont.parent
+		case *messageHandlerCont:
+			cursor = cont.c
+		default:
+			cursor = cursor.Parent()
+		}
+	}
+
+	const maxFrames = 32
+	var trace strings.Builder
+	cursor := c
+	for range maxFrames {
+		if cursor == nil {
+			break
+		}
+		if info := cursor.DebugInfo(); info != nil {
+			if trace.Len() > 0 {
+				trace.WriteByte('\n')
+			}
+			trace.WriteString(formatTraceFrame(info))
+		}
+		cursor = cursor.Parent()
+	}
+	if cursor != nil {
+		trace.WriteString("\n...")
+	}
+	termErr.traceback = trace.String()
+	return termErr
 }
 
 type closeStack struct {
