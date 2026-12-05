@@ -177,26 +177,21 @@ func (c *LuaCont) Parent() Cont {
 
 // RunInThread implements Cont.RunInThread.
 func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
+	if t.areFlagsEnabled(HookFlagLine) {
+		return c.runLoopInstrumented(t)
+	}
+	return c.runLoop(t)
+}
+
+func (c *LuaCont) runLoop(t *Thread) (Cont, error) {
 	pc := c.pc
 	consts := c.consts
-	lines := c.lines
-	var lastLine int32
 	c.running = true
 	opcodes := c.code
 	regs := c.registers
 RunLoop:
 	for {
 		t.RequireCPU(1)
-
-		if t.areFlagsEnabled(HookFlagLine) && int(pc) < len(lines) {
-			line := lines[pc]
-			if line > 0 && line != lastLine {
-				lastLine, c.pc = line, pc // the hook can ask where this is
-				if err := t.triggerLine(t, c, line); err != nil {
-					return nil, err
-				}
-			}
-		}
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
 			dst := opcode.GetA()
