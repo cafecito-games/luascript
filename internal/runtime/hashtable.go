@@ -351,11 +351,25 @@ const minArraySize = 4
 // the values that the hash part holds for keys the array part now covers.  It
 // reports whether it moved any, which leaves the hash part to be cleaned up.
 func (t *mixedTable) growArrayWithRuntime(r *Runtime, sz uintptr) (moved bool) {
-	array := t.array.growWithRuntime(r, sz)
-	if h := t.hashTable; h != nil {
-		if r != nil && len(h.slots) > 0 {
-			r.RequireCPU(uint64(len(h.slots)))
+	if r != nil {
+		var hdr uintptr
+		if t.array == nil {
+			hdr = unsafe.Sizeof(array{})
 		}
+		var cpu uint64
+		if t.array != nil {
+			cpu += uint64(len(t.values))
+		}
+		if t.hashTable != nil {
+			cpu += uint64(len(t.slots))
+		}
+		if cpu > 0 {
+			r.RequireCPU(cpu)
+		}
+		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(Value{}), sz, hdr))
+	}
+	array := t.growUnmetered(sz)
+	if h := t.hashTable; h != nil {
 		for i := range h.slots {
 			it := &h.slots[i]
 			if it.value.IsNil() {
@@ -606,6 +620,9 @@ func (t *hashTable) growWithRuntime(r *Runtime) *hashTable {
 		mask         = sz - 1
 	)
 	if r != nil {
+		if len(t.slots) > 0 {
+			r.RequireCPU(uint64(len(t.slots)))
+		}
 		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), sz, 0))
 	}
 	items := make([]hashTableSlot, sz)
@@ -622,6 +639,9 @@ func (t *hashTable) cleanupWithRuntime(r *Runtime) {
 		return
 	}
 	if r != nil {
+		if len(t.slots) > 0 {
+			r.RequireCPU(uint64(len(t.slots)))
+		}
 		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), uintptr(len(t.slots)), 0))
 	}
 	mask := uintptr(len(t.slots) - 1)
@@ -715,9 +735,6 @@ func (t *hashTable) classifyIndicesWithRuntime(r *Runtime, idxCountByBucket *[ui
 }
 
 func copyItemsWithRuntime(r *Runtime, items, from []hashTableSlot, mask uintptr, nextFree uintptr) uintptr {
-	if r != nil && len(from) > 0 {
-		r.RequireCPU(uint64(len(from)))
-	}
 	for _, it := range from {
 		if !it.value.IsNil() {
 			if insertNewKeyValueWithRuntime(r, items, mask, it.key, it.value, nextFree) {
@@ -948,17 +965,7 @@ func (a *array) nextWithRuntime(r *Runtime, i int64) (next int64, v Value, ok bo
 	return
 }
 
-func (a *array) growWithRuntime(r *Runtime, sz uintptr) *array {
-	if r != nil {
-		var hdr uintptr
-		if a == nil {
-			hdr = unsafe.Sizeof(array{})
-		}
-		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(Value{}), sz, hdr))
-		if a != nil && len(a.values) > 0 {
-			r.RequireCPU(uint64(len(a.values)))
-		}
-	}
+func (a *array) growUnmetered(sz uintptr) *array {
 	values := make([]Value, sz)
 	if a == nil {
 		return &array{values: values}

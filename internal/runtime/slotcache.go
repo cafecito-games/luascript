@@ -40,7 +40,7 @@ type lookupHint struct {
 // hottest path of the field-heavy programs.
 func hintedString(r *Runtime, h *hashTable, k Value, hint *uint16) Value {
 	if g := uintptr(*hint); g < uintptr(1)<<h.base {
-		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() && !it.isChained() {
 			return it.value
 		}
 	}
@@ -51,13 +51,17 @@ func hintedString(r *Runtime, h *hashTable, k Value, hint *uint16) Value {
 }
 
 // hintMiss is the full lookup of k in h after the hint failed, recording the
-// slot found in the hint; nil if k is absent.
+// slot found in the hint; nil if k is absent.  Chained slots are not cached
+// because their lookup incurs collision-probe CPU, which must remain
+// history-independent across repeated calls.
 func hintMiss(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 	it, i := findSlotWithRuntime(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
 	if it == nil || it.value.IsNil() {
 		return nil
 	}
-	*hint = uint16(i)
+	if !it.isChained() {
+		*hint = uint16(i)
+	}
 	return it
 }
 
@@ -113,7 +117,7 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 // slot may be that of an absent key.  The hit is inline, the miss a call.
 func keySlot(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 	if g := uintptr(*hint); g < uintptr(1)<<h.base {
-		if it := &h.slots[g]; it.key.equalsString(k) {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.isChained() {
 			return it
 		}
 	}
@@ -122,7 +126,7 @@ func keySlot(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 
 func keySlotMiss(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 	it, i := findSlotWithRuntime(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
-	if it != nil {
+	if it != nil && !it.isChained() {
 		*hint = uint16(i)
 	}
 	return it

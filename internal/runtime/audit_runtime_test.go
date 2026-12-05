@@ -1114,3 +1114,151 @@ func TestPushContextZeroAllocations(t *testing.T) {
 	assert.True(t, r.Due())
 	r.PopContext()
 }
+
+func TestSlotCacheDeterminismAcrossCalls(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	chunk, err := r.CompileAndLoadLuaChunk("slotcache_det", []byte(`
+		return function(tbl)
+			return tbl.b
+		end
+	`), TableValue(r.GlobalEnv()))
+	require.NoError(t, err)
+
+	term := NewTerminationWith(nil, 1, false)
+	require.NoError(t, Call(mt, FunctionValue(chunk), nil, term))
+	fn := term.Get(0)
+
+	makeTable := func() *Table {
+		tbl := r.NewTableWithCapacity(0, 9)
+		for i, k := range []string{"b", "c", "d", "f", "g", "j", "l", "p", "r"} {
+			r.SetTable(tbl, StringValue(k), IntValue(int64(i+1)))
+		}
+		return tbl
+	}
+
+	callOnce := func() uint64 {
+		tbl := makeTable()
+		res := NewTerminationWith(nil, 1, false)
+		ctx, callErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 1000},
+		}, func() error {
+			return Call(mt, fn, []Value{TableValue(tbl)}, res)
+		})
+		require.NoError(t, callErr)
+		assert.Equal(t, IntValue(1), res.Get(0))
+		return ctx.UsedResources().Cpu
+	}
+
+	coldCPU := callOnce()
+	warmCPU := callOnce()
+	assert.Equal(t, coldCPU, warmCPU, "cold and warm calls must charge identical CPU")
+}
+
+func TestArrayGrowthCPUFailurePreservesExistingEntries(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	tbl := r.NewTableWithCapacity(4, 1)
+	r.SetTable(tbl, IntValue(1), StringValue("one"))
+	r.SetTable(tbl, IntValue(2), StringValue("two"))
+	r.SetTable(tbl, IntValue(6), StringValue("six"))
+
+	_, err := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 6},
+	}, func() error {
+		r.SetTable(tbl, IntValue(5), StringValue("five"))
+		return nil
+	})
+	var termErr ContextTerminationError
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationCPULimit, termErr.Kind())
+
+	assert.Equal(t, StringValue("one"), tbl.Get(IntValue(1)))
+	assert.Equal(t, StringValue("two"), tbl.Get(IntValue(2)))
+	assert.Equal(t, StringValue("six"), tbl.Get(IntValue(6)), "existing hash entry must not be shadowed after failed array growth")
+}
+
+func TestPoppedContextParentRemainsImmutable(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	var innerCtx RuntimeContext
+	_, outerErr := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 100},
+	}, func() error {
+		var innerErr error
+		innerCtx, innerErr = mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 50},
+		}, func() error {
+			mt.RequireCPU(5)
+			return nil
+		})
+		require.NoError(t, innerErr)
+		require.NotNil(t, innerCtx.Parent())
+		assert.Equal(t, uint64(100), innerCtx.Parent().HardLimits().Cpu)
+		return nil
+	})
+	require.NoError(t, outerErr)
+
+	// After outer exits to the unlimited root, innerCtx.Parent() must still reflect outer.
+	require.NotNil(t, innerCtx.Parent())
+	assert.Equal(t, uint64(100), innerCtx.Parent().HardLimits().Cpu)
+	require.NotNil(t, innerCtx.Parent().Parent())
+	assert.Equal(t, uint64(0), innerCtx.Parent().Parent().HardLimits().Cpu)
+	assert.Nil(t, innerCtx.Parent().Parent().Parent())
+
+	// Even after pushing a sibling context, innerCtx.Parent() must not change.
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 555}})
+	assert.Equal(t, uint64(100), innerCtx.Parent().HardLimits().Cpu)
+	r.PopContext()
+}
+
+func TestHardStoppingParentTerminatesChildImmediately(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	postStopRan := false
+	_, outerErr := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000},
+	}, func() error {
+		_, innerErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 500},
+		}, func() error {
+			mt.Parent().SetStopLevel(HardStop)
+			mt.RequireCPU(1)
+			postStopRan = true
+			return nil
+		})
+		return innerErr
+	})
+
+	assert.False(t, postStopRan, "post-stop code in child must not execute after parent HardStop")
+	var termErr ContextTerminationError
+	require.ErrorAs(t, outerErr, &termErr)
+	assert.Equal(t, TerminationForceKill, termErr.Kind())
+
+	// Even if a callback recovers the immediate panic from Parent().SetStopLevel(HardStop),
+	// the active child must remain killed and panic on the next resource charge.
+	postRecoverRan := false
+	_, outerErr2 := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000},
+	}, func() error {
+		_, innerErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 500},
+		}, func() error {
+			func() {
+				defer func() { _ = recover() }()
+				mt.Parent().SetStopLevel(HardStop)
+			}()
+			mt.RequireCPU(1)
+			postRecoverRan = true
+			return nil
+		})
+		return innerErr
+	})
+	assert.False(t, postRecoverRan, "child must still terminate after recovering parent HardStop panic")
+	require.ErrorAs(t, outerErr2, &termErr)
+	assert.Equal(t, TerminationForceKill, termErr.Kind())
+}
