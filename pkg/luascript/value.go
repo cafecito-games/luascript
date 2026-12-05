@@ -82,11 +82,32 @@ func (kind ValueKind) String() string {
 type HostCall struct {
 	internal vm.HostCall
 	args     []Value
+	receiver *handleData
+}
+
+// Receiver returns the underlying Go value of the receiver handle for a handle
+// index callback or handle method call, or nil if no handle receiver is present.
+func (call *HostCall) Receiver() any {
+	if call == nil || call.receiver == nil {
+		return nil
+	}
+	return call.receiver.value
 }
 
 // Args returns a detached copy of all arguments passed from Lua to the host function.
 func (call *HostCall) Args() []Value {
-	if call == nil || len(call.args) == 0 {
+	if call == nil {
+		return nil
+	}
+	if len(call.args) == 0 {
+		if call.receiver != nil && call.receiver.handleType != nil {
+			return []Value{{
+				kind:   KindHandle,
+				frozen: true,
+				text:   call.receiver.handleType.name,
+				ref:    call.receiver,
+			}}
+		}
 		return nil
 	}
 	return slices.Clone(call.args)
@@ -94,7 +115,18 @@ func (call *HostCall) Args() []Value {
 
 // Arg returns argument at zero-based index, or Nil() if out of range.
 func (call *HostCall) Arg(index int) Value {
-	if call == nil || index < 0 || index >= len(call.args) {
+	if call == nil {
+		return Nil()
+	}
+	if index == 0 && len(call.args) == 0 && call.receiver != nil && call.receiver.handleType != nil {
+		return Value{
+			kind:   KindHandle,
+			frozen: true,
+			text:   call.receiver.handleType.name,
+			ref:    call.receiver,
+		}
+	}
+	if index < 0 || index >= len(call.args) {
 		return Nil()
 	}
 	return call.args[index]
@@ -598,6 +630,10 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 }
 
 func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostFunc) *rt.GoFunction {
+	return bridge.newHostGoFunctionWithReceiver(functionName, callback, nil)
+}
+
+func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, callback HostFunc, receiverType *HandleType) *rt.GoFunction {
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall HostCall
 		defer func() {
@@ -629,7 +665,7 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 				if err != nil {
 					thread.ReleaseMem(argsMem)
 					if bridge.strict {
-						caught := isInsideProtectedCall(continuation)
+						caught := isInsideProtectedCall(thread, continuation)
 						argErr := &HostArgumentError{
 							Function: functionName,
 							Index:    index + 1,
@@ -650,9 +686,16 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 				goArgs[index] = converted
 			}
 		}
+		var receiver *handleData
+		if receiverType != nil && len(goArgs) > 0 && goArgs[0].kind == KindHandle {
+			if data, ok := goArgs[0].ref.(*handleData); ok && data != nil && data.handleType == receiverType {
+				receiver = data
+			}
+		}
 		hostCall = HostCall{
 			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
 			args:     goArgs,
+			receiver: receiver,
 		}
 		results, err := callback(&hostCall)
 		hostCall.internal.Invalidate()
@@ -663,7 +706,7 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 		if err != nil {
 			thread.RequireMem(uint64(unsafe.Sizeof(err)))
 			bridge.callbackErrors = append(bridge.callbackErrors, err)
-			if !isInsideProtectedCall(continuation) {
+			if !isInsideProtectedCall(thread, continuation) {
 				bridge.machine.MarkPendingReturnError(err)
 			}
 			return nil, err
@@ -674,7 +717,7 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 		case 1:
 			converted, err := bridge.toRuntimeValue(results[0], 0, false)
 			if err != nil {
-				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
 					bridge.machine.MarkPendingReturnError(err)
 				}
 				return nil, err
@@ -689,7 +732,7 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 			for _, resultValue := range results {
 				converted, err := bridge.toRuntimeValue(resultValue, 0, false)
 				if err != nil {
-					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
 						bridge.machine.MarkPendingReturnError(err)
 					}
 					return nil, err
@@ -982,18 +1025,8 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 	return 0, ErrNestingTooDeep
 }
 
-func isInsideProtectedCall(continuation rt.Cont) bool {
-	for current := continuation.Parent(); current != nil; current = current.Parent() {
-		switch current.(type) {
-		case *rt.LuaCont, *rt.GoCont:
-			continue
-		}
-		info := current.DebugInfo()
-		if info != nil && info.Source == "[Go]" && info.CurrentLine == 0 && (info.Name == "pcall" || info.Name == "xpcall") {
-			return true
-		}
-	}
-	return false
+func isInsideProtectedCall(thread *rt.Thread, continuation rt.Cont) bool {
+	return thread != nil && thread.IsProtectedError(continuation)
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {
