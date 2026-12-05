@@ -10,7 +10,6 @@ import (
 	"github.com/cafecito-games/luascript/internal/ast"
 	"github.com/cafecito-games/luascript/internal/astcomp"
 	"github.com/cafecito-games/luascript/internal/code"
-	"github.com/cafecito-games/luascript/internal/ir"
 	"github.com/cafecito-games/luascript/internal/ircomp"
 	"github.com/cafecito-games/luascript/internal/parsing"
 	"github.com/cafecito-games/luascript/internal/scanner"
@@ -524,13 +523,7 @@ func (r *Runtime) compileLuaStat(name string, stat *ast.BlockStat, statSize uint
 	unitSize := constsSize
 	r.LinearRequire(4, unitSize) // 4 is a factor pulled out of thin air
 
-	// Optimise the IR and compile it to code.  Hoisted constants take
-	// registers over whole loops, so a function that runs out of registers
-	// with them is compiled again without them.
-	unit, err := compileIR(name, kidx, ir.Optimise(constants, ir.PropagateCopies, ir.HoistConstants, ir.LowerCells))
-	if errors.Is(err, ircomp.ErrNotEnoughRegisters) {
-		unit, err = compileIR(name, kidx, ir.Optimise(constants, ir.PropagateCopies, ir.LowerCells))
-	}
+	unit, err := ircomp.CompileUnit(name, kidx, constants)
 	if err != nil {
 		r.ReleaseMem(unitSize)
 		return nil, 0, err
@@ -538,14 +531,6 @@ func (r *Runtime) compileLuaStat(name string, stat *ast.BlockStat, statSize uint
 
 	// We no longer need the constants
 	return unit, unitSize, nil
-}
-
-// compileIR compiles IR constants to a code unit whose main function is the
-// constant kidx.
-func compileIR(name string, kidx uint, constants []ir.Constant) (*code.Unit, error) {
-	kc := ircomp.NewConstantCompiler(constants, code.NewBuilder(name))
-	kc.QueueConstant(kidx)
-	return kc.CompileQueue()
 }
 
 func (r *Runtime) CompileLuaChunkOrExp(name string, source []byte, scannerOptions ...scanner.Option) (unit *code.Unit, sz uint64, err error) {

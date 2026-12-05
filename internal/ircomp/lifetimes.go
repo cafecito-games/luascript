@@ -40,15 +40,29 @@ import (
 // and first, which gives it slot 0.  Registers that receive upvalues are
 // taken by ProcessCode before anything else and left alone here.
 func computeLifetimes(c ir.Code) ir.Code {
-	instrs := make([]ir.Instruction, 0, len(c.Instructions))
-	lines := make([]int, 0, len(c.Lines))
-	for i, instr := range c.Instructions {
+	hasHints := false
+	for _, instr := range c.Instructions {
 		switch instr.(type) {
 		case ir.TakeRegister, ir.ReleaseRegister:
-			continue
+			hasHints = true
 		}
-		instrs = append(instrs, instr)
-		lines = append(lines, c.Lines[i])
+		if hasHints {
+			break
+		}
+	}
+	instrs := c.Instructions
+	lines := c.Lines
+	if hasHints {
+		instrs = make([]ir.Instruction, 0, len(c.Instructions))
+		lines = make([]int, 0, len(c.Lines))
+		for i, instr := range c.Instructions {
+			switch instr.(type) {
+			case ir.TakeRegister, ir.ReleaseRegister:
+				continue
+			}
+			instrs = append(instrs, instr)
+			lines = append(lines, c.Lines[i])
+		}
 	}
 
 	// first and last are positions: 2i for a read by instruction i, 2i+1
@@ -64,8 +78,10 @@ func computeLifetimes(c ir.Code) ir.Code {
 		first[r] = min(first[r], pos)
 		last[r] = max(last[r], pos)
 	}
+	var opBuf []ir.Register
 	for i, instr := range instrs {
-		for _, r := range instr.Reads() {
+		opBuf = instr.ReadsInto(opBuf[:0])
+		for _, r := range opBuf {
 			at(r, 2*i)
 		}
 		if m, ok := instr.(ir.MkClosure); ok {
@@ -76,11 +92,17 @@ func computeLifetimes(c ir.Code) ir.Code {
 				at(r, 2*i+1)
 			}
 		}
-		for _, r := range instr.Writes() {
+		opBuf = instr.WritesInto(opBuf[:0])
+		for _, r := range opBuf {
 			at(r, 2*i+1)
 		}
 	}
-	g := ir.NewGraph(instrs)
+	var g *ir.Graph
+	if !hasHints {
+		g = c.CFG()
+	} else {
+		g = (ir.Code{Instructions: instrs}).CFG()
+	}
 	liveIn, liveOut := g.Liveness(instrs, c.Registers)
 	for b, blk := range g.Blocks {
 		startPosition := 2 * blk.Start

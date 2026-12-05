@@ -83,8 +83,8 @@ func (f *GoFunction) Continuation(t *Thread, next Cont) Cont {
 	return NewGoCont(t, f, next)
 }
 
-// SolemnlyDeclareCompliance adds compliance flags to f.  See quotas.md for
-// details about compliance flags.
+// SolemnlyDeclareCompliance adds compliance flags to f.  See ComplianceFlags
+// for details about compliance flags.
 func (f *GoFunction) SolemnlyDeclareCompliance(flags ComplianceFlags) {
 	if flags >= complyflagsLimit {
 		// User is trying to register a safety flag that is not (yet) defined.
@@ -95,8 +95,8 @@ func (f *GoFunction) SolemnlyDeclareCompliance(flags ComplianceFlags) {
 }
 
 // SolemnlyDeclareCompliance is a convenience function that adds the same set of
-// compliance flags to a number of functions.  See quotas.md for details about
-// compliance flags.
+// compliance flags to a number of functions.  See ComplianceFlags for details
+// about compliance flags.
 func SolemnlyDeclareCompliance(flags ComplianceFlags, fs ...*GoFunction) {
 	for _, f := range fs {
 		f.SolemnlyDeclareCompliance(flags)

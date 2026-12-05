@@ -1,10 +1,10 @@
 package ir
 
 // A Pass rewrites a function's code, keeping its meaning.  Passes run on the
-// IR between the AST compiler and the code generator; notes/ir-passes.md says
-// what a pass may assume.  They need not keep TakeRegister and
-// ReleaseRegister right: the code generator computes register lifetimes
-// itself.
+// IR between the AST compiler and the code generator; see the package doc
+// comment in doc.go for the invariants a pass may assume.  They need not keep
+// TakeRegister and ReleaseRegister right: the code generator computes register
+// lifetimes itself.
 type Pass func(Code) Code
 
 // Optimise applies the passes, in order, to every function in consts.  It

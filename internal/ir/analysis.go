@@ -11,11 +11,15 @@ type analysis struct {
 	writes  []int // how many instructions write each register
 }
 
-func analyse(c Code) *analysis {
+func analyse(c Code, needLoops bool) *analysis {
+	g := c.CFG()
+	if needLoops {
+		g.ensureLoops()
+	}
 	a := &analysis{
 		code:    c,
 		instrs:  c.Instructions,
-		g:       NewGraph(c.Instructions),
+		g:       g,
 		blockOf: make([]int, len(c.Instructions)),
 		writes:  make([]int, len(c.Registers)),
 	}
@@ -24,8 +28,10 @@ func analyse(c Code) *analysis {
 			a.blockOf[i] = b
 		}
 	}
+	var writesBuf []Register
 	for _, instr := range a.instrs {
-		for _, r := range instr.Writes() {
+		writesBuf = instr.WritesInto(writesBuf[:0])
+		for _, r := range writesBuf {
 			a.writes[r]++
 		}
 	}

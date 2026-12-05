@@ -181,6 +181,7 @@ vm, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
 | `MaxExecutionUnits` | `DefaultMaxExecutionUnits` (10,000) | `Call`/`Eval` → `ErrExecutionLimitExceeded` |
 | `MaxMemoryBytes` | `DefaultMaxMemoryBytes` (128 KiB) | `Call`/`Eval` → `ErrMemoryLimitExceeded` |
 | Value nesting depth | 32 (fixed, not configurable) | `Call`/`Eval` → `ErrNestingTooDeep` |
+| Jump offset (per function) | 32,767 opcodes (fixed 16-bit signed offset) | `Compile` → compile error |
 
 Every run reports what it spent, whether it succeeded or not:
 

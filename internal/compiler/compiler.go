@@ -6,7 +6,6 @@ import (
 
 	"github.com/cafecito-games/luascript/internal/astcomp"
 	"github.com/cafecito-games/luascript/internal/code"
-	"github.com/cafecito-games/luascript/internal/ir"
 	"github.com/cafecito-games/luascript/internal/ircomp"
 	"github.com/cafecito-games/luascript/internal/parsing"
 	"github.com/cafecito-games/luascript/internal/scanner"
@@ -18,6 +17,12 @@ type Error struct {
 	Line      int
 	Column    int
 	Message   string
+	Err       error
+}
+
+// Unwrap returns the underlying sentinel or cause error, if any.
+func (compileErr *Error) Unwrap() error {
+	return compileErr.Err
 }
 
 func (compileErr *Error) Error() string {
@@ -69,10 +74,7 @@ func Compile(name string, source []byte, options Options) (compiled *Unit, err e
 		return nil, wrapCompileError(name, err)
 	}
 
-	codeUnit, err := compileIR(name, constantIndex, ir.Optimise(constants, ir.PropagateCopies, ir.HoistConstants, ir.LowerCells))
-	if errors.Is(err, ircomp.ErrNotEnoughRegisters) {
-		codeUnit, err = compileIR(name, constantIndex, ir.Optimise(constants, ir.PropagateCopies, ir.LowerCells))
-	}
+	codeUnit, err := ircomp.CompileUnit(name, constantIndex, constants)
 	if err != nil {
 		return nil, wrapCompileError(name, err)
 	}
@@ -82,12 +84,6 @@ func Compile(name string, source []byte, options Options) (compiled *Unit, err e
 		SourceSize: len(source),
 		Code:       codeUnit,
 	}, nil
-}
-
-func compileIR(name string, constantIndex uint, constants []ir.Constant) (*code.Unit, error) {
-	constantCompiler := ircomp.NewConstantCompiler(constants, code.NewBuilder(name))
-	constantCompiler.QueueConstant(constantIndex)
-	return constantCompiler.CompileQueue()
 }
 
 func wrapParseError(name string, err error) error {
@@ -135,10 +131,12 @@ func wrapCompileError(name string, err error) error {
 			ChunkName: name,
 			Line:      int(compilePanic.Line()),
 			Message:   compilePanic.Message(),
+			Err:       compilePanic,
 		}
 	}
 	return &Error{
 		ChunkName: name,
 		Message:   err.Error(),
+		Err:       err,
 	}
 }

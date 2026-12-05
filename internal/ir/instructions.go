@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cafecito-games/luascript/internal/ops"
@@ -19,6 +20,10 @@ type Instruction interface {
 // instruction implements it; a register that an instruction both reads and
 // writes (a for loop's control registers, say) appears in both lists.
 //
+// Reads and Writes return fresh slices that callers may safely mutate.
+// ReadsInto and WritesInto append the registers to dst and return the extended
+// slice so hot passes can reuse a scratch buffer without allocating.
+//
 // A table being stored into or filled counts as read: the instruction reads
 // the register to find the table.  Upvalues captured by a closure count as
 // read too, although they are cells shared by reference; passes do not
@@ -26,6 +31,8 @@ type Instruction interface {
 type Operands interface {
 	Reads() []Register
 	Writes() []Register
+	ReadsInto(dst []Register) []Register
+	WritesInto(dst []Register) []Register
 	// ReplaceRead returns the instruction with every read of from reading to
 	// instead.  Writes are not affected.
 	ReplaceRead(from, to Register) Instruction
@@ -126,8 +133,10 @@ func (c Combine) ProcessInstr(p InstrProcessor) {
 	p.ProcessCombineInstr(c)
 }
 
-func (c Combine) Reads() []Register  { return []Register{c.Lsrc, c.Rsrc} }
-func (c Combine) Writes() []Register { return []Register{c.Dst} }
+func (c Combine) Reads() []Register                    { return []Register{c.Lsrc, c.Rsrc} }
+func (c Combine) Writes() []Register                   { return []Register{c.Dst} }
+func (c Combine) ReadsInto(dst []Register) []Register  { return append(dst, c.Lsrc, c.Rsrc) }
+func (c Combine) WritesInto(dst []Register) []Register { return append(dst, c.Dst) }
 func (c Combine) ReplaceRead(from, to Register) Instruction {
 	c.Lsrc, c.Rsrc = sub(c.Lsrc, from, to), sub(c.Rsrc, from, to)
 	return c
@@ -160,8 +169,10 @@ func (t Transform) ProcessInstr(p InstrProcessor) {
 	p.ProcessTransformInstr(t)
 }
 
-func (t Transform) Reads() []Register  { return []Register{t.Src} }
-func (t Transform) Writes() []Register { return []Register{t.Dst} }
+func (t Transform) Reads() []Register                    { return []Register{t.Src} }
+func (t Transform) Writes() []Register                   { return []Register{t.Dst} }
+func (t Transform) ReadsInto(dst []Register) []Register  { return append(dst, t.Src) }
+func (t Transform) WritesInto(dst []Register) []Register { return append(dst, t.Dst) }
 func (t Transform) ReplaceRead(from, to Register) Instruction {
 	t.Src = sub(t.Src, from, to)
 	return t
@@ -195,6 +206,8 @@ func (l LoadConst) ProcessInstr(p InstrProcessor) {
 
 func (l LoadConst) Reads() []Register                         { return nil }
 func (l LoadConst) Writes() []Register                        { return []Register{l.Dst} }
+func (l LoadConst) ReadsInto(dst []Register) []Register       { return dst }
+func (l LoadConst) WritesInto(dst []Register) []Register      { return append(dst, l.Dst) }
 func (l LoadConst) ReplaceRead(from, to Register) Instruction { return l }
 
 func (l LoadConst) String() string {
@@ -213,8 +226,10 @@ func (p Push) ProcessInstr(ip InstrProcessor) {
 	ip.ProcessPushInstr(p)
 }
 
-func (p Push) Reads() []Register  { return []Register{p.Cont, p.Item} }
-func (p Push) Writes() []Register { return nil }
+func (p Push) Reads() []Register                    { return []Register{p.Cont, p.Item} }
+func (p Push) Writes() []Register                   { return nil }
+func (p Push) ReadsInto(dst []Register) []Register  { return append(dst, p.Cont, p.Item) }
+func (p Push) WritesInto(dst []Register) []Register { return dst }
 func (p Push) ReplaceRead(from, to Register) Instruction {
 	p.Cont, p.Item = sub(p.Cont, from, to), sub(p.Item, from, to)
 	return p
@@ -240,6 +255,8 @@ func (j Jump) ProcessInstr(p InstrProcessor) {
 
 func (j Jump) Reads() []Register                         { return nil }
 func (j Jump) Writes() []Register                        { return nil }
+func (j Jump) ReadsInto(dst []Register) []Register       { return dst }
+func (j Jump) WritesInto(dst []Register) []Register      { return dst }
 func (j Jump) ReplaceRead(from, to Register) Instruction { return j }
 
 // JumpIf jumps to the given label if the boolean value in Cond is different from Not.
@@ -254,8 +271,10 @@ func (j JumpIf) ProcessInstr(p InstrProcessor) {
 	p.ProcessJumpIfInstr(j)
 }
 
-func (j JumpIf) Reads() []Register  { return []Register{j.Cond} }
-func (j JumpIf) Writes() []Register { return nil }
+func (j JumpIf) Reads() []Register                    { return []Register{j.Cond} }
+func (j JumpIf) Writes() []Register                   { return nil }
+func (j JumpIf) ReadsInto(dst []Register) []Register  { return append(dst, j.Cond) }
+func (j JumpIf) WritesInto(dst []Register) []Register { return dst }
 func (j JumpIf) ReplaceRead(from, to Register) Instruction {
 	j.Cond = sub(j.Cond, from, to)
 	return j
@@ -279,8 +298,10 @@ func (c Call) ProcessInstr(p InstrProcessor) {
 	p.ProcessCallInstr(c)
 }
 
-func (c Call) Reads() []Register  { return append([]Register{c.Cont}, c.Args...) }
-func (c Call) Writes() []Register { return nil }
+func (c Call) Reads() []Register                    { return append([]Register{c.Cont}, c.Args...) }
+func (c Call) Writes() []Register                   { return nil }
+func (c Call) ReadsInto(dst []Register) []Register  { return append(append(dst, c.Cont), c.Args...) }
+func (c Call) WritesInto(dst []Register) []Register { return dst }
 func (c Call) ReplaceRead(from, to Register) Instruction {
 	c.Cont = sub(c.Cont, from, to)
 	args := make([]Register, len(c.Args))
@@ -318,8 +339,10 @@ func (m MkClosure) ProcessInstr(p InstrProcessor) {
 	p.ProcessMkClosureInstr(m)
 }
 
-func (m MkClosure) Reads() []Register  { return m.Upvalues }
-func (m MkClosure) Writes() []Register { return []Register{m.Dst} }
+func (m MkClosure) Reads() []Register                    { return slices.Clone(m.Upvalues) }
+func (m MkClosure) Writes() []Register                   { return []Register{m.Dst} }
+func (m MkClosure) ReadsInto(dst []Register) []Register  { return append(dst, m.Upvalues...) }
+func (m MkClosure) WritesInto(dst []Register) []Register { return append(dst, m.Dst) }
 func (m MkClosure) ReplaceRead(from, to Register) Instruction {
 	ups := make([]Register, len(m.Upvalues))
 	for j, r := range m.Upvalues {
@@ -364,8 +387,10 @@ func (m MkCont) ProcessInstr(p InstrProcessor) {
 	p.ProcessMkContInstr(m)
 }
 
-func (m MkCont) Reads() []Register  { return []Register{m.Closure} }
-func (m MkCont) Writes() []Register { return []Register{m.Dst} }
+func (m MkCont) Reads() []Register                    { return []Register{m.Closure} }
+func (m MkCont) Writes() []Register                   { return []Register{m.Dst} }
+func (m MkCont) ReadsInto(dst []Register) []Register  { return append(dst, m.Closure) }
+func (m MkCont) WritesInto(dst []Register) []Register { return append(dst, m.Dst) }
 func (m MkCont) ReplaceRead(from, to Register) Instruction {
 	m.Closure = sub(m.Closure, from, to)
 	return m
@@ -388,6 +413,8 @@ func (i ClearReg) ProcessInstr(p InstrProcessor) {
 
 func (i ClearReg) Reads() []Register                         { return nil }
 func (i ClearReg) Writes() []Register                        { return []Register{i.Dst} }
+func (i ClearReg) ReadsInto(dst []Register) []Register       { return dst }
+func (i ClearReg) WritesInto(dst []Register) []Register      { return append(dst, i.Dst) }
 func (i ClearReg) ReplaceRead(from, to Register) Instruction { return i }
 
 func (i ClearReg) String() string {
@@ -396,7 +423,7 @@ func (i ClearReg) String() string {
 
 // Load reads the contents of the box held in Box into Dst.  A box is a
 // value that a captured local lives in, shared with the closures that
-// capture it (notes/cells.md); the lowering of cells (LowerCells) emits
+// capture it; the lowering of cells (LowerCells) emits
 // loads, stores and new boxes, and only they touch a box's contents.
 type Load struct {
 	Dst, Box Register
@@ -418,8 +445,10 @@ func (l Load) ProcessInstr(p InstrProcessor) {
 	p.ProcessLoadInstr(l)
 }
 
-func (l Load) Reads() []Register  { return []Register{l.Box} }
-func (l Load) Writes() []Register { return []Register{l.Dst} }
+func (l Load) Reads() []Register                    { return []Register{l.Box} }
+func (l Load) Writes() []Register                   { return []Register{l.Dst} }
+func (l Load) ReadsInto(dst []Register) []Register  { return append(dst, l.Box) }
+func (l Load) WritesInto(dst []Register) []Register { return append(dst, l.Dst) }
 func (l Load) ReplaceRead(from, to Register) Instruction {
 	l.Box = sub(l.Box, from, to)
 	return l
@@ -440,8 +469,10 @@ func (s Store) ProcessInstr(p InstrProcessor) {
 	p.ProcessStoreInstr(s)
 }
 
-func (s Store) Reads() []Register  { return []Register{s.Box, s.Src} }
-func (s Store) Writes() []Register { return nil }
+func (s Store) Reads() []Register                    { return []Register{s.Box, s.Src} }
+func (s Store) Writes() []Register                   { return nil }
+func (s Store) ReadsInto(dst []Register) []Register  { return append(dst, s.Box, s.Src) }
+func (s Store) WritesInto(dst []Register) []Register { return dst }
 func (s Store) ReplaceRead(from, to Register) Instruction {
 	s.Box, s.Src = sub(s.Box, from, to), sub(s.Src, from, to)
 	return s
@@ -464,6 +495,8 @@ func (n NewBox) ProcessInstr(p InstrProcessor) {
 
 func (n NewBox) Reads() []Register                         { return nil }
 func (n NewBox) Writes() []Register                        { return []Register{n.Dst} }
+func (n NewBox) ReadsInto(dst []Register) []Register       { return dst }
+func (n NewBox) WritesInto(dst []Register) []Register      { return append(dst, n.Dst) }
 func (n NewBox) ReplaceRead(from, to Register) Instruction { return n }
 
 func (n NewBox) String() string {
@@ -485,6 +518,8 @@ func (m MkTable) ProcessInstr(p InstrProcessor) {
 
 func (m MkTable) Reads() []Register                         { return nil }
 func (m MkTable) Writes() []Register                        { return []Register{m.Dst} }
+func (m MkTable) ReadsInto(dst []Register) []Register       { return dst }
+func (m MkTable) WritesInto(dst []Register) []Register      { return append(dst, m.Dst) }
 func (m MkTable) ReplaceRead(from, to Register) Instruction { return m }
 
 func (m MkTable) String() string {
@@ -506,8 +541,10 @@ func (m MkVarargTable) ProcessInstr(p InstrProcessor) {
 	p.ProcessMkVarargTableInstr(m)
 }
 
-func (m MkVarargTable) Reads() []Register  { return []Register{m.Etc} }
-func (m MkVarargTable) Writes() []Register { return []Register{m.Dst, m.Etc} }
+func (m MkVarargTable) Reads() []Register                    { return []Register{m.Etc} }
+func (m MkVarargTable) Writes() []Register                   { return []Register{m.Dst, m.Etc} }
+func (m MkVarargTable) ReadsInto(dst []Register) []Register  { return append(dst, m.Etc) }
+func (m MkVarargTable) WritesInto(dst []Register) []Register { return append(dst, m.Dst, m.Etc) }
 func (m MkVarargTable) ReplaceRead(from, to Register) Instruction {
 	m.Etc = sub(m.Etc, from, to)
 	return m
@@ -552,8 +589,10 @@ func (s Lookup) ProcessInstr(p InstrProcessor) {
 	p.ProcessLookupInstr(s)
 }
 
-func (s Lookup) Reads() []Register  { return []Register{s.Table, s.Index} }
-func (s Lookup) Writes() []Register { return []Register{s.Dst} }
+func (s Lookup) Reads() []Register                    { return []Register{s.Table, s.Index} }
+func (s Lookup) Writes() []Register                   { return []Register{s.Dst} }
+func (s Lookup) ReadsInto(dst []Register) []Register  { return append(dst, s.Table, s.Index) }
+func (s Lookup) WritesInto(dst []Register) []Register { return append(dst, s.Dst) }
 func (s Lookup) ReplaceRead(from, to Register) Instruction {
 	s.Table, s.Index = sub(s.Table, from, to), sub(s.Index, from, to)
 	return s
@@ -588,8 +627,10 @@ func (s LookupK) ProcessInstr(p InstrProcessor) {
 	p.ProcessLookupKInstr(s)
 }
 
-func (s LookupK) Reads() []Register  { return []Register{s.Table} }
-func (s LookupK) Writes() []Register { return []Register{s.Dst} }
+func (s LookupK) Reads() []Register                    { return []Register{s.Table} }
+func (s LookupK) Writes() []Register                   { return []Register{s.Dst} }
+func (s LookupK) ReadsInto(dst []Register) []Register  { return append(dst, s.Table) }
+func (s LookupK) WritesInto(dst []Register) []Register { return append(dst, s.Dst) }
 func (s LookupK) ReplaceRead(from, to Register) Instruction {
 	s.Table = sub(s.Table, from, to)
 	return s
@@ -615,8 +656,10 @@ func (s SetIndex) ProcessInstr(p InstrProcessor) {
 	p.ProcessSetIndexInstr(s)
 }
 
-func (s SetIndex) Reads() []Register  { return []Register{s.Table, s.Index, s.Src} }
-func (s SetIndex) Writes() []Register { return nil }
+func (s SetIndex) Reads() []Register                    { return []Register{s.Table, s.Index, s.Src} }
+func (s SetIndex) Writes() []Register                   { return nil }
+func (s SetIndex) ReadsInto(dst []Register) []Register  { return append(dst, s.Table, s.Index, s.Src) }
+func (s SetIndex) WritesInto(dst []Register) []Register { return dst }
 func (s SetIndex) ReplaceRead(from, to Register) Instruction {
 	s.Table, s.Index, s.Src = sub(s.Table, from, to), sub(s.Index, from, to), sub(s.Src, from, to)
 	return s
@@ -639,8 +682,10 @@ func (s SetIndexK) ProcessInstr(p InstrProcessor) {
 	p.ProcessSetIndexKInstr(s)
 }
 
-func (s SetIndexK) Reads() []Register  { return []Register{s.Table, s.Src} }
-func (s SetIndexK) Writes() []Register { return nil }
+func (s SetIndexK) Reads() []Register                    { return []Register{s.Table, s.Src} }
+func (s SetIndexK) Writes() []Register                   { return nil }
+func (s SetIndexK) ReadsInto(dst []Register) []Register  { return append(dst, s.Table, s.Src) }
+func (s SetIndexK) WritesInto(dst []Register) []Register { return dst }
 func (s SetIndexK) ReplaceRead(from, to Register) Instruction {
 	s.Table, s.Src = sub(s.Table, from, to), sub(s.Src, from, to)
 	return s
@@ -661,7 +706,9 @@ func (r Receive) ProcessInstr(p InstrProcessor) {
 }
 
 func (r Receive) Reads() []Register                         { return nil }
-func (r Receive) Writes() []Register                        { return r.Dst }
+func (r Receive) Writes() []Register                        { return slices.Clone(r.Dst) }
+func (r Receive) ReadsInto(dst []Register) []Register       { return dst }
+func (r Receive) WritesInto(dst []Register) []Register      { return append(dst, r.Dst...) }
 func (r Receive) ReplaceRead(from, to Register) Instruction { return r }
 
 func (r Receive) String() string {
@@ -684,8 +731,12 @@ func (r ReceiveEtc) ProcessInstr(p InstrProcessor) {
 	p.ProcessReceiveEtcInstr(r)
 }
 
-func (r ReceiveEtc) Reads() []Register                         { return nil }
-func (r ReceiveEtc) Writes() []Register                        { return append(append([]Register{}, r.Dst...), r.Etc) }
+func (r ReceiveEtc) Reads() []Register                   { return nil }
+func (r ReceiveEtc) Writes() []Register                  { return append(append([]Register{}, r.Dst...), r.Etc) }
+func (r ReceiveEtc) ReadsInto(dst []Register) []Register { return dst }
+func (r ReceiveEtc) WritesInto(dst []Register) []Register {
+	return append(append(dst, r.Dst...), r.Etc)
+}
 func (r ReceiveEtc) ReplaceRead(from, to Register) Instruction { return r }
 
 // EtcLookup finds the value at index Idx in the Etc register and puts it in
@@ -716,8 +767,10 @@ func (l EtcLookup) ProcessInstr(p InstrProcessor) {
 	p.ProcessEtcLookupInstr(l)
 }
 
-func (l EtcLookup) Reads() []Register  { return []Register{l.Etc} }
-func (l EtcLookup) Writes() []Register { return []Register{l.Dst} }
+func (l EtcLookup) Reads() []Register                    { return []Register{l.Etc} }
+func (l EtcLookup) Writes() []Register                   { return []Register{l.Dst} }
+func (l EtcLookup) ReadsInto(dst []Register) []Register  { return append(dst, l.Etc) }
+func (l EtcLookup) WritesInto(dst []Register) []Register { return append(dst, l.Dst) }
 func (l EtcLookup) ReplaceRead(from, to Register) Instruction {
 	l.Etc = sub(l.Etc, from, to)
 	return l
@@ -740,8 +793,10 @@ func (f FillTable) ProcessInstr(p InstrProcessor) {
 	p.ProcessFillTableInstr(f)
 }
 
-func (f FillTable) Reads() []Register  { return []Register{f.Etc, f.Dst} }
-func (f FillTable) Writes() []Register { return nil }
+func (f FillTable) Reads() []Register                    { return []Register{f.Etc, f.Dst} }
+func (f FillTable) Writes() []Register                   { return nil }
+func (f FillTable) ReadsInto(dst []Register) []Register  { return append(dst, f.Etc, f.Dst) }
+func (f FillTable) WritesInto(dst []Register) []Register { return dst }
 func (f FillTable) ReplaceRead(from, to Register) Instruction {
 	f.Etc, f.Dst = sub(f.Etc, from, to), sub(f.Dst, from, to)
 	return f
@@ -765,6 +820,8 @@ func (t TruncateCloseStack) ProcessInstr(p InstrProcessor) {
 
 func (t TruncateCloseStack) Reads() []Register                         { return nil }
 func (t TruncateCloseStack) Writes() []Register                        { return nil }
+func (t TruncateCloseStack) ReadsInto(dst []Register) []Register       { return dst }
+func (t TruncateCloseStack) WritesInto(dst []Register) []Register      { return dst }
 func (t TruncateCloseStack) ReplaceRead(from, to Register) Instruction { return t }
 
 // PushCloseStack truncates pushes the value Src to the close stack.  This
@@ -783,8 +840,10 @@ func (i PushCloseStack) ProcessInstr(p InstrProcessor) {
 	p.ProcessPushCloseStackInstr(i)
 }
 
-func (i PushCloseStack) Reads() []Register  { return []Register{i.Src} }
-func (i PushCloseStack) Writes() []Register { return nil }
+func (i PushCloseStack) Reads() []Register                    { return []Register{i.Src} }
+func (i PushCloseStack) Writes() []Register                   { return nil }
+func (i PushCloseStack) ReadsInto(dst []Register) []Register  { return append(dst, i.Src) }
+func (i PushCloseStack) WritesInto(dst []Register) []Register { return dst }
 func (i PushCloseStack) ReplaceRead(from, to Register) Instruction {
 	i.Src = sub(i.Src, from, to)
 	return i
@@ -808,6 +867,8 @@ func (t TakeRegister) ProcessInstr(p InstrProcessor) {
 
 func (t TakeRegister) Reads() []Register                         { return nil }
 func (t TakeRegister) Writes() []Register                        { return nil }
+func (t TakeRegister) ReadsInto(dst []Register) []Register       { return dst }
+func (t TakeRegister) WritesInto(dst []Register) []Register      { return dst }
 func (t TakeRegister) ReplaceRead(from, to Register) Instruction { return t }
 
 // ReleaseRegister is not a real instruction.  It is a hint to the next stage
@@ -828,6 +889,8 @@ func (r ReleaseRegister) ProcessInstr(p InstrProcessor) {
 
 func (r ReleaseRegister) Reads() []Register                         { return nil }
 func (r ReleaseRegister) Writes() []Register                        { return nil }
+func (r ReleaseRegister) ReadsInto(dst []Register) []Register       { return dst }
+func (r ReleaseRegister) WritesInto(dst []Register) []Register      { return dst }
 func (r ReleaseRegister) ReplaceRead(from, to Register) Instruction { return r }
 
 // DeclareLabel is not a real IR instruction.  It is a placeholder for the
@@ -848,6 +911,8 @@ func (l DeclareLabel) ProcessInstr(p InstrProcessor) {
 
 func (l DeclareLabel) Reads() []Register                         { return nil }
 func (l DeclareLabel) Writes() []Register                        { return nil }
+func (l DeclareLabel) ReadsInto(dst []Register) []Register       { return dst }
+func (l DeclareLabel) WritesInto(dst []Register) []Register      { return dst }
 func (l DeclareLabel) ReplaceRead(from, to Register) Instruction { return l }
 
 // JumpIfCmp compares Lsrc and Rsrc with Op (OpEq, OpLt or OpLeq) and jumps
@@ -874,8 +939,10 @@ func (j JumpIfCmp) ProcessInstr(p InstrProcessor) {
 	p.ProcessJumpIfCmpInstr(j)
 }
 
-func (j JumpIfCmp) Reads() []Register  { return []Register{j.Lsrc, j.Rsrc} }
-func (j JumpIfCmp) Writes() []Register { return nil }
+func (j JumpIfCmp) Reads() []Register                    { return []Register{j.Lsrc, j.Rsrc} }
+func (j JumpIfCmp) Writes() []Register                   { return nil }
+func (j JumpIfCmp) ReadsInto(dst []Register) []Register  { return append(dst, j.Lsrc, j.Rsrc) }
+func (j JumpIfCmp) WritesInto(dst []Register) []Register { return dst }
 func (j JumpIfCmp) ReplaceRead(from, to Register) Instruction {
 	j.Lsrc, j.Rsrc = sub(j.Lsrc, from, to), sub(j.Rsrc, from, to)
 	return j
@@ -899,6 +966,12 @@ func (i PrepForLoop) ProcessInstr(p InstrProcessor) {
 
 func (i PrepForLoop) Reads() []Register  { return []Register{i.Start, i.Stop, i.Step} }
 func (i PrepForLoop) Writes() []Register { return []Register{i.Start, i.Stop, i.Step} }
+func (i PrepForLoop) ReadsInto(dst []Register) []Register {
+	return append(dst, i.Start, i.Stop, i.Step)
+}
+func (i PrepForLoop) WritesInto(dst []Register) []Register {
+	return append(dst, i.Start, i.Stop, i.Step)
+}
 func (i PrepForLoop) ReplaceRead(from, to Register) Instruction {
 	i.Start, i.Stop, i.Step = sub(i.Start, from, to), sub(i.Stop, from, to), sub(i.Step, from, to)
 	return i
@@ -919,8 +992,12 @@ func (i AdvForLoop) ProcessInstr(p InstrProcessor) {
 	p.ProcessAdvForLoopInstr(i)
 }
 
-func (i AdvForLoop) Reads() []Register  { return []Register{i.Start, i.Stop, i.Step} }
-func (i AdvForLoop) Writes() []Register { return []Register{i.Start, i.Stop, i.Step} }
+func (i AdvForLoop) Reads() []Register                   { return []Register{i.Start, i.Stop, i.Step} }
+func (i AdvForLoop) Writes() []Register                  { return []Register{i.Start, i.Stop, i.Step} }
+func (i AdvForLoop) ReadsInto(dst []Register) []Register { return append(dst, i.Start, i.Stop, i.Step) }
+func (i AdvForLoop) WritesInto(dst []Register) []Register {
+	return append(dst, i.Start, i.Stop, i.Step)
+}
 func (i AdvForLoop) ReplaceRead(from, to Register) Instruction {
 	i.Start, i.Stop, i.Step = sub(i.Start, from, to), sub(i.Stop, from, to), sub(i.Step, from, to)
 	return i

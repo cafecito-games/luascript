@@ -7,7 +7,7 @@ import (
 )
 
 // Graph is the control-flow graph of a function's instructions: which code
-// can run after which.  See notes/control-flow-graph.md.
+// can run after which.
 //
 // The instructions are cut into blocks, runs entered only at their first
 // instruction and left only after their last.  A block starts at a label
@@ -85,7 +85,9 @@ type Graph struct {
 	// blocks comes first" without searching Order.
 	rank []int
 
-	labels map[Label]int // the block each label starts
+	labels         map[Label]int // the block each label starts
+	dominatorsDone bool
+	loopsDone      bool
 }
 
 // Block is a run of instructions, Instructions[Start:End].
@@ -106,17 +108,52 @@ type Loop struct {
 	Parent  int   // the loop this one is nested in, or -1
 }
 
-// NewGraph builds the control-flow graph of instrs.
+// NewGraph builds the control-flow graph of instrs, including immediate
+// dominators and loop nests.
 func NewGraph(instrs []Instruction) *Graph {
+	g := newCFG(instrs)
+	g.ensureDominators()
+	g.ensureLoops()
+	return g
+}
+
+// newCFG builds the basic blocks, edges, and reverse-postorder of instrs
+// without computing dominators or loops.
+func newCFG(instrs []Instruction) *Graph {
 	g := &Graph{}
 	g.cutBlocks(instrs)
 	g.orderBlocks()
+	return g
+}
+
+// CFG returns the cached control-flow graph for c, building a lightweight CFG
+// (blocks, edges, and reverse-postorder) if none is cached.
+func (c Code) CFG() *Graph {
+	if c.graph != nil {
+		return c.graph
+	}
+	return newCFG(c.Instructions)
+}
+
+func (g *Graph) ensureDominators() {
+	if g.dominatorsDone {
+		return
+	}
 	g.findDominators()
+	g.dominatorsDone = true
+}
+
+func (g *Graph) ensureLoops() {
+	if g.loopsDone {
+		return
+	}
 	for i := range g.Blocks {
 		g.Blocks[i].Loop = -1
 	}
-	g.findLoops(slices.Sorted(slices.Values(g.Order)), -1, map[[2]int]bool{})
-	return g
+	sortedOrder := slices.Clone(g.Order)
+	slices.Sort(sortedOrder)
+	g.findLoops(sortedOrder, -1, nil, make([]bool, len(g.Blocks)), make([]bool, len(g.Blocks)))
+	g.loopsDone = true
 }
 
 // Reachable reports whether block b can run.
@@ -302,27 +339,23 @@ func (g *Graph) findDominators() {
 // loop parent, ignoring the edges in removed.  Each loop is a strongly
 // connected component; the loops nested in it are the components of its
 // blocks once the edges back to its entries are removed.
-func (g *Graph) findLoops(blocks []int, parent int, removed map[[2]int]bool) {
-	in := map[int]bool{}
+func (g *Graph) findLoops(blocks []int, parent int, removed map[[2]int]bool, in, inLoop []bool) {
 	for _, b := range blocks {
 		in[b] = true
 	}
-	succs := func(b int) []int {
-		var out []int
-		for _, s := range g.Blocks[b].Succs {
-			if in[s] && !removed[[2]int{b, s}] {
-				out = append(out, s)
-			}
-		}
-		return out
+	sccs := g.components(blocks, in, removed)
+	for _, b := range blocks {
+		in[b] = false
 	}
-	for _, scc := range components(blocks, succs) {
-		if len(scc) == 1 && !slices.Contains(succs(scc[0]), scc[0]) {
-			continue
+	for _, scc := range sccs {
+		if len(scc) == 1 {
+			b := scc[0]
+			if !slices.Contains(g.Blocks[b].Succs, b) || removed[[2]int{b, b}] {
+				continue
+			}
 		}
 		slices.Sort(scc)
 		l := Loop{Blocks: scc, Parent: parent}
-		inLoop := map[int]bool{}
 		for _, b := range scc {
 			inLoop[b] = true
 		}
@@ -341,10 +374,16 @@ func (g *Graph) findLoops(blocks []int, parent int, removed map[[2]int]bool) {
 			}
 			g.Blocks[b].Loop = len(g.Loops)
 		}
+		for _, b := range scc {
+			inLoop[b] = false
+		}
 		slices.Sort(l.Exits)
 		l.Exits = slices.Compact(l.Exits)
 		idx := len(g.Loops)
 		g.Loops = append(g.Loops, l)
+		if removed == nil {
+			removed = map[[2]int]bool{}
+		}
 		for _, b := range scc {
 			for _, e := range l.Entries {
 				if slices.Contains(g.Blocks[b].Succs, e) {
@@ -352,26 +391,33 @@ func (g *Graph) findLoops(blocks []int, parent int, removed map[[2]int]bool) {
 				}
 			}
 		}
-		g.findLoops(scc, idx, removed)
+		g.findLoops(scc, idx, removed, in, inLoop)
 	}
 }
 
-// components returns the strongly connected components of the graph on
-// nodes given by succs, using Tarjan's algorithm.
-func components(nodes []int, succs func(int) []int) [][]int {
-	index := map[int]int{}
-	low := map[int]int{}
-	onStack := map[int]bool{}
+// components returns the strongly connected components of the subgraph of g
+// induced by nodes (with membership marked in in) excluding removed edges,
+// using Tarjan's algorithm.
+func (g *Graph) components(nodes []int, in []bool, removed map[[2]int]bool) [][]int {
+	numBlocks := len(g.Blocks)
+	index := make([]int, numBlocks) // 1-based; 0 means unvisited
+	low := make([]int, numBlocks)
+	onStack := make([]bool, numBlocks)
+	nextIndex := 1
 	var stack []int
 	var sccs [][]int
 	var visit func(v int)
 	visit = func(v int) {
-		index[v] = len(index)
-		low[v] = index[v]
+		index[v] = nextIndex
+		low[v] = nextIndex
+		nextIndex++
 		stack = append(stack, v)
 		onStack[v] = true
-		for _, w := range succs(v) {
-			if _, seen := index[w]; !seen {
+		for _, w := range g.Blocks[v].Succs {
+			if !in[w] || removed[[2]int{v, w}] {
+				continue
+			}
+			if index[w] == 0 {
 				visit(w)
 				low[v] = min(low[v], low[w])
 			} else if onStack[w] {
@@ -393,7 +439,7 @@ func components(nodes []int, succs func(int) []int) [][]int {
 		}
 	}
 	for _, v := range nodes {
-		if _, seen := index[v]; !seen {
+		if index[v] == 0 {
 			visit(v)
 		}
 	}
@@ -441,19 +487,36 @@ func (s RegSet) Len() int {
 // held.
 func (g *Graph) Liveness(instrs []Instruction, regs []RegData) (liveIn, liveOut []RegSet) {
 	n := len(regs)
-	use := make([]RegSet, len(g.Blocks))
-	def := make([]RegSet, len(g.Blocks))
+	words := (n + 63) / 64
+	numBlocks := len(g.Blocks)
+	slab := make([]uint64, 4*numBlocks*words)
+	use := make([]RegSet, numBlocks)
+	def := make([]RegSet, numBlocks)
+	liveIn = make([]RegSet, numBlocks)
+	liveOut = make([]RegSet, numBlocks)
+	for b := range numBlocks {
+		off := b * words
+		use[b] = slab[off : off+words]
+		off += numBlocks * words
+		def[b] = slab[off : off+words]
+		off += numBlocks * words
+		liveIn[b] = slab[off : off+words]
+		off += numBlocks * words
+		liveOut[b] = slab[off : off+words]
+	}
+	var opBuf []Register
 	for b, blk := range g.Blocks {
-		use[b], def[b] = NewRegSet(n), NewRegSet(n)
 		for _, instr := range instrs[blk.Start:blk.End] {
-			for _, r := range instr.Reads() {
+			opBuf = instr.ReadsInto(opBuf[:0])
+			for _, r := range opBuf {
 				if !def[b].Has(r) {
 					use[b].Add(r)
 				}
 			}
 			_, clear := instr.(ClearReg)
 			_, newBox := instr.(NewBox)
-			for _, r := range instr.Writes() {
+			opBuf = instr.WritesInto(opBuf[:0])
+			for _, r := range opBuf {
 				if regs[r].IsCell && !clear && !newBox {
 					if !def[b].Has(r) {
 						use[b].Add(r)
@@ -464,16 +527,11 @@ func (g *Graph) Liveness(instrs []Instruction, regs []RegData) (liveIn, liveOut 
 			}
 		}
 	}
-	liveIn = make([]RegSet, len(g.Blocks))
-	liveOut = make([]RegSet, len(g.Blocks))
-	for b := range g.Blocks {
-		liveIn[b], liveOut[b] = NewRegSet(n), NewRegSet(n)
-	}
 	// Backwards: a block's live-out is what its successors need, its live-in
 	// what it reads before writing, plus its live-out less what it writes.
 	for changed := true; changed; {
 		changed = false
-		for b := len(g.Blocks) - 1; b >= 0; b-- {
+		for b := numBlocks - 1; b >= 0; b-- {
 			out := liveOut[b]
 			for _, s := range g.Blocks[b].Succs {
 				for i, w := range liveIn[s] {
