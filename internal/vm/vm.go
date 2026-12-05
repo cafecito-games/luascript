@@ -128,6 +128,7 @@ type Machine struct {
 	errorObserver           *rt.GoFunction
 	pendingArgError         bool
 	lastUncaughtWasArgError bool
+	observedArgErrorMessage string
 	capturedUsage           Usage
 	running                 bool
 }
@@ -154,6 +155,11 @@ func New(limits Limits) *Machine {
 		func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 			machine.lastUncaughtWasArgError = machine.pendingArgError
 			machine.pendingArgError = false
+			if machine.lastUncaughtWasArgError {
+				machine.observedArgErrorMessage, _ = continuation.Arg(0).ToString()
+			} else {
+				machine.observedArgErrorMessage = ""
+			}
 			return continuation.PushingNext1(thread.Runtime, continuation.Arg(0)), nil
 		},
 		"error_observer",
@@ -174,10 +180,18 @@ func (machine *Machine) MarkPendingArgError() {
 	machine.pendingArgError = true
 }
 
-// LastUncaughtWasArgError reports whether the most recent uncaught Lua error
-// observed during the last execution originated from MarkPendingArgError.
-func (machine *Machine) LastUncaughtWasArgError() bool {
-	return machine.lastUncaughtWasArgError
+// MatchesObservedArgError reports whether err is the exact uncaught Lua runtime
+// error observed for MarkPendingArgError (not replaced by a later Lua error,
+// non-callable close failure, quota error, or host panic).
+func (machine *Machine) MatchesObservedArgError(err error) bool {
+	if !machine.lastUncaughtWasArgError {
+		return false
+	}
+	var runtimeErr *RuntimeError
+	if !errors.As(err, &runtimeErr) {
+		return false
+	}
+	return runtimeErr.Traceback != "" && runtimeErr.Message == machine.observedArgErrorMessage
 }
 
 // Limits returns the machine's active resource limits.
@@ -311,6 +325,7 @@ func (machine *Machine) executeGuarded(
 	machine.capturedUsage = Usage{}
 	machine.pendingArgError = false
 	machine.lastUncaughtWasArgError = false
+	machine.observedArgErrorMessage = ""
 	machine.running = true
 
 	defer func() {

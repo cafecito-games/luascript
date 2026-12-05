@@ -303,9 +303,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		var runtimeErr *vm.RuntimeError
-		isDirectArgError := errors.As(err, &runtimeErr) && bridge.machine.LastUncaughtWasArgError()
-		if err != nil && !isDirectArgError {
+		if err != nil && !bridge.machine.MatchesObservedArgError(err) {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)

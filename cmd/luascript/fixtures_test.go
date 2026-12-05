@@ -347,4 +347,19 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	assert.False(t, quotaCloseResult.Cases[0].OK)
 	require.NotNil(t, quotaCloseResult.Cases[0].Error)
 	assert.Equal(t, "execution_limit_exceeded", quotaCloseResult.Cases[0].Error.Code)
+
+	// A noncallable __close replacement error during unwinding must fail the case.
+	nonCallableCloseScript := `return function(bad)
+		local mt = { __close = function() end }
+		local guard <close> = setmetatable({}, mt)
+		mt.__close = true
+		bad(function() end)
+	end`
+	nonCallableResult := invokeJSON(t, `{"cases":[{"name":"noncallable close","args":[{"$mock":"bad"}],"error":"unsupported_value"}]}`,
+		"test", "-e", nonCallableCloseScript, "--cases", "-")
+	require.Equal(t, 1, nonCallableResult.code)
+	require.Len(t, nonCallableResult.Cases, 1)
+	assert.False(t, nonCallableResult.Cases[0].OK)
+	require.Len(t, nonCallableResult.Cases[0].Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[0].Code)
 }
