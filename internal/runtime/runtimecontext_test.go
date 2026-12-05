@@ -81,3 +81,26 @@ func TestDeterministicObjectIDsAndToString(t *testing.T) {
 	assert.Equal(t, f1, f2)
 	assert.Contains(t, t1, "table: 0x")
 }
+
+func TestHardStopTerminatesRunLoopAtFlushPoint(t *testing.T) {
+	r := New(nil)
+	mt := r.MainThread()
+	clos, err := r.CompileAndLoadLuaChunk("hard_stop", []byte(`
+		local s = 0
+		for i = 1, 10000 do
+			s = s + i
+		end
+		return s
+	`), TableValue(r.GlobalEnv()))
+	require.NoError(t, err)
+
+	ctx, callErr := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1_000_000},
+	}, func() error {
+		r.SetStopLevel(HardStop)
+		term := NewTerminationWith(nil, 1, false)
+		return Call(mt, FunctionValue(clos), nil, term)
+	})
+	require.Error(t, callErr)
+	assert.Equal(t, StatusKilled, ctx.Status())
+}

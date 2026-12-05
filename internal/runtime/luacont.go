@@ -189,9 +189,10 @@ func (c *LuaCont) runLoop(t *Thread) (Cont, error) {
 	c.running = true
 	opcodes := c.code
 	regs := c.registers
+	var steps uint64
 RunLoop:
 	for {
-		t.RequireCPU(1)
+		steps++
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
 			dst := opcode.GetA()
@@ -210,6 +211,8 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() + y.AsFloat())
 				} else if res, ok = Add(x, y); !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaAdd, x, y)
 				}
@@ -219,6 +222,8 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() - y.AsFloat())
 				} else if res, ok = Sub(x, y); !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaSub, x, y)
 				}
@@ -228,6 +233,8 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() * y.AsFloat())
 				} else if res, ok = Mul(x, y); !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaMul, x, y)
 				}
@@ -235,24 +242,32 @@ RunLoop:
 				if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					res = FloatValue(x.AsFloat() / y.AsFloat())
 				} else if res, ok = Div(x, y); !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaDiv, x, y)
 				}
 			case code.OpFloorDiv:
 				res, ok, err = Idiv(x, y)
 				if !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaIdiv, x, y)
 				}
 			case code.OpMod:
 				res, ok, err = Mod(x, y)
 				if !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaMod, x, y)
 				}
 			case code.OpPow:
 				res, ok = Pow(x, y)
 				if !ok {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = binaryArithFallback(t, metaPow, x, y)
 				}
@@ -260,18 +275,28 @@ RunLoop:
 			// Bitwise
 
 			case code.OpBitAnd:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = band(t, x, y)
 			case code.OpBitOr:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = bor(t, x, y)
 			case code.OpBitXor:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = bxor(t, x, y)
 			case code.OpShiftL:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = shl(t, x, y)
 			case code.OpShiftR:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = shr(t, x, y)
 
@@ -279,16 +304,22 @@ RunLoop:
 
 			case code.OpEq:
 				var r bool
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				r, err = eq(t, x, y)
 				res = BoolValue(r)
 			case code.OpLt:
 				var r bool
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				r, err = Lt(t, x, y)
 				res = BoolValue(r)
 			case code.OpLeq:
 				var r bool
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				r, err = le(t, x, y)
 				res = BoolValue(r)
@@ -296,12 +327,17 @@ RunLoop:
 			// Concatenation
 
 			case code.OpConcat:
+				t.RequireCPU(steps)
+				steps = 0
 				c.pc = pc
 				res, err = Concat(t, x, y)
 			default:
 				panic("unsupported")
 			}
 			if err != nil {
+				if steps > 0 {
+					t.RequireCPU(steps)
+				}
 				c.pc = pc
 				return nil, err
 			}
@@ -347,10 +383,12 @@ RunLoop:
 			if !opcode.GetF() {
 				var val Value
 				if slot != nil && !slot.IsNil() {
-					t.RequireCPU(1)
+					steps++
 					val = *slot
 				} else {
 					var err error
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					val, err = Index(t, coll, idx)
 					if err != nil {
@@ -361,9 +399,11 @@ RunLoop:
 			} else {
 				val := getReg(regs, reg)
 				if slot != nil && !slot.IsNil() && !val.IsNil() && !coll.AsTable().frozen {
-					t.RequireCPU(1)
+					steps++
 					*slot = val
 				} else {
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					if err := SetIndex(t, coll, idx, val); err != nil {
 						return nil, err
@@ -373,6 +413,8 @@ RunLoop:
 			pc++
 			continue RunLoop
 		case code.Type8Pfx:
+			t.RequireCPU(steps)
+			steps = 0
 			reg := opcode.GetA()
 			coll := getReg(regs, opcode.GetB())
 			key := constAt(consts, uintptr(opcode.GetK8()))
@@ -400,12 +442,18 @@ RunLoop:
 			case code.OpK:
 				val = constAt(consts, uintptr(n))
 			case code.OpClosureK:
+				t.RequireCPU(steps)
+				steps = 0
 				val = FunctionValue(NewClosure(t.Runtime, constAt(consts, uintptr(n)).AsCode()))
 			default:
 				panic("Unsupported opcode")
 			}
 			dst := opcode.GetA()
 			if opcode.GetF() {
+				if steps > 0 {
+					t.RequireCPU(steps)
+					steps = 0
+				}
 				// dst must contain a continuation
 				cont := getReg(regs, dst).AsCont()
 				cont.Push(t.Runtime, val)
@@ -425,19 +473,27 @@ RunLoop:
 				case code.OpNeg:
 					res, ok = Unm(val)
 					if !ok {
+						t.RequireCPU(steps)
+						steps = 0
 						c.pc = pc
 						res, err = unaryArithFallback(t, metaUnm, val)
 					}
 				case code.OpBitNot:
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = bnot(t, val)
 				case code.OpLen:
+					t.RequireCPU(steps)
+					steps = 0
 					c.pc = pc
 					res, err = Len(t, val)
 				case code.OpCont, code.OpTailCont:
 					// Continue, inlined by hand: the compiler won't, as
 					// each call it can't inline costs most of its budget
 					// (57 of 80), and this makes three.
+					t.RequireCPU(steps)
+					steps = 0
 					var next Cont = c
 					if opcode.GetUnOp() == code.OpTailCont {
 						next = c.Next()
@@ -478,6 +534,8 @@ RunLoop:
 					}
 					err = errNotABox
 				case code.OpEtcId:
+					t.RequireCPU(steps)
+					steps = 0
 					cont := getReg(regs, dst).AsCont()
 					var etc []Value
 					var etcMem uint64
@@ -496,6 +554,8 @@ RunLoop:
 				case code.OpNot:
 					res = BoolValue(!Truth(val))
 				case code.OpMkVarargTable:
+					t.RequireCPU(steps)
+					steps = 0
 					arr := val.AsArray()
 					if arrMem := uint64(len(arr)) * uint64(unsafe.Sizeof(Value{})); arrMem > 0 {
 						// Backing slice ownership moves from the frame to the vararg table.
@@ -514,6 +574,8 @@ RunLoop:
 					// Lua 5.5: check that _ENV[name] is not already defined.
 					// Used by "global x = value" declarations.  _ENV is
 					// indexed as any value is, so it needn't be a table.
+					t.RequireCPU(steps)
+					steps = 0
 					env := getReg(regs, dst) // rA = _ENV
 					// val is rB = index (name)
 					c.pc = pc
@@ -535,6 +597,8 @@ RunLoop:
 				case code.OpCC:
 					res = ContValue(c)
 				case code.OpTable:
+					t.RequireCPU(steps)
+					steps = 0
 					res = TableValue(t.NewTableWithCapacity(opcode.GetL().TableCapacity()))
 				case code.OpStr0:
 					res = emptyStringValue
@@ -545,6 +609,8 @@ RunLoop:
 				case code.OpNil:
 					res = NilValue
 				case code.OpNewBox:
+					t.RequireCPU(steps)
+					steps = 0
 					t.RequireSize(unsafe.Sizeof(cellBox{}))
 					res = BoxValue(newCellWithID(t.nextID(), NilValue))
 				default:
@@ -552,10 +618,17 @@ RunLoop:
 				}
 			}
 			if err != nil {
+				if steps > 0 {
+					t.RequireCPU(steps)
+				}
 				c.pc = pc
 				return nil, err
 			}
 			if opcode.GetF() {
+				if steps > 0 {
+					t.RequireCPU(steps)
+					steps = 0
+				}
 				getReg(regs, dst).AsCont().Push(t.Runtime, res)
 			} else {
 				setReg(regs, dst, res)
@@ -565,9 +638,13 @@ RunLoop:
 		case code.Type5Pfx:
 			switch opcode.GetJ() {
 			case code.OpJump:
+				t.RequireCPU(steps)
+				steps = 0
 				pc += int32(opcode.GetOffset())
 				continue RunLoop
 			case code.OpJumpIf:
+				t.RequireCPU(steps)
+				steps = 0
 				test := Truth(getReg(regs, opcode.GetA()))
 				if test == opcode.GetF() {
 					pc += int32(opcode.GetOffset())
@@ -606,6 +683,8 @@ RunLoop:
 						next = NewGoCont(t, f, cnext)
 					default:
 						if next, isCont = callee.TryCont(); !isCont {
+							t.RequireCPU(steps)
+							steps = 0
 							var err error
 							if next, err = continueCall(t, callee, cnext); err != nil {
 								c.pc = pc
@@ -632,12 +711,20 @@ RunLoop:
 							}
 							arg := getReg(regs, reg)
 							if !isLua {
+								if steps > 0 {
+									t.RequireCPU(steps)
+									steps = 0
+								}
 								next.Push(t.Runtime, arg)
 							} else if r := lnext.code[lnext.pc]; r.HasType0() && !r.GetF() {
-								t.RequireCPU(1)
+								steps++
 								lnext.pc++
 								setReg(lnext.registers, r.GetA(), arg)
 							} else {
+								if steps > 0 {
+									t.RequireCPU(steps)
+									steps = 0
+								}
 								lnext.Push(t.Runtime, arg)
 							}
 							if clear[k] {
@@ -646,6 +733,9 @@ RunLoop:
 							n--
 						}
 					}
+				}
+				if steps > 0 {
+					t.RequireCPU(steps)
 				}
 				c.pc = pc
 				if len(c.acc) > 0 {
@@ -693,6 +783,8 @@ RunLoop:
 				}
 				return next, nil
 			case code.OpClStack:
+				t.RequireCPU(steps)
+				steps = 0
 				if opcode.GetF() {
 					// Push to close stack, if the value can be closed and
 					// the thread can have one to close
@@ -715,6 +807,8 @@ RunLoop:
 				panic("unsupported")
 			}
 		case code.Type6Pfx:
+			t.RequireCPU(steps)
+			steps = 0
 			dst := opcode.GetA()
 			etc, etcMem, etcErr := expandVarargs(t, getReg(regs, opcode.GetB()))
 			if etcErr != nil {
@@ -771,9 +865,13 @@ RunLoop:
 				if !done {
 					setReg(regs, startReg, next)
 				}
+				t.RequireCPU(steps)
+				steps = 0
 				pc = jumpAfter(opcodes, pc, !done)
 				continue RunLoop
 			case code.OpPrepFor:
+				t.RequireCPU(steps)
+				steps = 0
 				startReg, stopReg, stepReg := opcode.GetA(), opcode.GetB(), opcode.GetC()
 				rawStart, rawStep := getReg(regs, startReg), getReg(regs, stepReg)
 				start, tstart := toNumberValueMetered(t.Runtime, rawStart)
@@ -838,6 +936,8 @@ RunLoop:
 			// The predicates: the comparison decides the jump.
 
 			case code.OpIfEq:
+				t.RequireCPU(steps)
+				steps = 0
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -856,6 +956,8 @@ RunLoop:
 				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLt:
+				t.RequireCPU(steps)
+				steps = 0
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -874,6 +976,8 @@ RunLoop:
 				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLeq:
+				t.RequireCPU(steps)
+				steps = 0
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
