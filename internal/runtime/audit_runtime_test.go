@@ -251,6 +251,21 @@ func TestPcallUnwindReleasesLuaAndGoContinuations(t *testing.T) {
 	nestedErr := Call(mt, FunctionValue(callerChunk), nil, NewTerminationWith(nil, 1, false))
 	require.Error(t, nestedErr)
 	assert.Contains(t, nestedErr.Error(), "nested_boom")
+
+	// A failing native __close handler (e.g. __close = error) during protectedCall.caught
+	// must return false and the close error cleanly without panicking on unwound frames.
+	closeErrChunk, err := r.CompileAndLoadLuaChunk("pcall_close_error", []byte(`
+		local function run(x)
+			local c <close> = setmetatable({}, { __close = error })
+			return x + 1
+		end
+		return pcall(run, nil)
+	`), TableValue(env))
+	require.NoError(t, err)
+	closeTerm := NewTerminationWith(nil, 2, false)
+	require.NoError(t, Call(mt, FunctionValue(closeErrChunk), nil, closeTerm))
+	assert.Equal(t, BoolValue(false), closeTerm.Get(0))
+	assert.Contains(t, closeTerm.Get(1).AsString(), "#2 must be an integer")
 }
 
 func TestPushEtcShortCircuitsAndMetersVarargs(t *testing.T) {

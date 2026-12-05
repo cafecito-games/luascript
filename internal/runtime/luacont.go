@@ -161,6 +161,9 @@ func (c *LuaCont) PushEtc(r *Runtime, vals []Value) {
 
 // Next implements Cont.Next.
 func (c *LuaCont) Next() Cont {
+	if len(c.registers) == 0 {
+		return nil
+	}
 	next, ok := c.registers[0].TryCont()
 	if !ok {
 		return nil
