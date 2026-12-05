@@ -24,14 +24,6 @@ func TestLimitsValidation(t *testing.T) {
 		limits luascript.Limits
 	}{
 		{
-			name: "zero max source bytes",
-			limits: luascript.Limits{
-				MaxSourceBytes:    0,
-				MaxExecutionUnits: 100,
-				MaxMemoryBytes:    1024,
-			},
-		},
-		{
 			name: "negative max source bytes",
 			limits: luascript.Limits{
 				MaxSourceBytes:    -1,
@@ -118,7 +110,10 @@ func TestNewVMAndReset(t *testing.T) {
 	require.NoError(t, instance.Reset(customLimits))
 	assert.Equal(t, customLimits, instance.Limits())
 
-	err = instance.Reset(luascript.Limits{})
+	require.NoError(t, instance.Reset(luascript.Limits{}))
+	assert.Equal(t, customLimits, instance.Limits())
+
+	err = instance.Reset(luascript.Limits{MaxExecutionUnits: 100})
 	require.ErrorIs(t, err, luascript.ErrInvalidLimits)
 	assert.Equal(t, customLimits, instance.Limits())
 
@@ -207,6 +202,6 @@ func TestErrorFormatting(t *testing.T) {
 	}
 	assert.Equal(t, "attempt to index nil\nin function leaf (retreat.lua:5)", runtimeErr.Error())
 
-	positional := &luascript.RuntimeError{"callback failed", ""}
+	positional := &luascript.RuntimeError{Message: "callback failed"}
 	assert.Equal(t, "callback failed", positional.Error())
 }

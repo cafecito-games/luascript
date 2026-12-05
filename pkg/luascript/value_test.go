@@ -15,7 +15,7 @@ import (
 )
 
 func TestNonStrictDAGDecodingIsBounded(t *testing.T) {
-	t.Run("returned 30-level DAG fails with quota error", func(t *testing.T) {
+	t.Run("returned 30-level DAG decodes in bounded memory via memoization", func(t *testing.T) {
 		source := []byte(`
 			local t = { x = 1 }
 			for i = 1, 30 do
@@ -30,17 +30,14 @@ func TestNonStrictDAGDecodingIsBounded(t *testing.T) {
 		require.NoError(t, err)
 
 		result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
-		require.Error(t, evalErr)
-		assert.True(
-			t,
-			errors.Is(evalErr, luascript.ErrMemoryLimitExceeded) || errors.Is(evalErr, luascript.ErrExecutionLimitExceeded),
-			"expected quota error, got %v",
-			evalErr,
-		)
-		assert.Positive(t, result.Usage.MemoryBytes)
+		require.NoError(t, evalErr)
+		assert.Less(t, result.Usage.MemoryBytes, uint64(32*1024))
+		fields, ok := result.First().AsTable()
+		require.True(t, ok)
+		assert.Equal(t, fields["a"], fields["b"])
 	})
 
-	t.Run("30-level DAG passed to host function cannot be caught by pcall", func(t *testing.T) {
+	t.Run("30-level DAG passed to host function succeeds in bounded memory", func(t *testing.T) {
 		source := []byte(`
 			local t = { x = 1 }
 			for i = 1, 30 do
@@ -56,22 +53,21 @@ func TestNonStrictDAGDecodingIsBounded(t *testing.T) {
 		require.NoError(t, err)
 
 		called := false
-		_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+		result, evalErr := instance.Eval(chunk, luascript.CallOptions{
 			Globals: map[string]luascript.Value{
 				"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
 					called = true
+					fields, ok := call.Arg(0).AsTable()
+					if ok {
+						assert.Equal(t, fields["a"], fields["b"])
+					}
 					return nil, nil
 				}),
 			},
 		})
-		require.Error(t, evalErr)
-		assert.False(t, called)
-		assert.True(
-			t,
-			errors.Is(evalErr, luascript.ErrMemoryLimitExceeded) || errors.Is(evalErr, luascript.ErrExecutionLimitExceeded),
-			"expected quota error, got %v",
-			evalErr,
-		)
+		require.NoError(t, evalErr)
+		assert.True(t, called)
+		assert.Less(t, result.Usage.MemoryBytes, uint64(32*1024))
 	})
 }
 
@@ -661,9 +657,10 @@ func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
 		},
 	})
 	require.Error(t, evalErr)
-	var runtimeErr *luascript.RuntimeError
-	require.ErrorAs(t, evalErr, &runtimeErr)
-	assert.Contains(t, runtimeErr.Message, "host close panic")
+	var panicErr *luascript.PanicError
+	require.ErrorAs(t, evalErr, &panicErr)
+	assert.Equal(t, "host close panic", panicErr.Value)
+	assert.NotEmpty(t, panicErr.Stack)
 	assert.GreaterOrEqual(t, result.Usage.ExecutionUnits, uint64(3_000))
 	assert.GreaterOrEqual(t, result.Usage.MemoryBytes, uint64(32_768))
 }
@@ -1420,7 +1417,7 @@ func TestSharedTableDAGHostArgumentIsBounded(t *testing.T) {
 	chunk, err := luascript.Compile("dag_4x12.lua", source, luascript.CompileOptions{})
 	require.NoError(t, err)
 
-	t.Run("non-strict VM hits quota before callback runs", func(t *testing.T) {
+	t.Run("non-strict VM decodes shared DAG in bounded memory", func(t *testing.T) {
 		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
 		require.NoError(t, err)
 
@@ -1428,19 +1425,18 @@ func TestSharedTableDAGHostArgumentIsBounded(t *testing.T) {
 		ctx := luascript.FrozenTable(map[string]luascript.Value{
 			"query": luascript.Func("query", func(call *luascript.HostCall) ([]luascript.Value, error) {
 				called = true
+				fields, ok := call.Arg(0).AsTable()
+				if ok {
+					assert.Equal(t, fields["a"], fields["b"])
+				}
 				return nil, nil
 			}),
 		})
 
-		_, callErr := instance.Call(chunk, luascript.CallOptions{}, ctx)
-		require.Error(t, callErr)
-		assert.False(t, called)
-		assert.True(
-			t,
-			errors.Is(callErr, luascript.ErrMemoryLimitExceeded) || errors.Is(callErr, luascript.ErrExecutionLimitExceeded),
-			"expected quota error, got %v",
-			callErr,
-		)
+		result, callErr := instance.Call(chunk, luascript.CallOptions{}, ctx)
+		require.NoError(t, callErr)
+		assert.True(t, called)
+		assert.Less(t, result.Usage.MemoryBytes, uint64(16*1024))
 	})
 
 	t.Run("strict VM rejects shared table reference immediately", func(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -38,6 +39,7 @@ var (
 
 // Limits defines the per-execution resource bounds for a VM run.
 type Limits struct {
+	MaxSourceBytes    int
 	MaxExecutionUnits uint64
 	MaxMemoryBytes    uint64
 }
@@ -48,10 +50,11 @@ type Usage struct {
 	MemoryBytes    uint64
 }
 
-// RuntimeError carries a Lua execution error message and traceback.
+// RuntimeError carries a Lua execution error message, traceback, and original error value.
 type RuntimeError struct {
 	Message   string
 	Traceback string
+	Value     rt.Value
 }
 
 func (runtimeErr *RuntimeError) Error() string {
@@ -61,10 +64,24 @@ func (runtimeErr *RuntimeError) Error() string {
 	return runtimeErr.Message
 }
 
+// PanicError carries a Go panic value and stack trace recovered from a host callback.
+type PanicError struct {
+	Value any
+	Stack []byte
+}
+
+func (panicErr *PanicError) Error() string {
+	return fmt.Sprintf("host callback panic: %v", panicErr.Value)
+}
+
 // HostCall provides bounded access to arguments and quota charging for host Go callbacks.
+// A HostCall is valid only for the duration of the callback invocation; charges made after
+// the callback returns are ignored.
 type HostCall struct {
-	runtime   *rt.Runtime
-	arguments []rt.Value
+	runtime    *rt.Runtime
+	machine    *Machine
+	generation uint64
+	arguments  []rt.Value
 }
 
 // NewHostCall creates a HostCall bound to runtimeInstance and arguments.
@@ -73,6 +90,36 @@ func NewHostCall(runtimeInstance *rt.Runtime, arguments []rt.Value) HostCall {
 		runtime:   runtimeInstance,
 		arguments: arguments,
 	}
+}
+
+// NewHostCall creates a HostCall bound to this machine's active call generation.
+func (machine *Machine) NewHostCall(runtimeInstance *rt.Runtime, arguments []rt.Value) HostCall {
+	return HostCall{
+		runtime:    runtimeInstance,
+		machine:    machine,
+		generation: machine.callGeneration,
+		arguments:  arguments,
+	}
+}
+
+// Invalidate marks the HostCall as expired so subsequent quota charges are ignored.
+func (call *HostCall) Invalidate() {
+	if call == nil {
+		return
+	}
+	call.runtime = nil
+	call.machine = nil
+	call.generation = 0
+}
+
+func (call *HostCall) isValid() bool {
+	if call == nil || call.runtime == nil {
+		return false
+	}
+	if call.machine != nil && (!call.machine.running || call.machine.callGeneration != call.generation) {
+		return false
+	}
+	return true
 }
 
 // Arguments returns a detached copy of the raw runtime arguments passed by Lua.
@@ -84,16 +131,18 @@ func (call *HostCall) Arguments() []rt.Value {
 }
 
 // ChargeExecution charges execution units to the active VM quota context.
+// Charges on an expired HostCall are ignored.
 func (call *HostCall) ChargeExecution(units uint64) {
-	if call == nil || call.runtime == nil || units == 0 {
+	if !call.isValid() || units == 0 {
 		return
 	}
 	call.runtime.RequireCPU(units)
 }
 
 // ChargeMemory charges guest memory bytes to the active VM quota context.
+// Charges on an expired HostCall are ignored.
 func (call *HostCall) ChargeMemory(bytes uint64) {
-	if call == nil || call.runtime == nil || bytes == 0 {
+	if !call.isValid() || bytes == 0 {
 		return
 	}
 	call.runtime.RequireMem(bytes)
@@ -182,6 +231,7 @@ type Machine struct {
 	activeConsumeResults       func(results []rt.Value) error
 	activeHostError            error
 	capturedUsage              Usage
+	callGeneration             uint64
 	running                    bool
 }
 
@@ -422,13 +472,23 @@ func (machine *Machine) CaptureUsage() {
 // NewHostFunction wraps a HostFunc as a compliant, no-yield-across Lua GoFunction.
 func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFunction {
 	return machine.NewGoFunction(name, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		call := machine.NewHostCall(thread.Runtime, continuation.Etc())
 		defer func() {
+			call.Invalidate()
 			if recovered := recover(); recovered != nil {
 				machine.CaptureUsage()
-				panic(recovered)
+				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+					panic(recovered)
+				}
+				if _, isHostPanic := recovered.(*PanicError); isHostPanic {
+					panic(recovered)
+				}
+				panic(&PanicError{
+					Value: recovered,
+					Stack: debug.Stack(),
+				})
 			}
 		}()
-		call := NewHostCall(thread.Runtime, continuation.Etc())
 		results, err := callback(&call)
 		if err != nil {
 			return nil, err
@@ -503,6 +563,7 @@ func (machine *Machine) executeGuarded(
 	machine.activeBuildArguments = buildArguments
 	machine.activeConsumeResults = consumeResults
 	machine.activeHostError = nil
+	machine.callGeneration++
 	machine.running = true
 
 	if codeBlock.UpvalueCount > 0 || buildGlobals != nil {
@@ -519,6 +580,7 @@ func (machine *Machine) executeGuarded(
 
 	defer func() {
 		machine.running = false
+		machine.callGeneration++
 		machine.pendingArgError = false
 		machine.pendingReturnError = nil
 		machine.observedReturnCont = nil
@@ -543,6 +605,7 @@ func (machine *Machine) executeGuarded(
 			machine.observedReturnTraceback = ""
 			usage = machine.capturedUsage
 			err = translatePanic(recovered)
+			usage = machine.clampUsage(usage, err)
 		}
 		machine.capturedUsage = Usage{}
 	}()
@@ -571,12 +634,23 @@ func (machine *Machine) executeGuarded(
 			machine.observedReturnTraceback = captureInnerTrace(machine.observedReturnCont)
 			machine.observedReturnCont = nil
 		}
-		return usage, translateRuntimeError(callErr)
+		translated := translateRuntimeError(callErr)
+		return machine.clampUsage(usage, translated), translated
 	}
 	if hostError != nil {
 		return usage, hostError
 	}
 	return usage, nil
+}
+
+func (machine *Machine) clampUsage(usage Usage, err error) Usage {
+	if errors.Is(err, ErrMemoryLimitExceeded) && machine.limits.MaxMemoryBytes > 0 {
+		usage.MemoryBytes = min(usage.MemoryBytes, machine.limits.MaxMemoryBytes)
+	}
+	if errors.Is(err, ErrExecutionLimitExceeded) && machine.limits.MaxExecutionUnits > 0 {
+		usage.ExecutionUnits = min(usage.ExecutionUnits, machine.limits.MaxExecutionUnits)
+	}
+	return usage
 }
 
 func (machine *Machine) executeInContext() error {
@@ -700,6 +774,9 @@ func (machine *Machine) cacheCompiledCode(unit *compiler.Unit, codeBlock *rt.Cod
 }
 
 func translatePanic(recovered any) error {
+	if panicErr, ok := recovered.(*PanicError); ok {
+		return panicErr
+	}
 	if termErr, ok := recovered.(rt.ContextTerminationError); ok {
 		switch termErr.Kind() {
 		case rt.TerminationCPULimit:
@@ -720,10 +797,12 @@ func translateRuntimeError(err error) error {
 	}
 	var rtErr *rt.Error
 	if errors.As(err, &rtErr) {
-		message, _ := rtErr.Value().ToString()
+		errVal := rtErr.Value()
+		message, _ := errVal.ToString()
 		return &RuntimeError{
 			Message:   message,
 			Traceback: rtErr.Traceback(),
+			Value:     errVal,
 		}
 	}
 	return &RuntimeError{Message: err.Error()}
