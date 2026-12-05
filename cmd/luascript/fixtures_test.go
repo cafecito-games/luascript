@@ -1,10 +1,12 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -446,4 +448,29 @@ func TestFixturesRejectOversizedCasesInput(t *testing.T) {
 	_, err = loadCasesWithLimit(strings.NewReader(payload), "-", luascript.DefaultLimits(), int64(len(payload)-1))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+
+	// Trailing data past the size bound must also be rejected.
+	_, err = loadCasesWithLimit(strings.NewReader(payload+"  "), "-", luascript.DefaultLimits(), int64(len(payload)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+
+	// Malformed JSON on an open stdin pipe must fail immediately without waiting for EOF.
+	pipeReader, pipeWriter := io.Pipe()
+	defer func() {
+		_ = pipeWriter.Close()
+		_ = pipeReader.Close()
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, loadErr := loadCasesWithLimit(pipeReader, "-", luascript.DefaultLimits(), defaultMaxCasesBytes)
+		done <- loadErr
+	}()
+	_, writeErr := pipeWriter.Write([]byte("!"))
+	require.NoError(t, writeErr)
+	select {
+	case loadErr := <-done:
+		require.Error(t, loadErr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("loadCasesWithLimit blocked on malformed JSON while stdin remained open")
+	}
 }

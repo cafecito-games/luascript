@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,11 +88,12 @@ func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits,
 		defer func() { _ = file.Close() }()
 		input = file
 	}
-	data, err := readBoundedCases(input, limit)
-	if err != nil {
-		return nil, err
+	bounded := &boundedReader{
+		reader:    input,
+		remaining: limit,
+		limit:     limit,
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(bounded)
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	var fixture fixtureFile
@@ -129,21 +129,35 @@ func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits,
 	return cases, nil
 }
 
-func readBoundedCases(input io.Reader, limit int64) ([]byte, error) {
-	reader := &io.LimitedReader{R: input, N: limit}
-	data, err := io.ReadAll(reader)
-	if err != nil || reader.N > 0 {
-		return data, err
+type boundedReader struct {
+	reader    io.Reader
+	remaining int64
+	limit     int64
+	exceeded  bool
+}
+
+func (bounded *boundedReader) Read(buf []byte) (int, error) {
+	if bounded.exceeded {
+		return 0, bounded.limitError()
 	}
-	var probe [1]byte
-	n, err := io.ReadFull(input, probe[:])
-	if n != 0 {
-		return nil, fmt.Errorf("cases input exceeds maximum allowed size of %d bytes", limit)
+	if len(buf) == 0 {
+		return 0, nil
 	}
-	if err == io.EOF {
-		err = nil
+	if int64(len(buf)) > bounded.remaining+1 {
+		buf = buf[:bounded.remaining+1]
 	}
-	return data, err
+	n, err := bounded.reader.Read(buf)
+	if int64(n) > bounded.remaining {
+		bounded.remaining = 0
+		bounded.exceeded = true
+		return 0, bounded.limitError()
+	}
+	bounded.remaining -= int64(n)
+	return n, err
+}
+
+func (bounded *boundedReader) limitError() error {
+	return fmt.Errorf("cases input exceeds maximum allowed size of %d bytes", bounded.limit)
 }
 
 type preparedCase struct {
