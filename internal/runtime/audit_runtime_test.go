@@ -1308,8 +1308,21 @@ func TestMetatableMissDeterminismAcrossCalls(t *testing.T) {
 	assert.Equal(t, firstCPU, secondCPU, "repeated metatable misses must charge identical CPU")
 
 	// Interleaving a non-constant-key lookup (which goes through Table.metaField)
-	// must not alter the CPU cost of subsequent constant-key lookups either.
-	_ = evalCPU(bracketChunk)
+	// must not alter the CPU cost of subsequent constant-key lookups either, and
+	// bracket lookup itself must meter metatable collision probes consistently.
+	bracketCPU1 := evalCPU(bracketChunk)
+	bracketCPU2 := evalCPU(bracketChunk)
+	assert.Equal(t, bracketCPU1, bracketCPU2, "repeated bracket metatable misses must charge identical CPU")
+
+	emptyMeta := r.NewTable()
+	r.SetTable(env, StringValue("emptyMeta"), TableValue(emptyMeta))
+	emptyBracketChunk, err := r.CompileAndLoadLuaChunk("meta_miss_empty_bracket", []byte(`
+		local t = setmetatable({}, emptyMeta)
+		return t[1]
+	`), TableValue(env))
+	require.NoError(t, err)
+	assert.Greater(t, bracketCPU1, evalCPU(emptyBracketChunk), "bracket lookup must charge CPU for metatable collision probes")
+
 	thirdCPU := evalCPU(chunk)
 	assert.Equal(t, firstCPU, thirdCPU, "Table.metaField must not change subsequent indexStringAt CPU")
 }
@@ -1349,4 +1362,35 @@ func TestSavedParentReferenceValidAfterChildAndOuterExit(t *testing.T) {
 	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 777}})
 	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
 	r.PopContext()
+
+	// SoftStop set on a retained Parent() reference must stay Due() after both contexts pop.
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100}})
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 50}})
+	softParent := r.Parent()
+	softParent.SetStopLevel(SoftStop)
+	assert.True(t, softParent.Due())
+	r.PopContext()
+	assert.True(t, softParent.Due())
+	r.PopContext()
+	assert.True(t, softParent.Due(), "retained parent reference must remain Due() after parent exits")
+}
+
+func TestHardStoppingRootReturnsErrorWithoutTeardownPanic(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	postStopRan := false
+	ctx, err := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000},
+	}, func() error {
+		mt.Parent().SetStopLevel(HardStop)
+		postStopRan = true
+		return nil
+	})
+	assert.False(t, postStopRan)
+	require.NotNil(t, ctx)
+	assert.Equal(t, StatusKilled, ctx.Status())
+	var termErr ContextTerminationError
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationForceKill, termErr.Kind())
 }

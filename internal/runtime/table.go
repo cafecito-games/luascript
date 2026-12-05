@@ -112,12 +112,12 @@ func (t *Table) SetMetatable(m *Table) {
 	t.meta = m
 }
 
-func (t *Table) metaField(id metaID) Value {
+func (t *Table) metaField(r *Runtime, id metaID) Value {
 	h := t.hashTable
 	if h == nil || h.metaAbsent&(1<<id) != 0 {
 		return NilValue
 	}
-	v, collided := h.findStringCheckCollision(nil, metaNames[id])
+	v, collided := h.findStringCheckCollision(r, metaNames[id])
 	if v.IsNil() && !collided {
 		h.metaAbsent |= 1 << id
 	}
@@ -163,8 +163,8 @@ func (t *Table) resetStringWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	return t.hashTable.resetStringWithRuntime(r, k, v)
 }
 
-func (t *Table) setInArrayRoom(k, v Value) bool {
-	if t.frozen || v.IsNil() || t.meta != nil && !t.meta.metaField(metaNewindex).IsNil() {
+func (t *Table) setInArrayRoom(r *Runtime, k, v Value) bool {
+	if t.frozen || v.IsNil() || t.meta != nil && !t.meta.metaField(r, metaNewindex).IsNil() {
 		return false
 	}
 	i, ok := ToIntNoString(k)

@@ -134,7 +134,7 @@ func SetIndex(t *Thread, coll Value, idx Value, val Value) error {
 				return nil
 			}
 		} else if !idx.IsNil() && !idx.IsNaN() {
-			if tbl.resetWithRuntime(t.Runtime, idx, val) || tbl.setInArrayRoom(idx, val) {
+			if tbl.resetWithRuntime(t.Runtime, idx, val) || tbl.setInArrayRoom(t.Runtime, idx, val) {
 				return nil
 			}
 		}
@@ -359,7 +359,7 @@ func plainLen(r *Runtime, v Value) (n int64, ok bool) {
 	if slen, ok := v.stringLen(); ok {
 		return int64(slen), true
 	}
-	if tbl, ok := v.TryTable(); ok && (tbl.meta == nil || tbl.meta.metaField(metaLen).IsNil()) {
+	if tbl, ok := v.TryTable(); ok && (tbl.meta == nil || tbl.meta.metaField(r, metaLen).IsNil()) {
 		return tbl.lenWithRuntime(r), true
 	}
 	return 0, false

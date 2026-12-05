@@ -176,9 +176,9 @@ func (v *parentContextView) Parent() RuntimeContext {
 }
 
 func (v *parentContextView) SetStopLevel(stopLevel StopLevel) {
+	v.snapshot.SetStopLevel(stopLevel)
 	f, isActive := v.liveFrame()
 	if f == nil {
-		v.snapshot.SetStopLevel(stopLevel)
 		return
 	}
 	if isActive {
@@ -400,9 +400,34 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	m.contextFrame = m.parents[last]
 	m.parents[last] = contextFrame{}
 	m.parents = m.parents[:last]
+	if m.status == StatusKilled && len(m.parents) == 0 {
+		// Restoring an already-killed root during CallContext teardown: record
+		// child usage without re-panicking since no enclosing CallContext exists.
+		m.recordKilledUsage(popped.usedResources)
+		return popped
+	}
 	m.RequireCPU(popped.usedResources.Cpu)
 	m.RequireMem(popped.usedResources.Memory)
 	return popped
+}
+
+func (m *runtimeContextManager) recordKilledUsage(used RuntimeResources) {
+	if m.trackCpu {
+		cpuUsed := m.usedResources.Cpu + used.Cpu
+		if cpuUsed < m.usedResources.Cpu {
+			cpuUsed = ^uint64(0)
+		}
+		m.usedResources.Cpu = cpuUsed
+		m.cpuFastLimit = cpuUsed
+	}
+	if m.trackMem {
+		memUsed := m.usedResources.Memory + used.Memory
+		if memUsed < m.usedResources.Memory {
+			memUsed = ^uint64(0)
+		}
+		m.usedResources.Memory = memUsed
+		m.memFastLimit = memUsed
+	}
 }
 
 func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {

@@ -162,7 +162,7 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 	}
 	if isTable && tbl.hashTable != nil {
 		if it := keySlot(t.Runtime, tbl.hashTable, k, &hint.slot); it != nil {
-			if it.value.IsNil() && tbl.meta != nil && !tbl.meta.metaField(metaNewindex).IsNil() {
+			if it.value.IsNil() && tbl.meta != nil && !tbl.meta.metaField(t.Runtime, metaNewindex).IsNil() {
 				return setIndexChain(t, coll, k, v, tbl, stringKey)
 			}
 			if it.value.IsNil() {

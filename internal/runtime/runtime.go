@@ -252,7 +252,7 @@ func (r *Runtime) metaGetS(v Value, k string) Value {
 	if meta == nil {
 		return NilValue
 	}
-	return meta.getString(StringValue(k))
+	return meta.getStringWithRuntime(r, StringValue(k))
 }
 
 func (r *Runtime) metaGet(v Value, id metaID) Value {
@@ -260,5 +260,5 @@ func (r *Runtime) metaGet(v Value, id metaID) Value {
 	if meta == nil {
 		return NilValue
 	}
-	return meta.metaField(id)
+	return meta.metaField(r, id)
 }
