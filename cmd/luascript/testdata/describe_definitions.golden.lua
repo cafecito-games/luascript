@@ -368,7 +368,7 @@ function string.format(s, ...) end
 ---@param s string|number
 ---@param pattern string|number
 ---@param init? integer
----@return fun(): (string|integer)?, ...
+---@return fun(): string|integer|nil, ...
 function string.gmatch(s, pattern, init) end
 
 ---Returns a copy of `s` in which all (or the first `n`, if given) occurrences of the `pattern` have been replaced by a replacement string specified by `repl`.
