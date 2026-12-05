@@ -140,7 +140,7 @@ func (cont *errorObserverCont) PushEtc(runtimeInstance *rt.Runtime, etc []rt.Val
 }
 
 func (cont *errorObserverCont) RunInThread(thread *rt.Thread) (rt.Cont, error) {
-	cont.machine.observeUncaughtError(cont.errVal)
+	cont.machine.observeUncaughtError(cont.errVal, cont.next)
 	cont.next.Push(thread.Runtime, cont.errVal)
 	return cont.next, nil
 }
@@ -172,6 +172,7 @@ type Machine struct {
 	pendingReturnError         error
 	lastUncaughtReturnError    error
 	observedReturnErrorMessage string
+	observedReturnTraceback    string
 	activeCodeBlock            *rt.Code
 	activeEnvCapacity          int
 	activeSkipBase             func(name string) bool
@@ -224,7 +225,7 @@ func New(limits Limits) *Machine {
 	return machine
 }
 
-func (machine *Machine) observeUncaughtError(errVal rt.Value) {
+func (machine *Machine) observeUncaughtError(errVal rt.Value, continuation rt.Cont) {
 	if machine.pendingArgError {
 		machine.lastUncaughtWasArgError = true
 		machine.observedArgErrorMessage, _ = errVal.ToString()
@@ -237,11 +238,61 @@ func (machine *Machine) observeUncaughtError(errVal rt.Value) {
 	if machine.pendingReturnError != nil {
 		machine.lastUncaughtReturnError = machine.pendingReturnError
 		machine.observedReturnErrorMessage, _ = errVal.ToString()
+		machine.observedReturnTraceback = captureContTrace(continuation)
 	} else {
 		machine.lastUncaughtReturnError = nil
 		machine.observedReturnErrorMessage = ""
+		machine.observedReturnTraceback = ""
 	}
 	machine.pendingReturnError = nil
+}
+
+func captureContTrace(continuation rt.Cont) string {
+	const (
+		maxFrames      = 32
+		maxShortSource = 59
+	)
+	var trace strings.Builder
+	for range maxFrames {
+		if continuation == nil {
+			break
+		}
+		if info := continuation.DebugInfo(); info != nil {
+			if trace.Len() > 0 {
+				trace.WriteByte('\n')
+			}
+			source := formatShortSource(info.Source, maxShortSource)
+			if info.CurrentLine > 0 {
+				source = fmt.Sprintf("%s:%d", source, info.CurrentLine)
+			}
+			fmt.Fprintf(&trace, "in function %s (file %s)", info.Name, source)
+		}
+		continuation = continuation.Parent()
+	}
+	if continuation != nil {
+		trace.WriteString("\n...")
+	}
+	return trace.String()
+}
+
+func formatShortSource(source string, limit int) string {
+	switch {
+	case strings.HasPrefix(source, "="):
+		name := source[1:]
+		if len(name) > limit {
+			name = name[:limit]
+		}
+		return name
+	case strings.HasPrefix(source, "@"):
+		name := source[1:]
+		if len(name) > limit {
+			const dots = "..."
+			name = dots + name[len(name)-(limit-len(dots)):]
+		}
+		return name
+	default:
+		return source
+	}
 }
 
 // BaseGlobalCount returns the number of built-in standard library globals
@@ -284,19 +335,20 @@ func (machine *Machine) MatchesObservedArgError(err error) bool {
 }
 
 // MatchesObservedReturnError reports whether err is the exact uncaught Lua runtime
-// error observed for MarkPendingReturnError and returns the preserved sentinel error.
-func (machine *Machine) MatchesObservedReturnError(err error) (error, bool) {
+// error observed for MarkPendingReturnError, returning the traceback captured at
+// the failing callback and the preserved sentinel error (nil if not matched).
+func (machine *Machine) MatchesObservedReturnError(err error) (string, error) {
 	if machine.lastUncaughtReturnError == nil {
-		return nil, false
+		return "", nil
 	}
 	var runtimeErr *RuntimeError
 	if !errors.As(err, &runtimeErr) {
-		return nil, false
+		return "", nil
 	}
 	if runtimeErr.Traceback == "" || runtimeErr.Message != machine.observedReturnErrorMessage {
-		return nil, false
+		return "", nil
 	}
-	return machine.lastUncaughtReturnError, true
+	return machine.observedReturnTraceback, machine.lastUncaughtReturnError
 }
 
 // Limits returns the machine's active resource limits.
@@ -431,6 +483,7 @@ func (machine *Machine) executeGuarded(
 	machine.pendingReturnError = nil
 	machine.lastUncaughtReturnError = nil
 	machine.observedReturnErrorMessage = ""
+	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
 	machine.activeSkipBase = skipBase
 	machine.activeBuildGlobals = buildGlobals
@@ -473,6 +526,7 @@ func (machine *Machine) executeGuarded(
 		if recovered := recover(); recovered != nil {
 			machine.lastUncaughtWasArgError = false
 			machine.lastUncaughtReturnError = nil
+			machine.observedReturnTraceback = ""
 			usage = machine.capturedUsage
 			err = translatePanic(recovered)
 		}

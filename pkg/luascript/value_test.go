@@ -780,36 +780,68 @@ func TestHostFuncScalarArgDecodingAndAllocationIsMetered(t *testing.T) {
 	})
 
 	t.Run("huge scalar argument list hits memory limit before allocating goArgs", func(t *testing.T) {
-		source := []byte(`
-			local args = {}
+		controlSource := []byte(`
+			local args = table.create(400)
 			for i = 1, 400 do
 				args[i] = i
 			end
+			markReached()
+			local function noop(...) end
+			noop(table.unpack(args))
+		`)
+		hostSource := []byte(`
+			local args = table.create(400)
+			for i = 1, 400 do
+				args[i] = i
+			end
+			markReached()
 			sink(table.unpack(args))
 		`)
-		chunk, err := luascript.Compile("many_scalar_mem.lua", source, luascript.CompileOptions{})
+		controlChunk, err := luascript.Compile("many_scalar_control.lua", controlSource, luascript.CompileOptions{})
+		require.NoError(t, err)
+		hostChunk, err := luascript.Compile("many_scalar_mem.lua", hostSource, luascript.CompileOptions{})
 		require.NoError(t, err)
 
 		instance, err := luascript.NewVM(luascript.VMOptions{
 			Limits: luascript.Limits{
 				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
 				MaxExecutionUnits: 50_000,
-				MaxMemoryBytes:    20_000,
+				MaxMemoryBytes:    45_000,
 			},
 		})
 		require.NoError(t, err)
 
-		called := false
-		_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+		// Verify setup and table.unpack fit within the 45,000-byte limit when calling a Lua function.
+		controlReached := false
+		_, controlErr := instance.Eval(controlChunk, luascript.CallOptions{
 			Globals: map[string]luascript.Value{
+				"markReached": luascript.Func("markReached", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					controlReached = true
+					return nil, nil
+				}),
+			},
+		})
+		require.NoError(t, controlErr)
+		assert.True(t, controlReached)
+
+		// Calling the host bridge with the same 400 scalar arguments exceeds memory quota before allocating goArgs.
+		hostReached := false
+		sinkCalled := false
+		_, evalErr := instance.Eval(hostChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"markReached": luascript.Func("markReached", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					hostReached = true
+					return nil, nil
+				}),
 				"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
-					called = true
+					sinkCalled = true
 					return nil, nil
 				}),
 			},
 		})
 		require.ErrorIs(t, evalErr, luascript.ErrMemoryLimitExceeded)
-		assert.False(t, called)
+		assert.True(t, hostReached)
+		assert.False(t, sinkCalled)
 	})
 }
 
@@ -1012,6 +1044,19 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 			require.ErrorAs(t, err, &multiRuntimeErr)
 			assert.Contains(t, multiRuntimeErr.Traceback, "deepMulti")
 			assert.Contains(t, multiRuntimeErr.Traceback, "multi.lua")
+
+			// Nested invocation via stdlib (string.gsub) preserves both ErrNestingTooDeep and the callback frame.
+			gsubChunk, err := luascript.Compile("gsub.lua", []byte(`local value = string.gsub("x", "x", deepSingle); return value`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(gsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var gsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &gsubRuntimeErr)
+			assert.Contains(t, gsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub")
+			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub.lua")
 
 			// Caught via pcall succeeds with false.
 			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})
