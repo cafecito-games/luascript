@@ -44,7 +44,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 			return nil, nil
 		})
 
-		usage, err := machine.Eval(context.Background(), unit, 0, 2, nil, func(env *rt.Table) error {
+		usage, _, err := machine.Eval(context.Background(), unit, 0, false, 2, nil, func(env *rt.Table) error {
 			machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
 			return nil
 		}, nil)
@@ -81,10 +81,11 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 			return nil, nil
 		})
 
-		_, err := machine.Call(
+		_, _, err := machine.Call(
 			context.Background(),
 			unit,
 			0,
+			false,
 			2,
 			nil,
 			func(env *rt.Table) error {
@@ -110,7 +111,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
-		_, err := machine.Eval(context.Background(), unit, 0, 1, nil, nil, nil)
+		_, _, err := machine.Eval(context.Background(), unit, 0, false, 1, nil, nil, nil)
 		require.Error(t, err)
 		var runtimeErr *RuntimeError
 		require.ErrorAs(t, err, &runtimeErr)
@@ -128,7 +129,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 500, MaxMemoryBytes: 128 * 1024})
-		usage, err := machine.Eval(context.Background(), unit, 0, 1, nil, nil, nil)
+		usage, _, err := machine.Eval(context.Background(), unit, 0, false, 1, nil, nil, nil)
 		require.ErrorIs(t, err, ErrExecutionLimitExceeded)
 		assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(500))
 	})
@@ -143,7 +144,7 @@ func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
 		panic("host callback panic")
 	})
 
-	usage, err := machine.Eval(context.Background(), unit, 0, 2, nil, func(env *rt.Table) error {
+	usage, _, err := machine.Eval(context.Background(), unit, 0, false, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -173,7 +174,7 @@ func TestMachineRecoveredHostPanicDuringCloseCleanupPreservesUsage(t *testing.T)
 		panic("close callback panic")
 	})
 
-	usage, err := machine.Eval(context.Background(), unit, 0, 2, nil, func(env *rt.Table) error {
+	usage, _, err := machine.Eval(context.Background(), unit, 0, false, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -197,7 +198,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 		units[index] = unit
 
 		var got int64
-		_, err := machine.Eval(context.Background(), unit, 0, 1, nil, nil, func(results []rt.Value) error {
+		_, _, err := machine.Eval(context.Background(), unit, 0, false, 1, nil, nil, func(results []rt.Value) error {
 			require.Len(t, results, 1)
 			got = results[0].AsInt()
 			return nil
@@ -213,7 +214,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	recentUnit := units[totalUnits-1]
 	cachedCode := machine.compiledCode[recentUnit]
 	require.NotNil(t, cachedCode)
-	_, err := machine.Eval(context.Background(), recentUnit, 0, 1, nil, nil, nil)
+	_, _, err := machine.Eval(context.Background(), recentUnit, 0, false, 1, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Same(t, cachedCode, machine.compiledCode[recentUnit])
 
@@ -223,7 +224,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	assert.False(t, stillPresent)
 
 	var reloaded int64
-	_, err = machine.Eval(context.Background(), evictedUnit, 0, 1, nil, nil, func(results []rt.Value) error {
+	_, _, err = machine.Eval(context.Background(), evictedUnit, 0, false, 1, nil, nil, func(results []rt.Value) error {
 		require.Len(t, results, 1)
 		reloaded = results[0].AsInt()
 		return nil
@@ -236,10 +237,10 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 func TestMachineNilUnitReturnsErrorWithoutPanic(t *testing.T) {
 	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
 
-	_, err := machine.Eval(context.Background(), nil, 0, 1, nil, nil, nil)
+	_, _, err := machine.Eval(context.Background(), nil, 0, false, 1, nil, nil, nil)
 	require.ErrorIs(t, err, ErrNilUnit)
 
-	_, err = machine.Call(context.Background(), nil, 0, 1, nil, nil, nil, nil)
+	_, _, err = machine.Call(context.Background(), nil, 0, false, 1, nil, nil, nil, nil)
 	require.ErrorIs(t, err, ErrNilUnit)
 }
 
@@ -270,7 +271,7 @@ func TestHostCallNilGuardsAndDetachedArguments(t *testing.T) {
 		return nil, nil
 	})
 
-	_, err := machine.Eval(context.Background(), unit, 0, 2, nil, func(env *rt.Table) error {
+	_, _, err := machine.Eval(context.Background(), unit, 0, false, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("capture"), rt.FunctionValue(captureFn))
 		return nil
 	}, nil)
@@ -301,7 +302,7 @@ func TestErrorObserverDoesNotConsumeGuestQuota(t *testing.T) {
 		return nil, rt.NewError(rt.StringValue("boundary error")).AddContext(nil, 0)
 	})
 
-	_, err := machine.Eval(context.Background(), unit, 0, 2, nil, func(env *rt.Table) error {
+	_, _, err := machine.Eval(context.Background(), unit, 0, false, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("failAtBoundary"), rt.FunctionValue(failFn))
 		return nil
 	}, nil)

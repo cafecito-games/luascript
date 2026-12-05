@@ -27,18 +27,17 @@ RunLoop:
 			return c, ErrBudgetSuspended
 		}
 		c.pc = pc
-		t.RequireCPU(1)
-		t.CheckCanceled()
-
 		if t.areFlagsEnabled(HookFlagLine) && int(pc) < len(lines) {
 			line := lines[pc]
 			if line > 0 && line != lastLine {
-				lastLine, c.pc = line, pc // the hook can ask where this is
+				lastLine = line
 				if err := t.triggerLine(t, c, line); err != nil {
 					return nil, err
 				}
 			}
 		}
+		t.RequireCPU(1)
+		t.CheckCanceled()
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
 			dst := opcode.GetA()

@@ -7,26 +7,28 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"text/tabwriter"
 	"unicode/utf8"
 
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
 type commandReport struct {
-	SchemaVersion int             `json:"schema_version"`
-	Command       string          `json:"command"`
-	OK            bool            `json:"ok"`
-	Help          string          `json:"help,omitempty"`
-	Version       *versionReport  `json:"version,omitempty"`
-	Source        *sourceReport   `json:"source,omitempty"`
-	Output        *sourceReport   `json:"output,omitempty"`
-	Limits        *limitReport    `json:"limits,omitempty"`
-	Seed          *uint64         `json:"seed,omitempty"`
-	Usage         *resourceUsage  `json:"usage,omitempty"`
-	Returns       *[]encodedValue `json:"returns,omitempty"`
-	Diagnostics   []diagnostic    `json:"diagnostics,omitempty"`
-	Cases         []caseReport    `json:"cases,omitempty"`
-	Capabilities  *capabilities   `json:"capabilities,omitempty"`
+	SchemaVersion int                  `json:"schema_version"`
+	Command       string               `json:"command"`
+	OK            bool                 `json:"ok"`
+	Help          string               `json:"help,omitempty"`
+	Version       *versionReport       `json:"version,omitempty"`
+	Source        *sourceReport        `json:"source,omitempty"`
+	Output        *sourceReport        `json:"output,omitempty"`
+	Limits        *limitReport         `json:"limits,omitempty"`
+	Seed          *uint64              `json:"seed,omitempty"`
+	Usage         *resourceUsage       `json:"usage,omitempty"`
+	Profile       []profileEntryReport `json:"profile,omitempty"`
+	Returns       *[]encodedValue      `json:"returns,omitempty"`
+	Diagnostics   []diagnostic         `json:"diagnostics,omitempty"`
+	Cases         []caseReport         `json:"cases,omitempty"`
+	Capabilities  *capabilities        `json:"capabilities,omitempty"`
 
 	plainValues []luascript.Value
 }
@@ -63,6 +65,48 @@ type resourceUsage struct {
 
 func usageReport(usage luascript.Usage) *resourceUsage {
 	return &resourceUsage{ExecutionUnits: usage.ExecutionUnits, MemoryBytes: usage.MemoryBytes}
+}
+
+type profileEntryReport struct {
+	Source         string `json:"source"`
+	Function       string `json:"function"`
+	Line           int    `json:"line"`
+	ExecutionUnits uint64 `json:"execution_units"`
+	MemoryBytes    uint64 `json:"memory_bytes"`
+}
+
+func profileReport(entries []luascript.ProfileEntry) []profileEntryReport {
+	if len(entries) == 0 {
+		return nil
+	}
+	report := make([]profileEntryReport, len(entries))
+	for i, entry := range entries {
+		report[i] = profileEntryReport{
+			Source:         entry.Source,
+			Function:       entry.Function,
+			Line:           entry.Line,
+			ExecutionUnits: entry.ExecutionUnits,
+			MemoryBytes:    entry.MemoryBytes,
+		}
+	}
+	return report
+}
+
+func writeProfileTable(output io.Writer, entries []profileEntryReport, indent string) error {
+	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
+	if _, err := fmt.Fprintf(writer, "%sSOURCE:LINE\tFUNCTION\tEXEC_UNITS\tMEM_BYTES\n", indent); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		location := entry.Source
+		if entry.Line > 0 {
+			location = fmt.Sprintf("%s:%d", entry.Source, entry.Line)
+		}
+		if _, err := fmt.Fprintf(writer, "%s%s\t%s\t%d\t%d\n", indent, location, entry.Function, entry.ExecutionUnits, entry.MemoryBytes); err != nil {
+			return err
+		}
+	}
+	return writer.Flush()
 }
 
 type diagnostic struct {
@@ -193,9 +237,19 @@ func (report commandReport) writeText(output, stderr io.Writer) error {
 				return err
 			}
 		}
+		if len(result.Profile) > 0 {
+			if err := writeProfileTable(output, result.Profile, "  "); err != nil {
+				return err
+			}
+		}
 	}
 	for _, value := range report.plainValues {
 		if _, err := fmt.Fprintln(output, textValue(value)); err != nil {
+			return err
+		}
+	}
+	if len(report.Profile) > 0 {
+		if err := writeProfileTable(output, report.Profile, ""); err != nil {
 			return err
 		}
 	}

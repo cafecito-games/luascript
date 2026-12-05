@@ -100,7 +100,8 @@ type VMOptions struct {
 	UncheckedBytecode bool
 }
 
-// CallOptions configures optional per-call environment globals, cancellation context, and PRNG seed.
+// CallOptions configures optional per-call environment globals, cancellation context,
+// PRNG seed, and usage attribution profiling.
 type CallOptions struct {
 	// Globals injects additional host values into the fresh per-call _ENV.
 	Globals map[string]Value
@@ -111,6 +112,9 @@ type CallOptions struct {
 	// Zero uses the fixed default seed (0), so calls without an explicit seed
 	// still replay identically.
 	RandomSeed uint64
+	// Profile enables opt-in per-line usage attribution without affecting
+	// metered execution units or memory bytes.
+	Profile bool
 }
 
 // ResumeOptions configures a single resumption slice of a Suspended call.
@@ -133,7 +137,23 @@ type Suspended struct {
 	lastUsage  Usage
 }
 
-// EvalResult holds the converted return values, effective PRNG seed, and metered resource usage of a VM call.
+// ProfileEntry attributes metered execution units and allocated memory to a
+// Lua function and source line.
+type ProfileEntry struct {
+	// Source is the short Lua chunk source name.
+	Source string
+	// Function is the Lua function name (or "<lua function>" for anonymous functions).
+	Function string
+	// Line is the 1-based Lua source line number.
+	Line int
+	// ExecutionUnits is the total execution units attributed to this line.
+	ExecutionUnits uint64
+	// MemoryBytes is the monotonic total guest bytes allocated while executing this line.
+	MemoryBytes uint64
+}
+
+// EvalResult holds the converted return values, effective PRNG seed, metered resource usage,
+// and optional usage profile of a VM call.
 type EvalResult struct {
 	// Values holds the decoded return values from the executed Lua chunk or function.
 	Values []Value
@@ -142,6 +162,9 @@ type EvalResult struct {
 	// RandomSeed reports the initial PRNG seed used for this call so the run can
 	// be replayed with CallOptions{RandomSeed: result.RandomSeed}.
 	RandomSeed uint64
+	// Profile contains deterministically sorted per-line usage attribution entries
+	// when CallOptions.Profile is true, or nil when profiling is disabled.
+	Profile []ProfileEntry
 	// CallbackErrors records errors returned by host callbacks during the run,
 	// including errors caught by Lua code via pcall or xpcall.
 	CallbackErrors []error
@@ -297,16 +320,17 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		skipBase = instance.bridge.skipBaseFn
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
-	usage, err := instance.machine.Eval(
+	usage, profileEntries, err := instance.machine.Eval(
 		options.Context,
 		chunk.unit,
 		options.RandomSeed,
+		options.Profile,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	return instance.bridge.finalizeResult(usage, profileEntries, options.RandomSeed, err)
 }
 
 func emptyArgumentsBuilder([]rt.Value) ([]rt.Value, error) {
@@ -339,17 +363,18 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		skipBase = instance.bridge.skipBaseFn
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
-	usage, err := instance.machine.Call(
+	usage, profileEntries, err := instance.machine.Call(
 		options.Context,
 		chunk.unit,
 		options.RandomSeed,
+		options.Profile,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		buildArguments,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	return instance.bridge.finalizeResult(usage, profileEntries, options.RandomSeed, err)
 }
 
 // StartEval starts executing chunk in resumable mode.
@@ -402,7 +427,7 @@ func (instance *VM) StartEval(chunk *Chunk, options CallOptions) (EvalResult, *S
 			RandomSeed: options.RandomSeed,
 		}, handle, nil
 	}
-	result, finalErr := instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	result, finalErr := instance.bridge.finalizeResult(usage, nil, options.RandomSeed, err)
 	return result, nil, finalErr
 }
 
@@ -456,7 +481,7 @@ func (instance *VM) StartCall(chunk *Chunk, options CallOptions, arguments ...Va
 			RandomSeed: options.RandomSeed,
 		}, handle, nil
 	}
-	result, finalErr := instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	result, finalErr := instance.bridge.finalizeResult(usage, nil, options.RandomSeed, err)
 	return result, nil, finalErr
 }
 
@@ -497,7 +522,7 @@ func (suspended *Suspended) Resume(options ResumeOptions) (result EvalResult, do
 			RandomSeed: suspended.randomSeed,
 		}, false, nil
 	}
-	finalResult, finalErr := suspended.vm.bridge.finalizeResult(usage, suspended.randomSeed, resumeErr)
+	finalResult, finalErr := suspended.vm.bridge.finalizeResult(usage, nil, suspended.randomSeed, resumeErr)
 	suspended.lastUsage = finalResult.Usage
 	return finalResult, true, finalErr
 }
@@ -669,12 +694,26 @@ func (bridge *valueBridge) clear() {
 	bridge.readOnlyNewIndex = nil
 }
 
-func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err error) (EvalResult, error) {
+func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.ProfileEntry, randomSeed uint64, err error) (EvalResult, error) {
 	argumentError := bridge.argumentError
 	secondArgumentError := bridge.secondArgumentError
 	callbackErrors := bridge.callbackErrors
 	results := bridge.results
 	bridge.clear()
+
+	var profile []ProfileEntry
+	if len(profileEntries) > 0 {
+		profile = make([]ProfileEntry, len(profileEntries))
+		for i, entry := range profileEntries {
+			profile[i] = ProfileEntry{
+				Source:         entry.Source,
+				Function:       entry.Function,
+				Line:           entry.Line,
+				ExecutionUnits: entry.ExecutionUnits,
+				MemoryBytes:    entry.MemoryBytes,
+			}
+		}
+	}
 
 	result := EvalResult{
 		Usage: Usage{
@@ -682,6 +721,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err
 			MemoryBytes:    usage.MemoryBytes,
 		},
 		RandomSeed:     randomSeed,
+		Profile:        profile,
 		CallbackErrors: callbackErrors,
 	}
 	if argumentError != nil {

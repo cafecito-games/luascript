@@ -37,6 +37,7 @@ type options struct {
 	seed           uint64
 	reservedGlobal bool
 	strict         bool
+	profile        bool
 	json           bool
 	version        bool
 	casesPath      string
@@ -136,6 +137,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
 		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
 		flags.Uint64Var(&opts.seed, "seed", 0, "PRNG seed for math.random")
+		flags.BoolVar(&opts.profile, "profile", false, "Attribute execution units and allocated memory to Lua source lines")
 	}
 	if command == "test" {
 		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
@@ -491,10 +493,14 @@ func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1
 	}
-	result, err := instance.Eval(chunk, luascript.CallOptions{RandomSeed: opts.seed})
+	result, err := instance.Eval(chunk, luascript.CallOptions{
+		RandomSeed: opts.seed,
+		Profile:    opts.profile,
+	})
 	seed := result.RandomSeed
 	report.Seed = &seed
 	report.Usage = usageReport(result.Usage)
+	report.Profile = profileReport(result.Profile)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1

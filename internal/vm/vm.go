@@ -418,6 +418,8 @@ type Machine struct {
 	activeConsumeResults       func(results []rt.Value) error
 	activeHostError            error
 	activeCtx                  context.Context
+	activeProfiler             *callProfiler
+	capturedProfile            []ProfileEntry
 	capturedUsage              Usage
 	callGeneration             uint64
 	running                    bool
@@ -788,6 +790,13 @@ func (machine *Machine) CaptureUsage() {
 	}
 }
 
+func (machine *Machine) captureProfile() {
+	if machine.activeProfiler != nil {
+		machine.capturedProfile = machine.activeProfiler.finish()
+		machine.activeProfiler = nil
+	}
+}
+
 // NewHostFunction wraps a HostFunc as a compliant, no-yield-across Lua GoFunction.
 func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFunction {
 	return machine.NewGoFunction(name, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
@@ -830,12 +839,13 @@ func (machine *Machine) Eval(
 	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
+	profile bool,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
-) (usage Usage, err error) {
-	return machine.executeGuarded(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, nil, consumeResults)
+) (usage Usage, profileEntries []ProfileEntry, err error) {
+	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -845,41 +855,43 @@ func (machine *Machine) Call(
 	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
+	profile bool,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
-) (usage Usage, err error) {
-	return machine.executeGuarded(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
+) (usage Usage, profileEntries []ProfileEntry, err error) {
+	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
 	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
+	profile bool,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
-) (usage Usage, err error) {
+) (usage Usage, profileEntries []ProfileEntry, err error) {
 	if machine.running {
-		return Usage{}, ErrReentrantCall
+		return Usage{}, nil, ErrReentrantCall
 	}
 	if machine.suspended != nil {
-		return Usage{}, ErrVMSuspended
+		return Usage{}, nil, ErrVMSuspended
 	}
 	if unit == nil {
-		return Usage{}, ErrNilUnit
+		return Usage{}, nil, ErrNilUnit
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return Usage{}, &CanceledError{Cause: context.Cause(ctx)}
+		return Usage{}, nil, &CanceledError{Cause: context.Cause(ctx)}
 	}
 
 	codeBlock, err := machine.loadOrGetCode(unit)
 	if err != nil {
-		return Usage{}, err
+		return Usage{}, nil, err
 	}
 
 	// Reset per-call state right before entering the metered call.
@@ -894,7 +906,17 @@ func (machine *Machine) executeGuarded(
 		stopAfter = context.AfterFunc(ctx, func() { flag.Store(true) })
 	}
 	machine.activeCtx = ctx
+	machine.activeProfiler = nil
+	machine.capturedProfile = nil
 	machine.capturedUsage = Usage{}
+	if profile {
+		profiler := newCallProfiler(machine.runtime)
+		machine.activeProfiler = profiler
+		machine.runtime.MainThread().SetupHooks(rt.DebugHooks{
+			DebugHookFlags: rt.HookFlagLine,
+			LineObserver:   profiler.onLine,
+		})
+	}
 	machine.pendingArgError = false
 	machine.lastUncaughtWasArgError = false
 	machine.observedArgErrorMessage = ""
@@ -931,6 +953,8 @@ func (machine *Machine) executeGuarded(
 		if stopAfter != nil {
 			stopAfter()
 		}
+		machine.runtime.MainThread().SetupHooks(rt.DebugHooks{})
+		machine.activeProfiler = nil
 		machine.runtime.ClearCancelContext()
 		machine.activeCtx = nil
 		machine.running = false
@@ -961,8 +985,10 @@ func (machine *Machine) executeGuarded(
 			machine.lastUncaughtReturnError = nil
 			machine.observedReturnTraceback = ""
 			usage = machine.capturedUsage
+			profileEntries = machine.capturedProfile
 			err = translatePanic(recovered)
 		}
+		machine.capturedProfile = nil
 		machine.capturedUsage = Usage{}
 	}()
 
@@ -977,6 +1003,7 @@ func (machine *Machine) executeGuarded(
 
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, machine.runInContext)
 	hostError := machine.activeHostError
+	profileEntries = machine.capturedProfile
 
 	if callContext != nil {
 		used := callContext.TotalUsedResources()
@@ -991,12 +1018,12 @@ func (machine *Machine) executeGuarded(
 			machine.observedReturnCont = nil
 		}
 		translated := translateRuntimeError(callErr)
-		return usage, translated
+		return usage, profileEntries, translated
 	}
 	if hostError != nil {
-		return usage, hostError
+		return usage, profileEntries, hostError
 	}
-	return usage, nil
+	return usage, profileEntries, nil
 }
 
 // StartEval starts executing a compiled chunk in resumable mode.
@@ -1339,7 +1366,10 @@ func (machine *Machine) Resume(
 }
 
 func (machine *Machine) executeInContext() error {
-	defer machine.CaptureUsage()
+	defer func() {
+		machine.CaptureUsage()
+		machine.captureProfile()
+	}()
 
 	var env *rt.Table
 	if machine.activeCodeBlock.UpvalueCount > 0 || machine.activeBuildGlobals != nil {

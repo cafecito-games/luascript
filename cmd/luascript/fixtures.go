@@ -47,14 +47,15 @@ type fixtureCall struct {
 }
 
 type caseReport struct {
-	Name        string          `json:"name"`
-	OK          bool            `json:"ok"`
-	Limits      *limitReport    `json:"limits"`
-	Seed        *uint64         `json:"seed,omitempty"`
-	Usage       *resourceUsage  `json:"usage"`
-	Returns     *[]encodedValue `json:"returns,omitempty"`
-	Error       *diagnostic     `json:"error,omitempty"`
-	Diagnostics []diagnostic    `json:"diagnostics,omitempty"`
+	Name        string               `json:"name"`
+	OK          bool                 `json:"ok"`
+	Limits      *limitReport         `json:"limits"`
+	Seed        *uint64              `json:"seed,omitempty"`
+	Usage       *resourceUsage       `json:"usage"`
+	Profile     []profileEntryReport `json:"profile,omitempty"`
+	Returns     *[]encodedValue      `json:"returns,omitempty"`
+	Error       *diagnostic          `json:"error,omitempty"`
+	Diagnostics []diagnostic         `json:"diagnostics,omitempty"`
 }
 
 type preparedSuite struct {
@@ -116,7 +117,7 @@ func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report 
 	}
 	for _, test := range suite.cases {
 		activeCaseModules = test.modules
-		result := test.run(instance, chunk, opts.seed)
+		result := test.run(instance, chunk, opts.seed, opts.profile)
 		report.Cases = append(report.Cases, result)
 		report.OK = report.OK && result.OK
 	}
@@ -323,7 +324,7 @@ func (test fixtureCase) prepare(defaults luascript.Limits, compileOptions luascr
 	return prepared, nil
 }
 
-func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk, defaultSeed uint64) caseReport {
+func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk, defaultSeed uint64, profile bool) caseReport {
 	seed := defaultSeed
 	if test.seed != nil {
 		seed = *test.seed
@@ -335,9 +336,14 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk, de
 		err = instance.Reset(test.limits)
 	}
 	if err == nil {
-		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals, RandomSeed: seed}, test.args...)
+		execution, err = instance.Call(chunk, luascript.CallOptions{
+			Globals:    test.globals,
+			RandomSeed: seed,
+			Profile:    profile,
+		}, test.args...)
 	}
 	result.Usage = usageReport(execution.Usage)
+	result.Profile = profileReport(execution.Profile)
 	if err == nil {
 		var values []encodedValue
 		values, err = encodeValues(execution.Values)

@@ -16,6 +16,7 @@ type contextFrame struct {
 	softLimits       RuntimeResources
 	usedResources    RuntimeResources
 	renewedResources RuntimeResources
+	allocatedMem     uint64
 
 	requiredFlags ComplianceFlags
 
@@ -58,6 +59,7 @@ type contextSnapshot struct {
 	softLimits       RuntimeResources
 	usedResources    RuntimeResources
 	renewedResources RuntimeResources
+	allocatedMem     uint64
 	requiredFlags    ComplianceFlags
 	status           RuntimeContextStatus
 	termKind         TerminationKind
@@ -106,6 +108,7 @@ func snapshotFromFrame(f *contextFrame, parent *contextSnapshot) contextSnapshot
 		softLimits:       f.softLimits,
 		usedResources:    f.usedResources,
 		renewedResources: f.renewedResources,
+		allocatedMem:     f.allocatedMem,
 		requiredFlags:    f.requiredFlags,
 		status:           f.status,
 		termKind:         f.termErr.kind,
@@ -467,6 +470,12 @@ func (m *runtimeContextManager) RefreshCPUForResume(sliceBudget uint64) {
 	m.cpuFastLimit = fastLimit(hardCPU, m.stopLevel)
 }
 
+// AllocatedMem returns the monotonic total bytes charged via RequireMem
+// in the active context, unaffected by ReleaseMem or RenewResources.
+func (m *runtimeContextManager) AllocatedMem() uint64 {
+	return m.allocatedMem
+}
+
 // RenewResources rolls the active window's used CPU and memory into
 // renewedResources and resets active usedResources to zero so the active
 // hard/soft limits apply to work performed after the renewal.
@@ -561,6 +570,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.softLimits = m.hardLimits.Merge(m.softLimits.Remove(m.usedResources)).Merge(ctx.SoftLimits)
 	m.usedResources = RuntimeResources{}
 	m.renewedResources = RuntimeResources{}
+	m.allocatedMem = 0
 	m.requiredFlags |= ctx.RequiredFlags
 
 	if ctx.HardLimits.Cpu > 0 {
@@ -691,6 +701,7 @@ func (m *runtimeContextManager) RequireMem(memAmount uint64) {
 		return
 	}
 	m.usedResources.Memory += memAmount
+	m.allocatedMem = saturatingAdd(m.allocatedMem, memAmount)
 }
 
 //go:noinline
@@ -709,6 +720,7 @@ func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 		memUsed = ^uint64(0)
 	}
 	m.usedResources.Memory = memUsed
+	m.allocatedMem = saturatingAdd(m.allocatedMem, memAmount)
 	if memUsed > m.memFastLimit {
 		m.memFastLimit = memUsed
 	}
