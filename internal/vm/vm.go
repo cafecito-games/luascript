@@ -1,12 +1,14 @@
 package vm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
@@ -34,9 +36,30 @@ var (
 	ErrReentrantCall = errors.New("reentrant VM call is not allowed")
 	// ErrNilUnit indicates a nil compiled unit was passed for execution.
 	ErrNilUnit = errors.New("compiled unit must not be nil")
+	// ErrCanceled indicates execution was stopped because the call context was canceled.
+	ErrCanceled = errors.New("execution canceled")
 
 	globalEnvKey = rt.StringValue("_G")
 )
+
+// CanceledError wraps ErrCanceled and the underlying context.Cause.
+type CanceledError struct {
+	Cause error
+}
+
+func (canceledErr *CanceledError) Error() string {
+	if canceledErr.Cause == nil {
+		return ErrCanceled.Error()
+	}
+	return fmt.Sprintf("%s: %v", ErrCanceled.Error(), canceledErr.Cause)
+}
+
+func (canceledErr *CanceledError) Unwrap() []error {
+	if canceledErr.Cause == nil {
+		return []error{ErrCanceled}
+	}
+	return []error{ErrCanceled, canceledErr.Cause}
+}
 
 // Limits defines the per-execution resource bounds for a VM run.
 type Limits struct {
@@ -82,6 +105,7 @@ type HostCall struct {
 	runtime    *rt.Runtime
 	machine    *Machine
 	generation uint64
+	ctx        context.Context
 	arguments  []rt.Value
 }
 
@@ -89,16 +113,22 @@ type HostCall struct {
 func NewHostCall(runtimeInstance *rt.Runtime, arguments []rt.Value) HostCall {
 	return HostCall{
 		runtime:   runtimeInstance,
+		ctx:       context.Background(),
 		arguments: arguments,
 	}
 }
 
 // NewHostCall creates a HostCall bound to this machine's active call generation.
 func (machine *Machine) NewHostCall(runtimeInstance *rt.Runtime, arguments []rt.Value) HostCall {
+	ctx := machine.activeCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return HostCall{
 		runtime:    runtimeInstance,
 		machine:    machine,
 		generation: machine.callGeneration,
+		ctx:        ctx,
 		arguments:  arguments,
 	}
 }
@@ -111,6 +141,16 @@ func (call *HostCall) Invalidate() {
 	call.runtime = nil
 	call.machine = nil
 	call.generation = 0
+	call.ctx = nil
+}
+
+// Context returns the context.Context associated with the active VM call,
+// or context.Background() if none was provided or the HostCall has expired.
+func (call *HostCall) Context() context.Context {
+	if !call.isValid() || call.ctx == nil {
+		return context.Background()
+	}
+	return call.ctx
 }
 
 func (call *HostCall) isValid() bool {
@@ -266,6 +306,7 @@ type Machine struct {
 	activeBuildArguments       func(buffer []rt.Value) ([]rt.Value, error)
 	activeConsumeResults       func(results []rt.Value) error
 	activeHostError            error
+	activeCtx                  context.Context
 	capturedUsage              Usage
 	callGeneration             uint64
 	running                    bool
@@ -565,6 +606,8 @@ func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFu
 			}
 		}()
 		results, err := callback(&call)
+		call.Invalidate()
+		thread.CheckCanceledSync()
 		if err != nil {
 			return nil, err
 		}
@@ -581,6 +624,7 @@ func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFu
 
 // Eval executes a compiled chunk in a fresh call environment with optional globals.
 func (machine *Machine) Eval(
+	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
 	envCapacity int,
@@ -588,13 +632,14 @@ func (machine *Machine) Eval(
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, randomSeed, envCapacity, skipBase, buildGlobals, nil, consumeResults)
+	return machine.executeGuarded(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
 // that function with the arguments produced by buildArguments, all within a single
 // fresh environment and metered quota budget.
 func (machine *Machine) Call(
+	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
 	envCapacity int,
@@ -603,10 +648,11 @@ func (machine *Machine) Call(
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, randomSeed, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
+	return machine.executeGuarded(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
+	ctx context.Context,
 	unit *compiler.Unit,
 	randomSeed uint64,
 	envCapacity int,
@@ -617,6 +663,12 @@ func (machine *Machine) executeGuarded(
 ) (usage Usage, err error) {
 	if machine.running {
 		return Usage{}, ErrReentrantCall
+	}
+	if unit == nil {
+		return Usage{}, ErrNilUnit
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return Usage{}, &CanceledError{Cause: context.Cause(ctx)}
 	}
 
 	codeBlock, err := machine.loadOrGetCode(unit)
@@ -629,6 +681,13 @@ func (machine *Machine) executeGuarded(
 	if randomSeed != 0 {
 		machine.runtime.SeedRandom(randomSeed, 0)
 	}
+	var stopAfter func() bool
+	if ctx != nil && ctx.Done() != nil {
+		flag := new(atomic.Bool)
+		machine.runtime.SetCancelContext(ctx, flag)
+		stopAfter = context.AfterFunc(ctx, func() { flag.Store(true) })
+	}
+	machine.activeCtx = ctx
 	machine.capturedUsage = Usage{}
 	machine.pendingArgError = false
 	machine.lastUncaughtWasArgError = false
@@ -663,6 +722,11 @@ func (machine *Machine) executeGuarded(
 	}
 
 	defer func() {
+		if stopAfter != nil {
+			stopAfter()
+		}
+		machine.runtime.ClearCancelContext()
+		machine.activeCtx = nil
 		machine.running = false
 		machine.callGeneration++
 		machine.pendingArgError = false
@@ -974,6 +1038,8 @@ func translatePanic(recovered any) error {
 			return fmt.Errorf("%w: %s", ErrExecutionLimitExceeded, termErr.Error())
 		case rt.TerminationMemoryLimit:
 			return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, termErr.Error())
+		case rt.TerminationCanceled:
+			return &CanceledError{Cause: termErr.Cause()}
 		default:
 			return &RuntimeError{Message: termErr.Error()}
 		}

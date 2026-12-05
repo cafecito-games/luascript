@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"math/bits"
 	"strings"
+	"sync/atomic"
 )
 
 const QuotasAvailable = true
@@ -44,6 +46,8 @@ type runtimeContextManager struct {
 	rootResetGeneration uint64
 	parents             []contextFrame
 	parentBuf           [4]contextFrame
+	cancelFlag          *atomic.Bool
+	cancelCtx           context.Context
 }
 
 type contextSnapshot struct {
@@ -291,6 +295,8 @@ func (m *runtimeContextManager) initRoot() {
 	clear(m.parents)
 	clear(m.parentBuf[:])
 	m.parents = m.parentBuf[:0]
+	m.cancelFlag = nil
+	m.cancelCtx = nil
 	m.nextFrameID++
 	m.contextFrame = contextFrame{
 		id:           m.nextFrameID,
@@ -317,6 +323,8 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	} else {
 		m.parents = m.parentBuf[:0]
 	}
+	m.cancelFlag = nil
+	m.cancelCtx = nil
 	m.nextFrameID++
 	m.rootResetGeneration++
 	m.contextFrame = contextFrame{
@@ -329,6 +337,47 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 		cpuFastLimit:  fastLimit(hardLimits.Cpu, 0),
 		memFastLimit:  fastLimit(hardLimits.Memory, 0),
 	}
+}
+
+// SetCancelContext attaches a per-call atomic cancel flag and context.
+func (m *runtimeContextManager) SetCancelContext(ctx context.Context, flag *atomic.Bool) {
+	m.cancelCtx = ctx
+	m.cancelFlag = flag
+}
+
+// ClearCancelContext detaches any active cancellation context and flag.
+func (m *runtimeContextManager) ClearCancelContext() {
+	m.cancelCtx = nil
+	m.cancelFlag = nil
+}
+
+// CheckCanceled terminates execution immediately if the attached context has been canceled.
+func (m *runtimeContextManager) CheckCanceled() {
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
+}
+
+// CheckCanceledSync checks both the atomic cancel flag and ctx.Err() synchronously.
+// Use after host callbacks that may observe <-ctx.Done() before context.AfterFunc runs.
+func (m *runtimeContextManager) CheckCanceledSync() {
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
+	if m.cancelCtx != nil && m.cancelCtx.Err() != nil {
+		m.terminateCanceled()
+	}
+}
+
+//go:noinline
+func (m *runtimeContextManager) terminateCanceled() {
+	cause := context.Canceled
+	if m.cancelCtx != nil {
+		if ctxCause := context.Cause(m.cancelCtx); ctxCause != nil {
+			cause = ctxCause
+		}
+	}
+	m.terminateWithCause(TerminationCanceled, cause, "execution canceled: %v", cause)
 }
 
 func (m *runtimeContextManager) HardLimits() RuntimeResources {
@@ -507,6 +556,9 @@ func (m *runtimeContextManager) requireCPUSlow(cpuAmount uint64) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
 	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -545,6 +597,9 @@ func (m *runtimeContextManager) RequireMem(memAmount uint64) {
 func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
+	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
 	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
@@ -676,6 +731,10 @@ func (m *runtimeContextManager) TerminateContext(format string, args ...any) {
 }
 
 func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format string, args ...any) {
+	m.terminateWithCause(kind, nil, format, args...)
+}
+
+func (m *runtimeContextManager) terminateWithCause(kind TerminationKind, cause error, format string, args ...any) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
 	}
@@ -690,6 +749,7 @@ func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format s
 	m.termErr = ContextTerminationError{
 		message: fmt.Sprintf(format, args...),
 		kind:    kind,
+		cause:   cause,
 	}
 	panic(m.termErr)
 }

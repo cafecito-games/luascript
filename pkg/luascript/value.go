@@ -1,6 +1,7 @@
 package luascript
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -142,6 +143,15 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 		return
 	}
 	call.internal.ChargeMemory(bytes)
+}
+
+// Context returns the context.Context associated with the active VM call,
+// or context.Background() if none was provided or the HostCall has expired.
+func (call *HostCall) Context() context.Context {
+	if call == nil {
+		return context.Background()
+	}
+	return call.internal.Context()
 }
 
 // HostFunc is a Go function callable from Lua scripts inside a bounded VM.
@@ -634,6 +644,7 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 		if argsMem > 0 {
 			thread.ReleaseMem(argsMem)
 		}
+		thread.CheckCanceledSync()
 		if err != nil {
 			thread.RequireMem(uint64(unsafe.Sizeof(err)))
 			bridge.callbackErrors = append(bridge.callbackErrors, err)

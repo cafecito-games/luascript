@@ -33,10 +33,12 @@ const (
 	HardStop
 )
 
-// ContextTerminationError is raised when a runtime context exhausts its resource limits.
+// ContextTerminationError is raised when a runtime context exhausts its resource limits
+// or is canceled.
 type ContextTerminationError struct {
 	message string
 	kind    TerminationKind
+	cause   error
 }
 
 // TerminationKind identifies why a runtime context was terminated.
@@ -46,6 +48,7 @@ const (
 	TerminationForceKill TerminationKind = iota
 	TerminationCPULimit
 	TerminationMemoryLimit
+	TerminationCanceled
 )
 
 var _ error = ContextTerminationError{}
@@ -58,6 +61,16 @@ func (e ContextTerminationError) Error() string {
 // Kind returns the structured termination reason.
 func (e ContextTerminationError) Kind() TerminationKind {
 	return e.kind
+}
+
+// Cause returns the underlying cancellation cause, if any.
+func (e ContextTerminationError) Cause() error {
+	return e.cause
+}
+
+// Unwrap returns the underlying cancellation cause for errors.Is/errors.As.
+func (e ContextTerminationError) Unwrap() error {
+	return e.cause
 }
 
 // RuntimeContextStatus describes the lifecycle status of a context.

@@ -24,6 +24,10 @@ var (
 	ErrNestingTooDeep = errors.New("luascript: value nesting depth exceeded")
 	// ErrUnsupportedValue is returned when strict marshaling cannot represent a Lua value without loss.
 	ErrUnsupportedValue = errors.New("luascript: unsupported Lua value")
+	// ErrCanceled is returned when execution is stopped because the call's
+	// context.Context was canceled or exceeded its deadline.
+	// The returned error wraps both ErrCanceled and context.Cause(ctx).
+	ErrCanceled = errors.New("luascript: execution canceled")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.
@@ -110,4 +114,22 @@ func (wrapped *wrappedRuntimeError) Error() string {
 
 func (wrapped *wrappedRuntimeError) Unwrap() []error {
 	return []error{wrapped.runtime, wrapped.cause}
+}
+
+type canceledError struct {
+	cause error
+}
+
+func (canceled *canceledError) Error() string {
+	if canceled.cause == nil {
+		return ErrCanceled.Error()
+	}
+	return fmt.Sprintf("%s: %v", ErrCanceled.Error(), canceled.cause)
+}
+
+func (canceled *canceledError) Unwrap() []error {
+	if canceled.cause == nil {
+		return []error{ErrCanceled}
+	}
+	return []error{ErrCanceled, canceled.cause}
 }

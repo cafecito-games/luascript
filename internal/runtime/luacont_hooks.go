@@ -22,6 +22,7 @@ func (c *LuaCont) runLoopInstrumented(t *Thread) (Cont, error) {
 RunLoop:
 	for {
 		t.RequireCPU(1)
+		t.CheckCanceled()
 
 		if t.areFlagsEnabled(HookFlagLine) && int(pc) < len(lines) {
 			line := lines[pc]

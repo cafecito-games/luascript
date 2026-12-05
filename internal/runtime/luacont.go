@@ -183,6 +183,7 @@ func (c *LuaCont) Parent() Cont {
 
 // RunInThread implements Cont.RunInThread.
 func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
+	t.CheckCanceled()
 	if t.areFlagsEnabled(HookFlagLine) {
 		return c.runLoopInstrumented(t)
 	}
@@ -344,6 +345,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				return nil, err
 			}
@@ -627,6 +629,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				return nil, err
 			}
@@ -646,11 +649,13 @@ RunLoop:
 			case code.OpJump:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				pc += int32(opcode.GetOffset())
 				continue RunLoop
 			case code.OpJumpIf:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				test := Truth(getReg(regs, opcode.GetA()))
 				if test == opcode.GetF() {
 					pc += int32(opcode.GetOffset())
@@ -743,6 +748,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				if len(c.acc) > 0 {
 					t.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
@@ -873,11 +879,13 @@ RunLoop:
 				}
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				pc = jumpAfter(opcodes, pc, !done)
 				continue RunLoop
 			case code.OpPrepFor:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				startReg, stopReg, stepReg := opcode.GetA(), opcode.GetB(), opcode.GetC()
 				rawStart, rawStep := getReg(regs, startReg), getReg(regs, stepReg)
 				start, tstart := toNumberValueMetered(t.Runtime, rawStart)
@@ -944,6 +952,7 @@ RunLoop:
 			case code.OpIfEq:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -964,6 +973,7 @@ RunLoop:
 			case code.OpIfLt:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -984,6 +994,7 @@ RunLoop:
 			case code.OpIfLeq:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool

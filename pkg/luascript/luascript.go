@@ -1,6 +1,7 @@
 package luascript
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -95,10 +96,13 @@ type VMOptions struct {
 	MaxRequireDepth int
 }
 
-// CallOptions configures optional per-call environment globals and PRNG seed.
+// CallOptions configures optional per-call environment globals, cancellation context, and PRNG seed.
 type CallOptions struct {
 	// Globals injects additional host values into the fresh per-call _ENV.
 	Globals map[string]Value
+	// Context optionally bounds the call by time or external cancellation.
+	// A nil Context behaves like context.Background().
+	Context context.Context
 	// RandomSeed seeds the per-call xoshiro256** PRNG used by math.random.
 	// Zero uses the fixed default seed (0), so calls without an explicit seed
 	// still replay identically.
@@ -263,6 +267,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
 	usage, err := instance.machine.Eval(
+		options.Context,
 		chunk.unit,
 		options.RandomSeed,
 		envCapacity,
@@ -301,6 +306,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
 	usage, err := instance.machine.Call(
+		options.Context,
 		chunk.unit,
 		options.RandomSeed,
 		envCapacity,
@@ -507,6 +513,13 @@ func translateVMError(err error) error {
 		return ErrNestingTooDeep
 	case errors.Is(err, vm.ErrReentrantCall):
 		return &RuntimeError{Message: err.Error()}
+	}
+	var vmCanceled *vm.CanceledError
+	if errors.As(err, &vmCanceled) {
+		return &canceledError{cause: vmCanceled.Cause}
+	}
+	if errors.Is(err, vm.ErrCanceled) {
+		return ErrCanceled
 	}
 	var panicErr *vm.PanicError
 	if errors.As(err, &panicErr) {
