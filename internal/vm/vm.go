@@ -237,11 +237,12 @@ func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFu
 // Eval executes a compiled chunk in a fresh call environment with optional globals.
 func (machine *Machine) Eval(
 	unit *compiler.Unit,
-	extraGlobals int,
+	envCapacity int,
+	skipDefaultGlobalSelf bool,
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, extraGlobals, buildGlobals, nil, consumeResults)
+	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -249,17 +250,19 @@ func (machine *Machine) Eval(
 // fresh environment and metered quota budget.
 func (machine *Machine) Call(
 	unit *compiler.Unit,
-	extraGlobals int,
+	envCapacity int,
+	skipDefaultGlobalSelf bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, extraGlobals, buildGlobals, buildArguments, consumeResults)
+	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
 	unit *compiler.Unit,
-	extraGlobals int,
+	envCapacity int,
+	skipDefaultGlobalSelf bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
@@ -308,7 +311,7 @@ func (machine *Machine) executeGuarded(
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
 		defer machine.CaptureUsage()
 
-		env := machine.newCallEnv(extraGlobals)
+		env := machine.newCallEnv(envCapacity, skipDefaultGlobalSelf)
 		if buildGlobals != nil {
 			if err := buildGlobals(env); err != nil {
 				hostError = err
@@ -424,12 +427,17 @@ func EnsureTableCapacityBudget(runtimeInstance *rt.Runtime, sequenceLen, recordC
 	}
 }
 
-func (machine *Machine) newCallEnv(extraGlobals int) *rt.Table {
-	recordCount := 1 + extraGlobals
+func (machine *Machine) newCallEnv(envCapacity int, skipDefaultGlobalSelf bool) *rt.Table {
+	recordCount := envCapacity
+	if !skipDefaultGlobalSelf {
+		recordCount = max(1, recordCount)
+	}
 	EnsureTableCapacityBudget(machine.runtime, 0, recordCount)
 	env := machine.runtime.NewTableWithCapacity(0, recordCount)
 	env.SetMetatable(machine.baseEnvMeta)
-	machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
+	if !skipDefaultGlobalSelf {
+		machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
+	}
 	return env
 }
 

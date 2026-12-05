@@ -566,6 +566,18 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	envVal, ok := envResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(42), envVal)
+
+	// Removing _G via Nil() alongside 1,024 live globals also leaves 1,024 total keys.
+	globalsWithNilG := make(map[string]luascript.Value, 1_025)
+	globalsWithNilG["_G"] = luascript.Nil()
+	for index := range 1_024 {
+		globalsWithNilG[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
+	}
+	nilGResult, err := envVM.Eval(chunk, luascript.CallOptions{Globals: globalsWithNilG})
+	require.NoError(t, err)
+	nilGVal, ok := nilGResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), nilGVal)
 }
 
 func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {

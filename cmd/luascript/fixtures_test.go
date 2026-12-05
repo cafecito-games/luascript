@@ -130,6 +130,9 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		elseif mode == "tostring" then
 			local value = setmetatable({}, { __tostring = function() mock(function() end) end })
 			tostring(value)
+		elseif mode == "close" then
+			local guard <close> = setmetatable({}, { __close = function() mock(function() end) end })
+			error("body")
 		elseif mode == "deep" then
 			local nested = {}
 			for i = 1, 35 do
@@ -141,12 +144,13 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 	fixtures := `{"cases":[
 		{"name":"expected unsupported arg","args":[{"$mock":"m"},"func"],"error":"unsupported_value"},
 		{"name":"expected unsupported arg via tostring","args":[{"$mock":"m"},"tostring"],"error":"unsupported_value"},
+		{"name":"expected unsupported arg during close","args":[{"$mock":"m"},"close"],"error":"unsupported_value"},
 		{"name":"expected nesting arg","args":[{"$mock":"m"},"deep"],"error":"nesting_too_deep"}
 	]}`
 	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
 	require.Zero(t, result.code, result.stdout)
-	require.Len(t, result.Cases, 3)
-	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "nesting_too_deep"} {
+	require.Len(t, result.Cases, 4)
+	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
 		entry := result.Cases[index]
 		assert.True(t, entry.OK)
 		assert.Empty(t, entry.Diagnostics)

@@ -175,9 +175,11 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	}
 
 	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
+	envCapacity, overridesGlobalSelf := envTableLayout(options.Globals)
 	usage, err := instance.machine.Eval(
 		chunk.unit,
-		countExtraGlobals(options.Globals),
+		envCapacity,
+		overridesGlobalSelf,
 		bridge.globalsBuilder(options.Globals),
 		bridge.decodeResults,
 	)
@@ -214,9 +216,11 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 			return converted, nil
 		}
 	}
+	envCapacity, overridesGlobalSelf := envTableLayout(options.Globals)
 	usage, err := instance.machine.Call(
 		chunk.unit,
-		countExtraGlobals(options.Globals),
+		envCapacity,
+		overridesGlobalSelf,
 		bridge.globalsBuilder(options.Globals),
 		buildArguments,
 		bridge.decodeResults,
@@ -224,15 +228,19 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	return bridge.finalizeResult(usage, err)
 }
 
-func countExtraGlobals(globals map[string]Value) int {
-	count := 0
+func envTableLayout(globals map[string]Value) (capacity int, overridesGlobalSelf bool) {
 	for key, value := range globals {
-		if key == "_G" || value.marshalsAsNil() {
-			continue
+		if key == "_G" {
+			overridesGlobalSelf = true
 		}
-		count++
+		if !value.marshalsAsNil() {
+			capacity++
+		}
 	}
-	return count
+	if !overridesGlobalSelf {
+		capacity++
+	}
+	return capacity, overridesGlobalSelf
 }
 
 func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {
@@ -295,7 +303,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		if err != nil && !isDirectArgumentRuntimeError(err, bridge) {
+		if err != nil && !isDirectArgumentRuntimeError(err, usage, bridge) {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)
@@ -317,15 +325,21 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	return result, nil
 }
 
-func isDirectArgumentRuntimeError(err error, bridge *valueBridge) bool {
+func isDirectArgumentRuntimeError(err error, usage vm.Usage, bridge *valueBridge) bool {
 	if bridge.argumentErrorInPcall || bridge.argumentError == nil || bridge.argumentError.Err == nil {
 		return false
 	}
 	var runtimeErr *vm.RuntimeError
-	if !errors.As(err, &runtimeErr) || runtimeErr.ReplacedInClose {
+	if !errors.As(err, &runtimeErr) {
 		return false
 	}
 	if !hasMatchingArgumentMessage(runtimeErr.Message, bridge.argumentError.Err.Error()) {
+		return false
+	}
+	if usage.ExecutionUnits == bridge.argumentErrorCPU {
+		return true
+	}
+	if runtimeErr.ReplacedInClose {
 		return false
 	}
 	if runtimeErr.BodyExecutionUnits == bridge.argumentErrorCPU {
