@@ -300,9 +300,31 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 		require.Len(t, result.Cases, 1)
 		entry := result.Cases[0]
 		assert.False(t, entry.OK)
-		require.Len(t, entry.Diagnostics, 1)
-		assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "runtime_error", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for index, item := range entry.Diagnostics {
+			codes[index] = item.Code
+		}
+		assert.Contains(t, codes, "unexpected_mock_call")
 	}
+
+	// Expecting runtime_error when an earlier mock call was caught must report runtime_error consistently
+	// and fail only with unexpected_mock_call (no false expected_error mismatch).
+	expectedRuntimeScript := `return function(mock)
+		pcall(mock, function() end)
+		error("unrelated failure", 0)
+	end`
+	expectedRuntimeResult := invokeJSON(t, `{"cases":[{"name":"expected runtime after caught mock","args":[{"$mock":"m"}],"error":"runtime_error"}]}`,
+		"test", "-e", expectedRuntimeScript, "--cases", "-")
+	require.Equal(t, 1, expectedRuntimeResult.code)
+	require.Len(t, expectedRuntimeResult.Cases, 1)
+	assert.False(t, expectedRuntimeResult.Cases[0].OK)
+	require.NotNil(t, expectedRuntimeResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", expectedRuntimeResult.Cases[0].Error.Code)
+	assert.Equal(t, "unrelated failure", expectedRuntimeResult.Cases[0].Error.Message)
+	require.Len(t, expectedRuntimeResult.Cases[0].Diagnostics, 1)
+	assert.Equal(t, "unexpected_mock_call", expectedRuntimeResult.Cases[0].Diagnostics[0].Code)
 
 	// Caught invalid mock call inside a pcall close handler followed by error() must fail even if mock is named "error".
 	caughtCloseScript := `return function(mock)
@@ -319,8 +341,9 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.Equal(t, 1, caughtCloseResult.code)
 	require.Len(t, caughtCloseResult.Cases, 1)
 	assert.False(t, caughtCloseResult.Cases[0].OK)
-	require.Len(t, caughtCloseResult.Cases[0].Diagnostics, 1)
-	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[0].Code)
+	require.NotNil(t, caughtCloseResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", caughtCloseResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[len(caughtCloseResult.Cases[0].Diagnostics)-1].Code)
 
 	// An earlier <close> handler replacing a later <close> handler's mock argument error must fail even on the same line when mock is named "error".
 	replacedCloseScript := `return function(mock)
@@ -332,8 +355,9 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.Equal(t, 1, replacedCloseResult.code)
 	require.Len(t, replacedCloseResult.Cases, 1)
 	assert.False(t, replacedCloseResult.Cases[0].OK)
-	require.Len(t, replacedCloseResult.Cases[0].Diagnostics, 1)
-	assert.Equal(t, "unexpected_mock_call", replacedCloseResult.Cases[0].Diagnostics[0].Code)
+	require.NotNil(t, replacedCloseResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", replacedCloseResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", replacedCloseResult.Cases[0].Diagnostics[len(replacedCloseResult.Cases[0].Diagnostics)-1].Code)
 
 	// Exhausting execution quota inside a <close> handler after an invalid mock call must report the quota failure.
 	quotaCloseScript := `return function(bad)
@@ -360,6 +384,7 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.Equal(t, 1, nonCallableResult.code)
 	require.Len(t, nonCallableResult.Cases, 1)
 	assert.False(t, nonCallableResult.Cases[0].OK)
-	require.Len(t, nonCallableResult.Cases[0].Diagnostics, 1)
-	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[0].Code)
+	require.NotNil(t, nonCallableResult.Cases[0].Error)
+	assert.Equal(t, "runtime_error", nonCallableResult.Cases[0].Error.Code)
+	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[len(nonCallableResult.Cases[0].Diagnostics)-1].Code)
 }
