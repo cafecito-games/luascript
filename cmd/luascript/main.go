@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,38 +34,28 @@ type options struct {
 	expression     string
 	limits         luascript.Limits
 	reservedGlobal bool
+	strict         bool
 	json           bool
 	version        bool
 	casesPath      string
 }
 
+var knownCommands = []string{"run", "check", "test", "describe", "help"}
+
 func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	command, arguments, legacy := selectCommand(arguments)
 	report := newReport(command)
-	var flagOutput bytes.Buffer
-	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
-	flags.SetOutput(&flagOutput)
 	opts := options{limits: luascript.DefaultLimits()}
-	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
-	if command != "describe" {
-		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
-		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
-		flags.BoolVar(&opts.reservedGlobal, "reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
+	if legacy && len(arguments) > 0 {
+		if suggestion, ok := suggestCommand(arguments[0]); ok {
+			_, jsonRequested := intersperseFlags(flag.NewFlagSet("luascript", flag.ContinueOnError), arguments[1:])
+			report.Limits = limitsReport(opts.limits)
+			report.fail("usage", "", unknownCommandError(arguments[0], suggestion))
+			return renderReport(report, jsonRequested, 2, output, stderr)
+		}
 	}
-	if command == "run" || command == "test" {
-		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
-		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
-	}
-	if command == "test" {
-		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
-	}
-	if legacy {
-		flags.BoolVar(&opts.version, "version", false, "Print version information and exit")
-	}
-	flags.Usage = func() {
-		fmt.Fprintln(&flagOutput, usageText(command, legacy))
-		flags.PrintDefaults()
-	}
+	var flagOutput bytes.Buffer
+	flags := newFlagSet(command, legacy, &opts, &flagOutput)
 
 	var jsonRequested, versionRequested bool
 	if legacy {
@@ -74,17 +65,19 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	}
 	if err := flags.Parse(arguments); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			if _, err := io.Copy(output, &flagOutput); err != nil {
-				_, _ = fmt.Fprintf(stderr, "luascript: %v\n", err)
-				return 1
-			}
-			return 0
+			report.Help = flagOutput.String()
+			return renderReport(report, jsonRequested, 0, output, stderr)
 		}
 		if versionRequested {
 			report.Command = "version"
+		} else if command != "describe" && command != "help" {
+			report.Limits = limitsReport(opts.limits)
 		}
 		report.fail("usage", "", err)
 		return renderReport(report, jsonRequested, 2, output, stderr)
+	}
+	if command == "help" {
+		return executeHelp(opts, flags, &report, output, stderr)
 	}
 	if opts.version {
 		report.Command = "version"
@@ -118,29 +111,155 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 		return renderReport(report, opts.json, 0, output, stderr)
 	}
 
-	exitCode := execute(command, opts, flags, legacy, input, &report)
+	exitCode := execute(command, opts, flags, legacy, arguments, input, &report)
 	return renderReport(report, opts.json, exitCode, output, stderr)
+}
+
+func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Buffer) *flag.FlagSet {
+	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
+	flags.SetOutput(flagOutput)
+	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
+	if command != "describe" && command != "help" {
+		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
+		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
+		flags.BoolVar(&opts.reservedGlobal, "reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
+	}
+	if command == "run" {
+		flags.BoolVar(&opts.strict, "strict", false, "Reject lossy or unsupported Lua return values")
+	}
+	if command == "run" || command == "test" {
+		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
+		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
+	}
+	if command == "test" {
+		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
+	}
+	if legacy {
+		flags.BoolVar(&opts.version, "version", false, "Print version information and exit")
+	}
+	flags.Usage = func() {
+		fmt.Fprintln(flagOutput, usageText(command, legacy))
+		flags.PrintDefaults()
+	}
+	return flags
+}
+
+func executeHelp(opts options, flags *flag.FlagSet, report *commandReport, output, stderr io.Writer) int {
+	if flags.NArg() > 1 {
+		report.fail("usage", "", errors.New("help takes at most one command name"))
+		return renderReport(*report, opts.json, 2, output, stderr)
+	}
+	if flags.NArg() == 0 {
+		report.Help = renderCommandHelp("run", true)
+		return renderReport(*report, opts.json, 0, output, stderr)
+	}
+	target := flags.Arg(0)
+	switch target {
+	case "run", "check", "test", "describe", "help":
+		report.Command = target
+		report.Help = renderCommandHelp(target, false)
+		return renderReport(*report, opts.json, 0, output, stderr)
+	default:
+		suggestion, _ := suggestCommand(target)
+		report.fail("usage", "", unknownCommandError(target, suggestion))
+		return renderReport(*report, opts.json, 2, output, stderr)
+	}
+}
+
+func renderCommandHelp(command string, legacy bool) string {
+	var flagOutput bytes.Buffer
+	opts := options{limits: luascript.DefaultLimits()}
+	flags := newFlagSet(command, legacy, &opts, &flagOutput)
+	flags.Usage()
+	return flagOutput.String()
 }
 
 func selectCommand(arguments []string) (command string, remaining []string, legacy bool) {
 	if len(arguments) > 0 {
 		switch arguments[0] {
-		case "run", "check", "test", "describe":
+		case "run", "check", "test", "describe", "help":
 			return arguments[0], arguments[1:], false
 		}
 	}
 	return "run", arguments, true
 }
 
+func suggestCommand(candidate string) (string, bool) {
+	if candidate == "" || candidate == "-" || strings.HasPrefix(candidate, "-") ||
+		strings.ContainsAny(candidate, "/\\") || strings.HasSuffix(candidate, ".lua") {
+		return "", false
+	}
+	if _, err := os.Stat(candidate); err == nil {
+		return "", false
+	}
+	lower := strings.ToLower(candidate)
+	bestCommand := ""
+	bestDistance := 3
+	for _, known := range knownCommands {
+		maxDistance := 2
+		if len(known) <= 4 {
+			maxDistance = 1
+		}
+		distance := damerauLevenshtein(lower, known)
+		if distance > 0 && distance <= maxDistance && distance < bestDistance {
+			bestDistance = distance
+			bestCommand = known
+		}
+	}
+	return bestCommand, bestCommand != ""
+}
+
+func unknownCommandError(candidate, suggestion string) error {
+	if suggestion != "" {
+		return fmt.Errorf("unknown command %q (did you mean %q?)", candidate, suggestion)
+	}
+	return fmt.Errorf("unknown command %q", candidate)
+}
+
+func damerauLevenshtein(left, right string) int {
+	leftRunes := []rune(left)
+	rightRunes := []rune(right)
+	leftLength := len(leftRunes)
+	rightLength := len(rightRunes)
+	matrix := make([][]int, leftLength+1)
+	for i := range matrix {
+		matrix[i] = make([]int, rightLength+1)
+		matrix[i][0] = i
+	}
+	for j := range matrix[0] {
+		matrix[0][j] = j
+	}
+	for i := 1; i <= leftLength; i++ {
+		for j := 1; j <= rightLength; j++ {
+			cost := 1
+			if leftRunes[i-1] == rightRunes[j-1] {
+				cost = 0
+			}
+			best := min(
+				matrix[i-1][j]+1,
+				matrix[i][j-1]+1,
+				matrix[i-1][j-1]+cost,
+			)
+			if i > 1 && j > 1 && leftRunes[i-1] == rightRunes[j-2] && leftRunes[i-2] == rightRunes[j-1] {
+				best = min(best, matrix[i-2][j-2]+1)
+			}
+			matrix[i][j] = best
+		}
+	}
+	return matrix[leftLength][rightLength]
+}
+
 func usageText(command string, legacy bool) string {
 	if legacy {
 		return "Usage: luascript [flags] <script.lua | ->\n" +
 			"       luascript [flags] -e <source>\n" +
-			"       luascript <run | check | test | describe> --help"
+			"       luascript <run | check | test | describe | help> --help"
 	}
 	switch command {
 	case "describe":
 		return "Usage: luascript describe [--json]"
+	case "help":
+		return "Usage: luascript help [command] [--json]"
 	case "test":
 		return "Usage: luascript test [flags] <script.lua | -> --cases <cases.json | ->"
 	default:
@@ -229,7 +348,7 @@ func scanLegacyFlags(flags *flag.FlagSet, arguments []string) (jsonRequested, ve
 	return jsonRequested, versionRequested
 }
 
-func execute(command string, opts options, flags *flag.FlagSet, legacy bool, input io.Reader, report *commandReport) int {
+func execute(command string, opts options, flags *flag.FlagSet, legacy bool, rawArguments []string, input io.Reader, report *commandReport) int {
 	report.Limits = limitsReport(opts.limits)
 	if err := opts.limits.Validate(); err != nil {
 		report.fail("invalid_limits", "", err)
@@ -249,15 +368,18 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, inp
 	}
 	if !expressionSet && len(paths) == 0 {
 		report.fail("usage", "", errors.New("provide a script path, - for stdin, or -e <source>"))
-		if legacy {
-			return 1
-		}
 		return 2
 	}
 
 	var path string
 	if len(paths) > 0 {
 		path = paths[0]
+		if legacy && !expressionSet && !slices.Contains(rawArguments, "--") {
+			if suggestion, ok := suggestCommand(path); ok {
+				report.fail("usage", "", unknownCommandError(path, suggestion))
+				return 2
+			}
+		}
 	}
 	if command == "test" {
 		if opts.casesPath == "" {
@@ -295,7 +417,7 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, inp
 
 func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int {
 	newVM := luascript.NewVM
-	if opts.json {
+	if opts.strict {
 		newVM = luascript.NewStrictVM
 	}
 	instance, err := newVM(luascript.VMOptions{Limits: opts.limits})

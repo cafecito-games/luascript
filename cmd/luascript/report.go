@@ -16,6 +16,7 @@ type commandReport struct {
 	SchemaVersion int             `json:"schema_version"`
 	Command       string          `json:"command"`
 	OK            bool            `json:"ok"`
+	Help          string          `json:"help,omitempty"`
 	Version       *versionReport  `json:"version,omitempty"`
 	Source        *sourceReport   `json:"source,omitempty"`
 	Limits        *limitReport    `json:"limits,omitempty"`
@@ -153,6 +154,10 @@ func (entry diagnostic) writeText(output io.Writer, prefix string) error {
 }
 
 func (report commandReport) writeText(output, stderr io.Writer) error {
+	if report.Help != "" {
+		_, err := io.WriteString(output, report.Help)
+		return err
+	}
 	for _, entry := range report.Diagnostics {
 		if err := entry.writeText(stderr, "luascript: "); err != nil {
 			return err

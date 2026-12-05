@@ -489,3 +489,40 @@ func TestFixturesRejectOversizedCasesInput(t *testing.T) {
 		t.Fatal("loadCasesWithLimit blocked on malformed JSON while stdin remained open")
 	}
 }
+
+func TestFixturesRejectMockMarkerInExpectations(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fixtures string
+	}{
+		{
+			name:     "returns top-level",
+			fixtures: `{"cases":[{"name":"n","returns":[{"$mock":"q"}]}]}`,
+		},
+		{
+			name:     "returns nested in table",
+			fixtures: `{"cases":[{"name":"n","returns":[{"fn":{"$mock":"q"}}]}]}`,
+		},
+		{
+			name:     "returns nested in list",
+			fixtures: `{"cases":[{"name":"n","returns":[[{"$mock":"q"}]]}]}`,
+		},
+		{
+			name:     "call args top-level",
+			fixtures: `{"cases":[{"name":"n","args":[{"$mock":"m"}],"calls":[{"mock":"m","args":[{"$mock":"q"}]}],"returns":[]}]}`,
+		},
+		{
+			name:     "call args nested",
+			fixtures: `{"cases":[{"name":"n","args":[{"$mock":"m"}],"calls":[{"mock":"m","args":[{"fn":{"$mock":"q"}}]}],"returns":[]}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := invokeJSON(t, tc.fixtures, "test", "-e", "return function() return 1 end", "--cases", "-")
+			require.Equal(t, 1, result.code)
+			require.Len(t, result.Diagnostics, 1)
+			assert.Equal(t, "invalid_cases", result.Diagnostics[0].Code)
+			assert.Contains(t, result.Diagnostics[0].Message, "$mock is only allowed in case args and globals")
+			assert.Empty(t, result.Cases)
+		})
+	}
+}
