@@ -12,7 +12,7 @@ func band(t *Thread, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("and", x, y, okx, oky)
+	return NilValue, binaryBitwiseError(x, y, okx, oky)
 }
 
 func bor(t *Thread, x, y Value) (Value, error) {
@@ -25,7 +25,7 @@ func bor(t *Thread, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("or", x, y, okx, oky)
+	return NilValue, binaryBitwiseError(x, y, okx, oky)
 }
 
 func bxor(t *Thread, x, y Value) (Value, error) {
@@ -38,7 +38,7 @@ func bxor(t *Thread, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("xor", x, y, okx, oky)
+	return NilValue, binaryBitwiseError(x, y, okx, oky)
 }
 
 func shl(t *Thread, x, y Value) (Value, error) {
@@ -57,7 +57,7 @@ func shl(t *Thread, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("shl", x, y, okx, oky)
+	return NilValue, binaryBitwiseError(x, y, okx, oky)
 }
 
 func shr(t *Thread, x, y Value) (Value, error) {
@@ -76,7 +76,7 @@ func shr(t *Thread, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("shr", x, y, okx, oky)
+	return NilValue, binaryBitwiseError(x, y, okx, oky)
 }
 
 func bnot(t *Thread, x Value) (Value, error) {
@@ -88,10 +88,10 @@ func bnot(t *Thread, x Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, binaryBitwiseError("not", x, x, false, true)
+	return NilValue, binaryBitwiseError(x, x, false, true)
 }
 
-func binaryBitwiseError(op string, x, y Value, okx, oky bool) error {
+func binaryBitwiseError(x, y Value, okx, oky bool) error {
 	var wrongVal Value
 	switch {
 	case oky:
@@ -109,5 +109,5 @@ func binaryBitwiseError(op string, x, y Value, okx, oky bool) error {
 	if wrongVal.Type() == FloatType {
 		return fmt.Errorf("number has no integer representation")
 	}
-	return fmt.Errorf("attempt to perform bitwise %s on a %s value", op, wrongVal.CustomTypeName())
+	return fmt.Errorf("attempt to perform bitwise operation on a %s value", wrongVal.CustomTypeName())
 }

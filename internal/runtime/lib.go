@@ -25,7 +25,7 @@ func RawGet(t *Table, k Value) Value {
 	return t.Get(k)
 }
 
-const maxIndexChainLength = 100
+const maxIndexChainLength = 2000
 const maxCallChainLength = 15 // Lua 5.5: limit __call metamethod chain
 
 // Index returns the item in a collection for the given key k, using the
@@ -83,7 +83,7 @@ func indexChain(t *Thread, coll Value, k Value, tbl *Table, kind keyKind) (Value
 // indexChainFrom is indexChain with depth levels of the chain already
 // walked.
 func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, depth int) (Value, error) {
-	for i := depth; i < maxIndexChainLength; i++ {
+	for hops := depth - 1; ; hops++ {
 		metaIdx := t.metaGet(coll, metaIndex)
 		if metaIdx.IsNil() {
 			if tbl != nil {
@@ -91,14 +91,20 @@ func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, de
 			}
 			return NilValue, indexError(coll)
 		}
+		if hops >= maxIndexChainLength {
+			return NilValue, fmt.Errorf("'__index' chain too long; possible loop")
+		}
 		var ok bool
 		tbl, ok = metaIdx.TryTable()
 		if !ok {
-			res := NewTerminationWith(t.CurrentCont(), 1, false)
-			if err := Call(t, metaIdx, []Value{coll, k}, res); err != nil {
+			res := t.getTermination1(t.CurrentCont())
+			err := Call(t, metaIdx, []Value{coll, k}, res)
+			val := res.Get(0)
+			t.releaseTermination1(res)
+			if err != nil {
 				return NilValue, err
 			}
-			return res.Get(0), nil
+			return val, nil
 		}
 		t.RequireCPU(1)
 		coll = metaIdx
@@ -112,7 +118,6 @@ func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, de
 			return val, nil
 		}
 	}
-	return NilValue, fmt.Errorf("'__index' chain too long; possible loop")
 }
 
 func indexError(coll Value) error {
@@ -164,7 +169,7 @@ func SetIndexString(t *Thread, coll Value, idx Value, val Value) error {
 // the '__newindex' metamethod decides.  Without one the key is inserted into
 // the table; a table metamethod is tried in turn, a function one is called.
 func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind keyKind) error {
-	for i := 1; i < maxIndexChainLength; i++ {
+	for hops := 0; ; hops++ {
 		metaNewIndex := t.metaGet(coll, metaNewindex)
 		if metaNewIndex.IsNil() {
 			if tbl != nil {
@@ -183,10 +188,16 @@ func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind
 			return fmt.Errorf(
 				"attempt to index %s value without __newindex", coll.TypeName())
 		}
+		if hops >= maxIndexChainLength {
+			return fmt.Errorf("'__newindex' chain too long; possible loop")
+		}
 		var ok bool
 		tbl, ok = metaNewIndex.TryTable()
 		if !ok {
-			return Call(t, metaNewIndex, []Value{coll, idx, val}, NewTermination(t.CurrentCont(), nil, nil))
+			res := t.getTermination1(t.CurrentCont())
+			err := Call(t, metaNewIndex, []Value{coll, idx, val}, res)
+			t.releaseTermination1(res)
+			return err
 		}
 		t.RequireCPU(1)
 		coll = metaNewIndex
@@ -203,7 +214,6 @@ func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind
 			}
 		}
 	}
-	return fmt.Errorf("'__newindex' chain too long; possible loop")
 }
 
 // Truth returns true if v is neither nil nor a false boolean.
@@ -284,11 +294,14 @@ func Call(t *Thread, f Value, args []Value, next Cont) error {
 // Call1 is a convenience method that calls f with arguments args and returns
 // exactly one value.
 func Call1(t *Thread, f Value, args ...Value) (Value, error) {
-	term := NewTerminationWith(t.CurrentCont(), 1, false)
-	if err := Call(t, f, args, term); err != nil {
+	term := t.getTermination1(t.CurrentCont())
+	err := Call(t, f, args, term)
+	val := term.Get(0)
+	t.releaseTermination1(term)
+	if err != nil {
 		return NilValue, err
 	}
-	return term.Get(0), nil
+	return val, nil
 }
 
 func isConcatScalar(v Value) bool {
@@ -368,14 +381,17 @@ func plainLen(r *Runtime, v Value) (n int64, ok bool) {
 // It is the rest of Len and IntLen, for a v that plainLen gives no length
 // for.
 func metaLenValue(t *Thread, v Value) (Value, error) {
-	res := NewTerminationWith(t.CurrentCont(), 1, false)
+	res := t.getTermination1(t.CurrentCont())
 	err, ok := metacall(t, v, metaLen, []Value{v, v}, res)
 	if ok {
+		val := res.Get(0)
+		t.releaseTermination1(res)
 		if err != nil {
 			return NilValue, err
 		}
-		return res.Get(0), nil
+		return val, nil
 	}
+	t.releaseTermination1(res)
 	return NilValue, lenError(v)
 }
 
@@ -638,22 +654,28 @@ func metacont(t *Thread, obj Value, method metaID, next Cont) (Cont, error, bool
 
 func metabin(t *Thread, f metaID, x Value, y Value) (Value, error, bool) {
 	xy := []Value{x, y}
-	res := NewTerminationWith(t.CurrentCont(), 1, false)
+	res := t.getTermination1(t.CurrentCont())
 	err, ok := metacall(t, x, f, xy, res)
 	if !ok {
 		err, ok = metacall(t, y, f, xy, res)
 	}
 	if ok {
-		return res.Get(0), err, true
+		val := res.Get(0)
+		t.releaseTermination1(res)
+		return val, err, true
 	}
+	t.releaseTermination1(res)
 	return NilValue, nil, false
 }
 
 func metaun(t *Thread, f metaID, x Value) (Value, error, bool) {
-	res := NewTerminationWith(t.CurrentCont(), 1, false)
+	res := t.getTermination1(t.CurrentCont())
 	err, ok := metacall(t, x, f, []Value{x, x}, res)
 	if ok {
-		return res.Get(0), err, true
+		val := res.Get(0)
+		t.releaseTermination1(res)
+		return val, err, true
 	}
+	t.releaseTermination1(res)
 	return NilValue, nil, false
 }

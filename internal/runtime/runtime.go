@@ -25,10 +25,11 @@ type Runtime struct {
 	runtimeContextManager
 
 	// Object pools used to minimize Go allocation overhead across calls.
-	regPool     valuePool   // Reuses register arrays ([]Value).
-	argsPool    valuePool   // Reuses argument arrays ([]Value).
-	luaContPool luaContPool // Reuses Lua continuations.
-	goContPool  goContPool  // Reuses Go continuations.
+	regPool     valuePool       // Reuses register arrays ([]Value).
+	argsPool    valuePool       // Reuses argument arrays ([]Value).
+	luaContPool luaContPool     // Reuses Lua continuations.
+	goContPool  goContPool      // Reuses Go continuations.
+	termPool    terminationPool // Reuses single-result Termination continuations.
 }
 
 type runtimeOptions struct {

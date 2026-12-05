@@ -317,5 +317,9 @@ func le(t *Thread, x, y Value) (bool, error) {
 }
 
 func compareError(x, y Value) error {
-	return fmt.Errorf("attempt to compare a %s value with a %s value", x.CustomTypeName(), y.CustomTypeName())
+	tx, ty := x.CustomTypeName(), y.CustomTypeName()
+	if tx == ty {
+		return fmt.Errorf("attempt to compare two %s values", tx)
+	}
+	return fmt.Errorf("attempt to compare %s with %s", tx, ty)
 }

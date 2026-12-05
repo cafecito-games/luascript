@@ -8,6 +8,52 @@ type Termination struct {
 	args      []Value
 	pushIndex int
 	etc       *[]Value
+	inlineArg [1]Value
+}
+
+const terminationPoolSize = 16
+
+type terminationPool struct {
+	terms [terminationPoolSize]*Termination
+	next  int
+}
+
+func (p *terminationPool) get() *Termination {
+	if p.next == 0 {
+		return nil
+	}
+	p.next--
+	c := p.terms[p.next]
+	p.terms[p.next] = nil
+	return c
+}
+
+func (p *terminationPool) release(c *Termination) {
+	c.parent = nil
+	c.pushIndex = 0
+	c.etc = nil
+	c.inlineArg[0] = Value{}
+	c.args = c.inlineArg[:]
+	if p.next == terminationPoolSize {
+		return
+	}
+	p.terms[p.next] = c
+	p.next++
+}
+
+func (r *Runtime) getTermination1(parent Cont) *Termination {
+	c := r.termPool.get()
+	if c == nil {
+		r.RequireSize(unsafe.Sizeof(Termination{}))
+		c = new(Termination)
+		c.args = c.inlineArg[:]
+	}
+	c.parent = parent
+	return c
+}
+
+func (r *Runtime) releaseTermination1(c *Termination) {
+	r.termPool.release(c)
 }
 
 var _ Cont = (*Termination)(nil)

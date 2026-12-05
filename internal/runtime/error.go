@@ -121,6 +121,10 @@ func (e *Error) addNearestLuaContext(r *Runtime, c Cont) *Error {
 		if r != nil {
 			r.RequireCPU(1)
 		}
+		if term, ok := c.(*Termination); ok {
+			c = term.parent
+			continue
+		}
 		c = c.Parent()
 	}
 	return e.attachContContext(r, c)
