@@ -321,23 +321,64 @@ return a table from Lua or invoke a `Func` callback.
 | `Table(map[string]Value)` / `FrozenTable(...)` | string-keyed table, mutable in-call (writes not visible to host) / read-only |
 | `List([]Value)` / `FrozenList(...)` | 1-indexed sequence, mutable in-call (writes not visible to host) / read-only |
 | `Func(name, HostFunc)` | callable that runs your Go code |
-| `Handle(name, value, methods)` / `NewHandleType(...)` | opaque userdata wrapping a Go value, with a method set you declare |
-
-A handle is how a script holds one of your objects — an entity, an inventory,
-a tile map — without seeing inside it. Two handles for the same Go value compare
-equal in Lua and hash consistently, using the deterministic object-ID scheme
-rather than pointer addresses; fields cannot be written; and methods are
-`HostFunc`s, so the work they do is charged to the script's budget like any
-other callback. Read one back with `Value.AsHandle`, and type-check one inside a
-method with `HostCall.ArgHandle`.
+| `HandleType.New(value)` / `Handle(name, value, methods)` | opaque read-only host object with methods and optional lazy fields |
 
 Returned values come back as `Value` and are read with `AsBool`, `AsInt`,
-`AsFloat`, and `AsString`, dispatching on `Kind()`. `AsTable` and `AsList`
-read detached tables and lists. Use `NewStrictVM` to reject unsupported Lua
-values when returning from a script or passing arguments to a host callback.
+`AsFloat`, `AsString`, and `AsHandle`, dispatching on `Kind()`. `AsTable` and
+`AsList` read detached tables and lists. Use `NewStrictVM` to reject unsupported
+Lua values when returning from a script or passing arguments to a host callback.
 `CallOptions.Globals`
 injects extra values into the fresh per-call `_ENV` when a script expects
 globals rather than arguments.
+
+### Handles and lazy fields
+
+When a script reads only a few fields out of a large host struct (such as an
+entity or per-tick context), wrapping it in a `HandleType` avoids eagerly
+marshaling every field into a `FrozenTable` on every call:
+
+```go
+entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions{
+	Methods: map[string]luascript.HostFunc{
+		"damage": func(call *luascript.HostCall) ([]luascript.Value, error) {
+			entity := call.Receiver().(*Entity)
+			amount, err := call.ArgInt(1)
+			if err != nil {
+				return nil, err
+			}
+			entity.HP -= amount
+			return []luascript.Value{luascript.Int(entity.HP)}, nil
+		},
+	},
+	Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+		entity := call.Receiver().(*Entity)
+		switch field {
+		case "x":
+			return luascript.Int(entity.X), nil
+		case "hp":
+			return luascript.Int(entity.HP), nil
+		default:
+			return luascript.Nil(), nil
+		}
+	},
+})
+```
+
+- **Method precedence:** If both `Methods` and `Index` are set, `Methods` win so
+  a field cannot shadow a method of the same name. When `Index` is omitted,
+  `__index` points directly at the frozen method table with no Go callback
+  indirection.
+- **Quota accounting and safety:** Every `Index` lookup is charged execution
+  units like a `HostFunc`, propagates Go errors and quota limits, returns `nil`
+  for non-string keys, and rejects writes (`__newindex` is read-only).
+- **Identity and type checks:** Two handles for the same Go value compare equal
+  in Lua and hash consistently, using the deterministic object-ID scheme rather
+  than pointer addresses. Read one back with `Value.AsHandle`, and type-check one
+  inside a method with `HostCall.ArgHandle`.
+- **`pairs` and `#` limitation:** Because lazy fields are resolved on demand and
+  have no backing Lua table, handles cannot be iterated with `pairs()` or
+  measured with `#`. If a script needs iteration or length checks, expose a
+  method or pass a `FrozenTable`/`FrozenList`.
 
 ## CLI
 
@@ -349,6 +390,8 @@ printf 'return 1 + 2\n' | luascript run --json -
 luascript run --json --max-execution-units 500 -e 'while true do end'
 luascript test script.lua --cases cases.json --json
 luascript describe --json
+luascript describe --luarc > .luarc.json
+luascript describe --definitions > luascript.meta.lua
 luascript -version
 ```
 
@@ -358,8 +401,11 @@ functions print only their Lua type; add `--json` to see table contents,
 `usage`, and `limits`). `test` compiles once and calls the function returned by
 the chunk with a fresh environment and quota budget per case. `describe` lists
 the installed binary's build metadata (`version`, `commit`, `build_date`), Lua
-version, globals, library members, compiler defaults, and quota defaults, and
-accepts `--json` only.
+version, globals, library members, compiler defaults, and quota defaults. It
+also supports `--luarc` to emit a Lua Language Server `.luarc.json` snippet
+disabling absent or partial Lua 5.5 builtins and `--definitions` to emit a
+`---@meta` Lua definitions file for the live sandbox surface (mutually exclusive
+with `--json`).
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -375,6 +421,8 @@ Quote inline source with the shell's usual quoting rules.
 | `-strict` | `run` (including no-subcommand form) | Run with a strict VM (`NewStrictVM`), rejecting unsupported return values |
 | `--cases <file>` | `test` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
 | `--json` | all (including `--help` and `help`) | Write one JSON report to stdout |
+| `--luarc` | `describe` | Emit a Lua Language Server (`.luarc.json`) configuration disabling absent or partial builtins |
+| `--definitions` | `describe` | Emit Lua Language Server (`---@meta`) type definitions for the sandbox surface |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports

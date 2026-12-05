@@ -670,7 +670,9 @@ func (builder fixtureValues) handleValue(marker any, item map[string]any) (luasc
 			}
 		}
 		var err error
-		handleType, err = luascript.NewHandleType(typeName, hostMethods)
+		handleType, err = luascript.NewHandleType(typeName, luascript.HandleTypeOptions{
+			Methods: hostMethods,
+		})
 		if err != nil {
 			return luascript.Value{}, err
 		}

@@ -39,6 +39,8 @@ type options struct {
 	strict         bool
 	profile        bool
 	json           bool
+	luarc          bool
+	definitions    bool
 	version        bool
 	casesPath      string
 	moduleRoot     string
@@ -112,8 +114,28 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 			report.fail("usage", "", errors.New("describe takes no positional arguments"))
 			return renderReport(report, opts.json, 2, output, stderr)
 		}
-		report.Capabilities = describe()
-		return renderReport(report, opts.json, 0, output, stderr)
+		if err := validateDescribeMode(opts); err != nil {
+			report.fail("usage", "", err)
+			return renderReport(report, opts.json, 2, output, stderr)
+		}
+		info := describe()
+		switch {
+		case opts.luarc:
+			if err := info.writeLuaRC(output); err != nil {
+				_, _ = fmt.Fprintf(stderr, "luascript: writing luarc: %v\n", err)
+				return 1
+			}
+			return 0
+		case opts.definitions:
+			if err := info.writeDefinitions(output); err != nil {
+				_, _ = fmt.Fprintf(stderr, "luascript: writing definitions: %v\n", err)
+				return 1
+			}
+			return 0
+		default:
+			report.Capabilities = info
+			return renderReport(report, opts.json, 0, output, stderr)
+		}
 	}
 
 	exitCode := execute(command, opts, flags, legacy, arguments, input, &report)
@@ -124,6 +146,10 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
 	flags.SetOutput(flagOutput)
 	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
+	if command == "describe" {
+		flags.BoolVar(&opts.luarc, "luarc", false, "Emit a Lua Language Server (.luarc.json) configuration")
+		flags.BoolVar(&opts.definitions, "definitions", false, "Emit Lua Language Server (---@meta) type definitions")
+	}
 	if command != "describe" && command != "help" {
 		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
 		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
@@ -268,7 +294,7 @@ func usageText(command string, legacy bool) string {
 	}
 	switch command {
 	case "describe":
-		return "Usage: luascript describe [--json]"
+		return "Usage: luascript describe [--json | --luarc | --definitions]"
 	case "help":
 		return "Usage: luascript help [command] [--json]"
 	case "compile":

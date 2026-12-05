@@ -217,6 +217,14 @@ func (t *Table) Next(k Value) (next Value, val Value, ok bool) {
 	return t.next(k)
 }
 
+// TableGet returns t[k], charging CPU for hash collision probes.
+func (r *Runtime) TableGet(t *Table, k Value) Value {
+	if k.Type() == StringType {
+		return t.getStringWithRuntime(r, k)
+	}
+	return t.getWithRuntime(r, k)
+}
+
 // TableNext returns the key-value pair that comes after k in table t, charging
 // CPU as holes or tombstones are skipped during the scan.
 func (r *Runtime) TableNext(t *Table, k Value) (next Value, val Value, ok bool) {
