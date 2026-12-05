@@ -126,6 +126,26 @@ func TestNewVMAndReset(t *testing.T) {
 
 	_, err = instance.Call(nil, luascript.CallOptions{})
 	require.ErrorIs(t, err, luascript.ErrNilChunk)
+
+	// Copying an initialized VM by value must preserve Eval and Call results.
+	stored := *instance
+	evalChunk, err := luascript.Compile("stored_eval.lua", []byte("return base + 40"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	evalRes, err := stored.Eval(evalChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{"base": luascript.Int(2)},
+	})
+	require.NoError(t, err)
+	evalVal, ok := evalRes.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), evalVal)
+
+	callChunk, err := luascript.Compile("stored_call.lua", []byte("return function(x) return x + 1 end"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	callRes, err := stored.Call(callChunk, luascript.CallOptions{}, luascript.Int(41))
+	require.NoError(t, err)
+	callVal, ok := callRes.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), callVal)
 }
 
 func TestErrorFormatting(t *testing.T) {

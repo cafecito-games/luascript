@@ -109,7 +109,7 @@ type VM struct {
 	limits           Limits
 	machine          *vm.Machine
 	strict           bool
-	bridge           valueBridge
+	bridge           *valueBridge
 	skipBaseFn       func(name string) bool
 	buildGlobalsFn   func(env *rt.Table) error
 	buildArgumentsFn func(buffer []rt.Value) ([]rt.Value, error)
@@ -143,19 +143,20 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
 	})
 
-	instance := &VM{
-		limits:  limits,
+	bridge := &valueBridge{
 		machine: machine,
 		strict:  strict,
-		bridge: valueBridge{
-			machine: machine,
-			strict:  strict,
-		},
 	}
-	instance.skipBaseFn = instance.bridge.hasPendingGlobal
-	instance.buildGlobalsFn = instance.bridge.applyPendingGlobals
-	instance.buildArgumentsFn = instance.bridge.buildPendingArguments
-	instance.decodeResultsFn = instance.bridge.decodeResults
+	instance := &VM{
+		limits:           limits,
+		machine:          machine,
+		strict:           strict,
+		bridge:           bridge,
+		skipBaseFn:       bridge.hasPendingGlobal,
+		buildGlobalsFn:   bridge.applyPendingGlobals,
+		buildArgumentsFn: bridge.buildPendingArguments,
+		decodeResultsFn:  bridge.decodeResults,
+	}
 	return instance, nil
 }
 
