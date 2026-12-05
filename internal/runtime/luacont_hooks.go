@@ -303,7 +303,12 @@ RunLoop:
 					err = errNotABox
 				case code.OpUpvalue:
 					if box, isBox := val.iface.(Cell); isBox {
-						regs[dst].AsClosure().AddUpvalue(box)
+						clos := getReg(regs, dst).AsClosure()
+						if clos.upvalueIndex >= len(clos.Upvalues) {
+							err = errTooManyUpvalues
+							break
+						}
+						clos.AddUpvalue(box)
 						pc++
 						continue RunLoop
 					}

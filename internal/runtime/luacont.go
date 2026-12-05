@@ -181,16 +181,21 @@ func (c *LuaCont) Parent() Cont {
 	return c.Next()
 }
 
+//go:generate go run gen_runloop.go
+
 // RunInThread implements Cont.RunInThread.
 func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
 	t.CheckCanceled()
 	if t.areFlagsEnabled(HookFlagLine) {
 		return c.runLoopInstrumented(t)
 	}
-	return c.runLoop(t)
+	if t.uncheckedBytecode && !c.fromBinary {
+		return c.runLoopUnchecked(t)
+	}
+	return c.runLoopChecked(t)
 }
 
-func (c *LuaCont) runLoop(t *Thread) (Cont, error) {
+func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	pc := c.pc
 	consts := c.consts
 	c.running = true
@@ -360,7 +365,7 @@ RunLoop:
 				// It's an etc: transfer ownership of c.acc into regs[dst].
 				acc := c.acc
 				c.acc = nil
-				if prev, ok := regs[dst].iface.([]Value); ok {
+				if prev, ok := getReg(regs, dst).iface.([]Value); ok {
 					if len(prev) > 0 {
 						prevMem := uint64(len(prev)) * uint64(unsafe.Sizeof(Value{}))
 						t.ReleaseMem(prevMem)
@@ -527,7 +532,7 @@ RunLoop:
 					}
 				case code.OpStore:
 					// rA holds a box: val goes into it.
-					if box, isBox := regs[dst].iface.(Cell); isBox {
+					if box, isBox := getReg(regs, dst).iface.(Cell); isBox {
 						box.set(val)
 						pc++
 						continue RunLoop
@@ -536,7 +541,12 @@ RunLoop:
 				case code.OpUpvalue:
 					// rB holds a box: the closure rA captures it.
 					if box, isBox := val.iface.(Cell); isBox {
-						regs[dst].AsClosure().AddUpvalue(box)
+						clos := getReg(regs, dst).AsClosure()
+						if clos.upvalueIndex >= len(clos.Upvalues) {
+							err = errTooManyUpvalues
+							break
+						}
+						clos.AddUpvalue(box)
 						pc++
 						continue RunLoop
 					}

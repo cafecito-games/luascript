@@ -38,6 +38,109 @@ func TestVerifyCounts(t *testing.T) {
 	}
 }
 
+func TestVerifyLineTableMismatch(t *testing.T) {
+	c := &Code{
+		code:     []code.Opcode{code.Call(r0)},
+		lines:    []int32{1, 2},
+		RegCount: 2,
+	}
+	err := c.verify()
+	if err == nil || !strings.Contains(err.Error(), "line table length") {
+		t.Fatalf("got %v, want line table length error", err)
+	}
+}
+
+func TestVerifyUnitAndClosureCycles(t *testing.T) {
+	if err := VerifyUnit(nil); err == nil {
+		t.Fatal("expected error for nil unit")
+	}
+	if err := VerifyUnit(&code.Unit{}); err == nil {
+		t.Fatal("expected error for empty constants")
+	}
+	if err := VerifyUnit(&code.Unit{
+		Constants: []code.Constant{code.Int(1)},
+	}); err == nil || !strings.Contains(err.Error(), "constant 0 is not code") {
+		t.Fatalf("got %v, want non-code K0 error", err)
+	}
+
+	// Direct self-cycle: K0 loads closure K0.
+	selfCycle := &code.Unit{
+		Source: "cycle",
+		Code: []code.Opcode{
+			code.LoadClosure(r1, code.KIndex(0)),
+			code.Call(r0),
+		},
+		Constants: []code.Constant{
+			code.Code{Name: "main", StartOffset: 0, EndOffset: 2, RegCount: 2},
+		},
+	}
+	if err := VerifyUnit(selfCycle); err == nil || !strings.Contains(err.Error(), "cyclic closure") {
+		t.Fatalf("direct cycle: got %v, want cyclic closure error", err)
+	}
+
+	// Mutual cycle: K0 -> K1 -> K0.
+	mutualCycle := &code.Unit{
+		Source: "mutual",
+		Code: []code.Opcode{
+			code.LoadClosure(r1, code.KIndex(1)),
+			code.Call(r0),
+			code.LoadClosure(r1, code.KIndex(0)),
+			code.Call(r0),
+		},
+		Constants: []code.Constant{
+			code.Code{Name: "a", StartOffset: 0, EndOffset: 2, RegCount: 2},
+			code.Code{Name: "b", StartOffset: 2, EndOffset: 4, RegCount: 2},
+		},
+	}
+	if err := VerifyUnit(mutualCycle); err == nil || !strings.Contains(err.Error(), "cyclic closure") {
+		t.Fatalf("mutual cycle: got %v, want cyclic closure error", err)
+	}
+
+	// Valid acyclic unit.
+	valid := &code.Unit{
+		Source: "valid",
+		Code: []code.Opcode{
+			code.LoadClosure(r1, code.KIndex(1)),
+			code.Call(r0),
+			code.Call(r0),
+		},
+		Lines: []int32{1, 1, 2},
+		Constants: []code.Constant{
+			code.Code{Name: "main", StartOffset: 0, EndOffset: 2, RegCount: 2},
+			code.Code{Name: "inner", StartOffset: 2, EndOffset: 3, RegCount: 2},
+		},
+	}
+	if err := VerifyUnit(valid); err != nil {
+		t.Fatalf("valid unit rejected: %v", err)
+	}
+}
+
+func TestFromBinaryForcesCheckedMode(t *testing.T) {
+	unit := &code.Unit{
+		Source: "bin",
+		Code: []code.Opcode{
+			code.LoadInt16(r1, 42),
+			code.Push(r0, r1),
+			code.Call(r0),
+		},
+		Constants: []code.Constant{
+			code.Code{Name: "main", StartOffset: 0, EndOffset: 3, RegCount: 2},
+		},
+	}
+	r := New(io.Discard, WithUncheckedBytecode())
+	clos := r.LoadLuaUnitWithOrigin(unit, NilValue, true)
+	if !clos.fromBinary {
+		t.Fatal("expected fromBinary to be true")
+	}
+	term := NewTermination(nil, make([]Value, 1), nil)
+	if err := Call(r.MainThread(), FunctionValue(clos), nil, term); err != nil {
+		t.Fatalf("Call failed: %v", err)
+	}
+	if got := term.Get(0); got != IntValue(42) {
+		t.Fatalf("got %v, want 42", got)
+	}
+}
+
 func TestVerifyEntryLoads(t *testing.T) {
 	load := func(up, reg uint8) *Code {
 		return &Code{code: []code.Opcode{code.Call(r0)}, RegCount: 2, UpvalueCount: 1, UpNames: []string{"x"}, entryLoads: []code.EntryLoad{{Up: up, Reg: reg}}}

@@ -322,13 +322,28 @@ type Machine struct {
 	running                    bool
 }
 
+type machineConfig struct {
+	uncheckedBytecode bool
+}
+
+// Option configures a Machine.
+type Option func(*machineConfig)
+
+// WithUncheckedBytecode enables the unchecked run loop for verified,
+// in-process compiled chunks. Binary-loaded chunks always stay bounds-checked.
+func WithUncheckedBytecode(enabled bool) Option {
+	return func(config *machineConfig) {
+		config.uncheckedBytecode = enabled
+	}
+}
+
 // New creates a new Machine with frozen standard libraries and validated limits.
 func New(limits Limits) *Machine {
 	return NewWithOptions(limits)
 }
 
 // NewWithOptions creates a new Machine with frozen standard libraries, validated limits,
-// and optional capabilities such as module loading.
+// and optional capabilities such as module loading and runtime settings.
 func NewWithOptions(limits Limits, options ...Option) *Machine {
 	var config machineConfig
 	for _, option := range options {
@@ -337,7 +352,11 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 		}
 	}
 
-	runtimeInstance := rt.New(io.Discard)
+	var runtimeOptions []rt.RuntimeOption
+	if config.uncheckedBytecode {
+		runtimeOptions = append(runtimeOptions, rt.WithUncheckedBytecode())
+	}
+	runtimeInstance := rt.New(io.Discard, runtimeOptions...)
 	bundle := stdlib.NewBundle(runtimeInstance)
 
 	baseEnvEntries := make([]baseEnvEntry, 0, 25)
@@ -909,7 +928,7 @@ func (machine *Machine) loadOrGetCode(unit *compiler.Unit) (codeBlock *rt.Code, 
 		}
 	}()
 
-	closure := machine.codeLoader.LoadLuaUnit(unit.Code, rt.NilValue)
+	closure := machine.codeLoader.LoadLuaUnitWithOrigin(unit.Code, rt.NilValue, unit.FromBinary)
 	machine.cacheCompiledCode(unit, closure.Code)
 	return closure.Code, nil
 }

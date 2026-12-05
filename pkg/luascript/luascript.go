@@ -87,6 +87,7 @@ type ModuleLoader func(name string) (*Chunk, error)
 type VMOptions struct {
 	// Limits specifies the resource limits enforced on execution. Zero uses DefaultLimits.
 	Limits Limits
+<<<<<<< HEAD
 	// ModuleLoader enables Lua's require(name) global backed by host-resolved chunks.
 	// When nil, require is not present in the sandbox environment.
 	ModuleLoader ModuleLoader
@@ -94,6 +95,12 @@ type VMOptions struct {
 	MaxModules int
 	// MaxRequireDepth caps nested require() recursion depth. Zero uses DefaultMaxRequireDepth.
 	MaxRequireDepth int
+=======
+	// UncheckedBytecode opts in to the unchecked bytecode run loop for verified,
+	// in-process compiled chunks. Default is false (bounds-checked hardened mode).
+	// Chunks loaded from binary data always execute in bounds-checked mode.
+	UncheckedBytecode bool
+>>>>>>> 5f6698c (Add opt-in unchecked bytecode loop and harden verifier (#88))
 }
 
 // CallOptions configures optional per-call environment globals, cancellation context, and PRNG seed.
@@ -176,6 +183,7 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 		maxRequireDepth = DefaultMaxRequireDepth
 	}
 
+<<<<<<< HEAD
 	var machineOptions []vm.Option
 	if options.ModuleLoader != nil {
 		loader := options.ModuleLoader
@@ -195,11 +203,17 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 		))
 	}
 
+=======
+>>>>>>> 5f6698c (Add opt-in unchecked bytecode loop and harden verifier (#88))
 	machine := vm.NewWithOptions(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
+<<<<<<< HEAD
 	}, machineOptions...)
+=======
+	}, vm.WithUncheckedBytecode(options.UncheckedBytecode))
+>>>>>>> 5f6698c (Add opt-in unchecked bytecode loop and harden verifier (#88))
 
 	bridge := &valueBridge{
 		machine: machine,

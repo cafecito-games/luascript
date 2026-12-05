@@ -19,10 +19,11 @@ type Runtime struct {
 	mainThread *Thread   // Initialized main thread
 	registry   *Table    // Runtime-local registry table
 
-	reservedGlobal  bool      // When true, "global" is a reserved keyword
-	objectCounter   uint64    // Monotonic deterministic ID generator for reference values
-	resetGeneration uint64    // Incremented on thread or root resets to invalidate per-runtime caches
-	randomState     [4]uint64 // xoshiro256** PRNG state owned by this runtime
+	reservedGlobal    bool      // When true, "global" is a reserved keyword
+	uncheckedBytecode bool      // When true, non-binary verified code uses unchecked accessors
+	objectCounter     uint64    // Monotonic deterministic ID generator for reference values
+	resetGeneration   uint64    // Incremented on thread or root resets to invalidate per-runtime caches
+	randomState       [4]uint64 // xoshiro256** PRNG state owned by this runtime
 
 	runtimeContextManager
 
@@ -37,6 +38,7 @@ type Runtime struct {
 type runtimeOptions struct {
 	regPoolSize       uint
 	reservedGlobal    bool
+	uncheckedBytecode bool
 	runtimeContextDef *RuntimeContextDef
 }
 
@@ -69,6 +71,14 @@ func WithReservedGlobal() RuntimeOption {
 	}
 }
 
+// WithUncheckedBytecode enables the unchecked run loop for verified,
+// in-process compiled bytecode (binary-loaded chunks always stay checked).
+func WithUncheckedBytecode() RuntimeOption {
+	return func(rtOpts *runtimeOptions) {
+		rtOpts.uncheckedBytecode = true
+	}
+}
+
 // New returns a new pointer to a Runtime with the given stdout writer.
 func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 	rtOpts := defaultRuntimeOptions
@@ -76,10 +86,11 @@ func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 		opt(&rtOpts)
 	}
 	r := &Runtime{
-		Stdout:         stdout,
-		reservedGlobal: rtOpts.reservedGlobal,
-		regPool:        mkValuePool(rtOpts.regPoolSize),
-		argsPool:       mkValuePool(rtOpts.regPoolSize),
+		Stdout:            stdout,
+		reservedGlobal:    rtOpts.reservedGlobal,
+		uncheckedBytecode: rtOpts.uncheckedBytecode,
+		regPool:           mkValuePool(rtOpts.regPoolSize),
+		argsPool:          mkValuePool(rtOpts.regPoolSize),
 	}
 	r.globalEnv = &Table{id: r.nextID()}
 	r.registry = &Table{id: r.nextID()}

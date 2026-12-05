@@ -55,4 +55,7 @@ func BoxValue(c Cell) Value {
 	return Value{iface: c}
 }
 
-var errNotABox = errors.New("register does not hold a box")
+var (
+	errNotABox         = errors.New("register does not hold a box")
+	errTooManyUpvalues = errors.New("closure upvalue capacity exceeded")
+)
