@@ -70,9 +70,12 @@ func ToString(t *rt.Thread, v rt.Value) (string, error) {
 				return "", err
 			}
 			res := term.Get(0)
-			s, ok := res.TryString()
+			s, ok := res.ToString()
 			if !ok {
 				return "", errors.New("'__tostring' must return a string")
+			}
+			if res.Type() != rt.StringType {
+				t.RequireBytes(len(s))
 			}
 			return s, nil
 		}

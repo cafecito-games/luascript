@@ -68,65 +68,43 @@ func (p *Pattern) MemSize() int {
 // MatchFromStart returns a slice of Capture instances that match the given
 // string, starting from the `init` index. If the pattern is start-anchored, it
 // only attempts a match at `init`.
-func (p *Pattern) MatchFromStart(s string, init int, budget uint64) (captures []Capture, used uint64, err error) {
+func (p *Pattern) MatchFromStart(s string, init int, budget uint64) ([]Capture, uint64, error) {
 	matcher := patternMatcher{
 		Pattern: *p,
 		s:       s,
 		si:      init,
 		budget:  budget,
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			if r == budgetConsumed {
-				captures = nil
-				used = matcher.used
-				if budget > 0 && used < budget {
-					used = budget
-				}
-				return
-			}
-			if r == errPatternTooComplex {
-				captures = nil
-				used = matcher.used
-				err = errPatternTooComplex
-				return
-			}
-			panic(r)
-		}
-	}()
-	captures = matcher.findFromStart()
+	matched, err := matcher.findFromStart()
+	if err != nil {
+		return nil, matcher.errorUsed(budget, err), matcher.publicError(err)
+	}
+	if !matched {
+		return nil, matcher.used, nil
+	}
+	captures := make([]Capture, matcher.captureCount+1)
+	copy(captures, matcher.captures[:matcher.captureCount+1])
 	return captures, matcher.used, nil
 }
 
 // Match returns a slice of Capture instances that match the given
 // string, scanning forward from the `init` index.
-func (p *Pattern) Match(s string, init int, budget uint64) (captures []Capture, used uint64, err error) {
+func (p *Pattern) Match(s string, init int, budget uint64) ([]Capture, uint64, error) {
 	matcher := patternMatcher{
 		Pattern: *p,
 		s:       s,
 		si:      init,
 		budget:  budget,
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			if r == budgetConsumed {
-				captures = nil
-				used = matcher.used
-				if budget > 0 && used < budget {
-					used = budget
-				}
-				return
-			}
-			if r == errPatternTooComplex {
-				captures = nil
-				used = matcher.used
-				err = errPatternTooComplex
-				return
-			}
-			panic(r)
-		}
-	}()
-	captures = matcher.find()
+	matched, err := matcher.find()
+	if err != nil {
+		return nil, matcher.errorUsed(budget, err), matcher.publicError(err)
+	}
+	if !matched {
+		return nil, matcher.used, nil
+	}
+	captures := make([]Capture, matcher.captureCount+1)
+	copy(captures, matcher.captures[:matcher.captureCount+1])
 	return captures, matcher.used, nil
 }
 

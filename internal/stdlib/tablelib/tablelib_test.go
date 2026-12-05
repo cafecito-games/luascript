@@ -198,17 +198,14 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 	require.True(t, valid)
 	assert.True(t, ok)
 
-	// Non-strict-weak-ordering comparators must fail with "invalid order function for sorting".
+	// Non-strict-weak-ordering comparators must fail with "invalid order function for sorting"
+	// when the partition guards detect an inconsistency.
 	invalidCases := []string{
 		`table.sort({1, 2}, function() return true end)`,
 		`table.sort({1, 2, 3}, function() return true end)`,
 		`table.sort({3, 1, 4, 1, 5}, function() return true end)`,
-		`table.sort({1, 2}, function(a, b) return a <= b end)`,
 		`table.sort({1, 1}, function(a, b) return a <= b end)`,
-		`table.sort({1, 2, 3}, function(a, b) return a <= b end)`,
-		`table.sort({1, 2, 3, 4}, function(a, b) return a <= b end)`,
 		`table.sort({2, 1, 2}, function(a, b) return a <= b end)`,
-		`table.sort({1, 2, 3}, function(a, b) return a >= b end)`,
 		`table.sort({1, 2}, function(a, b) return a ~= b end)`,
 		`table.sort({1, 2, 3}, function(a, b) return a ~= b end)`,
 		`
@@ -223,6 +220,38 @@ func TestSortValidationAndInvalidComparators(t *testing.T) {
 		err := evalLuaError(t, script)
 		assert.Contains(t, err.Error(), "invalid order function for sorting", "script: %s", script)
 	}
+
+	// Reflexive <= / >= comparators on distinct elements sort successfully per Lua 5.5.
+	reflexiveResult := evalLua(t, `
+		local t1 = {2, 1}
+		table.sort(t1, function(a, b) return a <= b end)
+		assert(t1[1] == 1 and t1[2] == 2)
+
+		local t2 = {3, 1, 2}
+		table.sort(t2, function(a, b) return a <= b end)
+		assert(t2[1] == 1 and t2[2] == 2 and t2[3] == 3)
+
+		local t3 = {4, 2, 3, 1}
+		table.sort(t3, function(a, b) return a <= b end)
+		assert(t3[1] == 1 and t3[2] == 2 and t3[3] == 3 and t3[4] == 4)
+
+		local t4 = {1, 2, 3}
+		table.sort(t4, function(a, b) return a >= b end)
+		assert(t4[1] == 3 and t4[2] == 2 and t4[3] == 1)
+
+		local t5 = {}
+		for i = 1, 20 do
+			t5[i] = 21 - i
+		end
+		table.sort(t5, function(a, b) return a <= b end)
+		for i = 1, 20 do
+			assert(t5[i] == i)
+		end
+		return true
+	`)
+	reflexiveOK, reflexiveValid := reflexiveResult.First().AsBool()
+	require.True(t, reflexiveValid)
+	assert.True(t, reflexiveOK)
 }
 
 func TestSortCorrectnessAndQuota(t *testing.T) {

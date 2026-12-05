@@ -310,7 +310,7 @@ func getCharRange(c byte) (byteSet, error) {
 		switch {
 		case c == '0':
 			return s, ErrInvalidCaptureIdx(0)
-		case (c >= '1' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
+		case c >= '1' && c <= '9':
 			return s, ErrInvalidPct
 		default:
 			s.add(c)
