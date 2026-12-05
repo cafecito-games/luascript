@@ -201,14 +201,16 @@ callback arrive as `*luascript.RuntimeError`, with the Lua traceback attached.
 ## Host values
 
 Go values cross into Lua through `luascript.Value` constructors, and tables come
-in two kinds: `Table`/`List` are writable by the script, `FrozenTable`/
-`FrozenList` are not.
+in two kinds: `Table`/`List` may be mutated by the script, `FrozenTable`/
+`FrozenList` raise a runtime error on any write. Mutations to a `Table`/`List`
+are confined to that call and are never visible to the host — to get data back,
+return a table from Lua or invoke a `Func` callback.
 
 | Constructor | Lua value |
 |---|---|
 | `Nil()`, `Bool`, `Int`, `Float`, `String` | the matching primitive |
-| `Table(map[string]Value)` / `FrozenTable(...)` | string-keyed table, writable / read-only |
-| `List([]Value)` / `FrozenList(...)` | 1-indexed sequence, writable / read-only |
+| `Table(map[string]Value)` / `FrozenTable(...)` | string-keyed table, mutable in-call (writes not visible to host) / read-only |
+| `List([]Value)` / `FrozenList(...)` | 1-indexed sequence, mutable in-call (writes not visible to host) / read-only |
 | `Func(name, HostFunc)` | callable that runs your Go code |
 
 Returned values come back as `Value` and are read with `AsBool`, `AsInt`,
