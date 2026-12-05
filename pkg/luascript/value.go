@@ -665,7 +665,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 				if err != nil {
 					thread.ReleaseMem(argsMem)
 					if bridge.strict {
-						caught := isInsideProtectedCall(continuation)
+						caught := isInsideProtectedCall(thread, continuation)
 						argErr := &HostArgumentError{
 							Function: functionName,
 							Index:    index + 1,
@@ -706,7 +706,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 		if err != nil {
 			thread.RequireMem(uint64(unsafe.Sizeof(err)))
 			bridge.callbackErrors = append(bridge.callbackErrors, err)
-			if !isInsideProtectedCall(continuation) {
+			if !isInsideProtectedCall(thread, continuation) {
 				bridge.machine.MarkPendingReturnError(err)
 			}
 			return nil, err
@@ -717,7 +717,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 		case 1:
 			converted, err := bridge.toRuntimeValue(results[0], 0, false)
 			if err != nil {
-				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
 					bridge.machine.MarkPendingReturnError(err)
 				}
 				return nil, err
@@ -732,7 +732,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 			for _, resultValue := range results {
 				converted, err := bridge.toRuntimeValue(resultValue, 0, false)
 				if err != nil {
-					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
 						bridge.machine.MarkPendingReturnError(err)
 					}
 					return nil, err
@@ -1025,7 +1025,10 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 	return 0, ErrNestingTooDeep
 }
 
-func isInsideProtectedCall(continuation rt.Cont) bool {
+func isInsideProtectedCall(thread *rt.Thread, continuation rt.Cont) bool {
+	if thread != nil && !thread.IsMain() {
+		return true
+	}
 	for current := continuation.Parent(); current != nil; current = current.Parent() {
 		switch current.(type) {
 		case *rt.LuaCont, *rt.GoCont:

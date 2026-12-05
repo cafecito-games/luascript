@@ -273,7 +273,7 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 		if !ok || payload.data == nil || payload.data.handleType != handleType {
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
-		thread.RequireCPU(1)
+		thread.RequireCPU(uint64(len(rawArgs)))
 		hostCall = HostCall{
 			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
 			receiver: payload.data,
@@ -284,14 +284,14 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 		if err != nil {
 			thread.RequireMem(uint64(unsafe.Sizeof(err)))
 			bridge.callbackErrors = append(bridge.callbackErrors, err)
-			if !isInsideProtectedCall(continuation) {
+			if !isInsideProtectedCall(thread, continuation) {
 				bridge.machine.MarkPendingReturnError(err)
 			}
 			return nil, err
 		}
 		converted, err := bridge.toRuntimeValue(result, 0, false)
 		if err != nil {
-			if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+			if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
 				bridge.machine.MarkPendingReturnError(err)
 			}
 			return nil, err

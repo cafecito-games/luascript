@@ -1187,3 +1187,88 @@ func TestHandleLazyIndexChargesMethodTableCollisions(t *testing.T) {
 	assert.GreaterOrEqual(t, handleRes.Usage.ExecutionUnits, tableRes.Usage.ExecutionUnits,
 		"lazy handle lookup must charge at least as many execution units as an equivalent table lookup")
 }
+
+func TestHandleLazyIndexErrorInCoroutineDoesNotLeakToOuterError(t *testing.T) {
+	sentinel := errors.New("lazy lookup failed")
+	handleType, err := luascript.NewHandleType("fallible", luascript.HandleTypeOptions{
+		Index: func(_ *luascript.HostCall, field string) (luascript.Value, error) {
+			if field == "fail" {
+				return luascript.Nil(), sentinel
+			}
+			return luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("coroutine_leak.lua", []byte(`
+		return function(handle)
+			local ok = coroutine.resume(coroutine.create(function()
+				return handle.fail
+			end))
+			assert(not ok)
+			error("outer failure", 0)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(chunk, luascript.CallOptions{}, handleType.New("payload"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outer failure")
+	assert.NotErrorIs(t, err, sentinel, "caught coroutine lookup error must not become the cause of a later outer error")
+}
+
+func TestHandleLazyIndexChargesMatchHostFuncAgainstCollidingFrozenTable(t *testing.T) {
+	fieldNames := []string{
+		"id", "name", "x", "y", "hp", "maxHP", "mana", "maxMana",
+		"level", "armor", "speed", "alive", "faction", "stance", "zone", "power",
+	}
+	tableFields := make(map[string]luascript.Value, len(fieldNames))
+	for _, name := range fieldNames {
+		tableFields[name] = luascript.Int(1)
+	}
+
+	handleType, err := luascript.NewHandleType("entity", luascript.HandleTypeOptions{
+		Index: func(_ *luascript.HostCall, field string) (luascript.Value, error) {
+			if field == "faction" {
+				return luascript.Int(1), nil
+			}
+			return luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("colliding_fields.lua", []byte(`
+		return function(target, iterations)
+			local key = "faction"
+			local sum = 0
+			for i = 1, iterations do
+				sum = sum + target[key]
+			end
+			return sum
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	table200, err := vm.Call(chunk, luascript.CallOptions{}, luascript.FrozenTable(tableFields), luascript.Int(200))
+	require.NoError(t, err)
+	table400, err := vm.Call(chunk, luascript.CallOptions{}, luascript.FrozenTable(tableFields), luascript.Int(400))
+	require.NoError(t, err)
+	assert.Equal(t, luascript.Int(400), table400.First())
+
+	handle200, err := vm.Call(chunk, luascript.CallOptions{}, handleType.New("entity"), luascript.Int(200))
+	require.NoError(t, err)
+	handle400, err := vm.Call(chunk, luascript.CallOptions{}, handleType.New("entity"), luascript.Int(400))
+	require.NoError(t, err)
+	assert.Equal(t, luascript.Int(400), handle400.First())
+
+	tableLoopUnits := table400.Usage.ExecutionUnits - table200.Usage.ExecutionUnits
+	handleLoopUnits := handle400.Usage.ExecutionUnits - handle200.Usage.ExecutionUnits
+	assert.GreaterOrEqual(t, handleLoopUnits, tableLoopUnits,
+		"repeated lazy field reads must charge at least as many execution units per iteration as an equivalent FrozenTable")
+}
