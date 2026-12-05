@@ -214,6 +214,10 @@ func TestDescribeMatchesRuntimeCapabilities(t *testing.T) {
 	assert.Contains(t, info.Globals, "assert")
 	assert.NotContains(t, info.Globals, "print")
 	assert.NotContains(t, info.Globals, "require")
+	require.Contains(t, info.Libraries, "coroutine")
+	assert.Equal(t, []string{
+		"close", "create", "isyieldable", "resume", "running", "status", "wrap", "yield",
+	}, info.Libraries["coroutine"])
 	require.Contains(t, info.Libraries, "math")
 	assert.Contains(t, info.Libraries["math"], "maxinteger")
 	assert.Contains(t, info.Libraries["math"], "random")

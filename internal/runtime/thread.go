@@ -14,6 +14,7 @@ type ThreadStatus uint
 const (
 	ThreadOK        ThreadStatus = 0 // Running thread
 	ThreadSuspended ThreadStatus = 1 // Thread is suspended
+	ThreadNormal    ThreadStatus = 2 // Thread resumed another coroutine and is waiting
 	ThreadDead      ThreadStatus = 3 // Thread has finished
 )
 
@@ -26,6 +27,12 @@ type Thread struct {
 	id          uint64
 	status      ThreadStatus
 	currentCont Cont
+
+	caller     *Thread
+	resumeCont *resumeCont
+	endCont    *coroutineEndCont
+	savedCont  Cont
+	deadErr    error
 
 	goFunctionCallDepth  int
 	runContinuationDepth int
@@ -66,6 +73,11 @@ func (t *Thread) Status() ThreadStatus {
 	return t.status
 }
 
+// IsYieldable reports whether the thread can currently yield.
+func (t *Thread) IsYieldable() bool {
+	return !t.IsMain() && t.noYieldDepth == 0 && t.runContinuationDepth == 0
+}
+
 const maxErrorsInMessageHandler = 10
 
 var errErrorInMessageHandler = StringValue("error in error handling")
@@ -74,10 +86,10 @@ var errErrorInMessageHandler = StringValue("error in error handling")
 // execution pauses at a safe point after reaching its execution-unit slice budget.
 var ErrBudgetSuspended = errors.New("execution suspended at budget boundary")
 
-// CanSuspend reports whether the thread is at a safe suspension point where no
+// CanSuspend reports whether the runtime is at a safe suspension point where no
 // Go call frames sit below the outermost continuation loop.
 func (t *Thread) CanSuspend() bool {
-	return t.resumable && t.runContinuationDepth == 1 && t.goFunctionCallDepth == 0
+	return t.resumable && t.totalRunContinuationDepth == 1 && t.totalGoFunctionCallDepth == 0
 }
 
 // RunContinuation runs the continuation c in the thread until completion or error.
@@ -103,19 +115,25 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 		stop = c.Next()
 	}
 	t.runContinuationDepth++
+	t.totalRunContinuationDepth++
 	defer func() {
 		if r := recover(); r != nil {
+			t.runContinuationDepth--
+			t.totalRunContinuationDepth--
 			if termErr, ok := r.(ContextTerminationError); ok {
-				termErr = attachTerminationLocation(termErr, t.currentCont)
-				t.runContinuationDepth--
+				activeCont := t.currentCont
+				if t.runningThread != nil && t.runningThread.currentCont != nil {
+					activeCont = t.runningThread.currentCont
+				}
+				termErr = attachTerminationLocation(termErr, activeCont)
 				t.currentCont = current
 				panic(termErr)
 			}
-			t.runContinuationDepth--
 			t.currentCont = current
 			panic(r)
 		}
 		t.runContinuationDepth--
+		t.totalRunContinuationDepth--
 		t.currentCont = current
 	}()
 
@@ -124,16 +142,17 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 		_ = t.triggerCall(t, c)
 	}
 	for c != nil {
-		t.currentCont = c
-		if t.ShouldSuspend() && t.CanSuspend() {
+		active := t.runningThread
+		active.currentCont = c
+		if active.ShouldSuspend() && active.CanSuspend() {
 			return c, ErrBudgetSuspended
 		}
-		next, err = c.RunInThread(t)
+		next, err = c.RunInThread(active)
 		if err != nil {
 			if errors.Is(err, ErrBudgetSuspended) {
 				return next, ErrBudgetSuspended
 			}
-			next, err = t.contAfterError(c, err, stop)
+			next, err = active.contAfterError(c, err, stop)
 			if err != nil {
 				return nil, err
 			}
@@ -166,6 +185,39 @@ func (t *Thread) contAfterError(c Cont, err error, stop Cont) (Cont, error) {
 		releaseUnwoundConts(t.Runtime, c, p)
 		return p.caught(t, rtErr), nil
 	}
+	if t.resumeCont != nil && t.runContinuationDepth == 0 {
+		rtErr.captureTraceback(c)
+		releaseUnwoundConts(t.Runtime, c, t.endCont)
+		rc := t.resumeCont
+		caller := t.caller
+		t.resumeCont = nil
+		t.caller = nil
+		rtErr = ToError(t.cleanupCloseStack(t.endCont, 0, rtErr))
+		t.status = ThreadDead
+		t.deadErr = rtErr
+		t.savedCont = nil
+		t.currentCont = nil
+		t.coroutineResumeDepth--
+		caller.status = ThreadOK
+		t.runningThread = caller
+		if rc.isWrap {
+			propagated := &Error{
+				message: rtErr.message,
+				lineno:  rtErr.lineno,
+				source:  rtErr.source,
+				trace:   rtErr.trace,
+			}
+			if propagated.lineno == 0 {
+				propagated.lineno = -1
+			}
+			return caller.contAfterError(rc, propagated, stop)
+		}
+		next := rc.next
+		rc.release(caller.Runtime)
+		next.Push(caller.Runtime, BoolValue(false))
+		next.Push(caller.Runtime, ErrorValue(rtErr))
+		return next, nil
+	}
 	rtErr.captureTraceback(c)
 	releaseUnwoundConts(t.Runtime, c, stop)
 	return nil, rtErr
@@ -191,6 +243,12 @@ func sameCont(a, b Cont) bool {
 	case *messageHandlerCont:
 		y, ok := b.(*messageHandlerCont)
 		return ok && x == y
+	case *resumeCont:
+		y, ok := b.(*resumeCont)
+		return ok && x == y
+	case *coroutineEndCont:
+		y, ok := b.(*coroutineEndCont)
+		return ok && x == y
 	default:
 		ta := reflect.TypeOf(a)
 		return ta == reflect.TypeOf(b) && ta.Comparable() && a == b
@@ -213,6 +271,14 @@ func releaseUnwoundConts(r *Runtime, from Cont, stop Cont) {
 		case *protectedCall:
 			next := cont.Next()
 			cont.release(r)
+			cur = next
+		case *resumeCont:
+			next := cont.Next()
+			cont.release(r)
+			cur = next
+		case *coroutineEndCont:
+			next := cont.Next()
+			cont.releaseResults(r)
 			cur = next
 		default:
 			cur = cur.Next()
@@ -246,8 +312,13 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 		if r := recover(); r != nil {
 			termErr, ok := r.(ContextTerminationError)
 			if ok {
-				termErr = attachTerminationLocation(termErr, t.CurrentCont())
+				activeCont := t.CurrentCont()
+				if t.runningThread != nil && t.runningThread.currentCont != nil {
+					activeCont = t.runningThread.currentCont
+				}
+				termErr = attachTerminationLocation(termErr, activeCont)
 			}
+			t.resetActiveCoroutines()
 			t.truncateCloseStack(h)
 			ctx = t.PopContext()
 			if !ok {
@@ -255,6 +326,9 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 			}
 			err = termErr
 			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
 		}
 		ctx = t.PopContext()
 	}()
@@ -291,6 +365,7 @@ func (t *Thread) StartCallContext(
 		}
 		t.protectedCallDepth = protectedCallDepth
 		if r := recover(); r != nil {
+			t.resetActiveCoroutines()
 			t.truncateCloseStack(h)
 			ctx = t.PopContext()
 			termErr, ok := r.(ContextTerminationError)
@@ -299,6 +374,9 @@ func (t *Thread) StartCallContext(
 			}
 			err = termErr
 			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
 		}
 		ctx = t.PopContext()
 	}()
@@ -334,6 +412,7 @@ func (t *Thread) ResumeCallContext(
 		}
 		t.protectedCallDepth = 0
 		if r := recover(); r != nil {
+			t.resetActiveCoroutines()
 			t.truncateCloseStack(0)
 			ctx = t.PopContext()
 			termErr, ok := r.(ContextTerminationError)
@@ -342,6 +421,9 @@ func (t *Thread) ResumeCallContext(
 			}
 			err = termErr
 			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
 		}
 		ctx = t.PopContext()
 	}()

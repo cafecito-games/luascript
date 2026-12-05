@@ -65,7 +65,7 @@ for i = 1, #list do
 end
 return total
 `,
-			expectedUnits: 1128,
+			expectedUnits: 1131,
 			expectedMem:   10736,
 			expectedFirst: 825,
 		},
@@ -93,7 +93,7 @@ local function run()
 end
 return run(), closed
 `,
-			expectedUnits: 129,
+			expectedUnits: 132,
 			expectedMem:   2933,
 			expectedFirst: 120,
 		},

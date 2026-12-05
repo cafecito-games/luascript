@@ -358,8 +358,8 @@ fail the case. The command runs every case and exits nonzero if any fail.
 
 ## Lua surface
 
-Core Lua 5.5, plus pure, frozen subsets of `base`, `math`, `table`, `string`,
-and `utf8`.
+Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
+`string`, and `utf8`.
 
 Deliberately absent, because each one breaks sandboxing, determinism, or the
 pure-Go build:
@@ -370,7 +370,7 @@ pure-Go build:
   `string.pack`/`unpack`/`packsize`)
 - `print` and `warn` — return values, or call a host-provided logging callback
   instead
-- goroutine-backed coroutines, `%p` pointer formatting, and `collectgarbage`
+- `%p` pointer formatting and `collectgarbage`
 
 If you want a full-featured standalone Lua 5.5 interpreter in Go, use
 [arnodel/golua](https://github.com/arnodel/golua) directly. `luascript` is for
@@ -383,7 +383,7 @@ cmd/luascript/      CLI runner for local testing and diagnostics
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
-internal/stdlib/    Frozen pure standard library subsets (base, math, table, string, utf8)
+internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)
 internal/vm/        Pooled VM harness and panic/quota translation
 ```
 

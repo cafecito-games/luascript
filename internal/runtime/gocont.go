@@ -97,8 +97,19 @@ func (c *GoCont) RunInThread(t *Thread) (next Cont, err error) {
 	t.RequireCPU(1)
 	t.CheckCanceled()
 
+	noYieldAcross := c.noYieldAcross
 	t.goFunctionCallDepth++
-	defer func() { t.goFunctionCallDepth-- }()
+	t.totalGoFunctionCallDepth++
+	if noYieldAcross {
+		t.noYieldDepth++
+	}
+	defer func() {
+		if noYieldAcross {
+			t.noYieldDepth--
+		}
+		t.goFunctionCallDepth--
+		t.totalGoFunctionCallDepth--
+	}()
 
 	if t.goFunctionCallDepth > maxGoFunctionCallDepth {
 		return nil, errors.New("stack overflow")
