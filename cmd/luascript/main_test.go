@@ -216,7 +216,8 @@ func TestDescribeMatchesRuntimeCapabilities(t *testing.T) {
 	assert.NotContains(t, info.Globals, "require")
 	require.Contains(t, info.Libraries, "math")
 	assert.Contains(t, info.Libraries["math"], "maxinteger")
-	assert.NotContains(t, info.Libraries["math"], "random")
+	assert.Contains(t, info.Libraries["math"], "random")
+	assert.Contains(t, info.Libraries["math"], "randomseed")
 
 	for _, global := range info.Globals {
 		assert.Zero(t, invokeCLI("", "-e", "assert("+global+" ~= nil)").code)
@@ -575,4 +576,31 @@ func TestJSONFailureReportsIncludeLimits(t *testing.T) {
 	var versionErrReport commandReport
 	require.NoError(t, json.Unmarshal([]byte(versionBad.stdout), &versionErrReport))
 	assert.Nil(t, versionErrReport.Limits)
+}
+
+func TestRunSeedFlagAndReportSeed(t *testing.T) {
+	defaultRun := invokeJSON(t, "", "run", "-e", "return math.random(0), math.random(6)")
+	require.Zero(t, defaultRun.code)
+	require.NotNil(t, defaultRun.Seed)
+	assert.Equal(t, uint64(0), *defaultRun.Seed)
+	require.NotNil(t, defaultRun.Returns)
+	assert.Equal(t, []encodedValue{
+		{Type: "integer", Value: "4554719557422691265"},
+		{Type: "integer", Value: "1"},
+	}, *defaultRun.Returns)
+
+	seededRun := invokeJSON(t, "", "run", "--seed", "42", "-e", "return math.random(0), math.random(100)")
+	require.Zero(t, seededRun.code)
+	require.NotNil(t, seededRun.Seed)
+	assert.Equal(t, uint64(42), *seededRun.Seed)
+	require.NotNil(t, seededRun.Returns)
+	assert.Equal(t, []encodedValue{
+		{Type: "integer", Value: "-1276290044721465627"},
+		{Type: "integer", Value: "50"},
+	}, *seededRun.Returns)
+
+	// Replaying with the reported seed reproduces the exact result.
+	replayRun := invokeJSON(t, "", "run", "--seed", "42", "-e", "return math.random(0), math.random(100)")
+	require.Zero(t, replayRun.code)
+	assert.Equal(t, seededRun.Returns, replayRun.Returns)
 }

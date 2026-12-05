@@ -25,6 +25,7 @@ type fixtureCase struct {
 	Args    []any          `json:"args"`
 	Globals map[string]any `json:"globals"`
 	Limits  fixtureLimits  `json:"limits"`
+	Seed    *uint64        `json:"seed"`
 	Calls   []fixtureCall  `json:"calls"`
 	Returns *[]any         `json:"returns"`
 	Error   string         `json:"error"`
@@ -47,6 +48,7 @@ type caseReport struct {
 	Name        string          `json:"name"`
 	OK          bool            `json:"ok"`
 	Limits      *limitReport    `json:"limits"`
+	Seed        *uint64         `json:"seed,omitempty"`
 	Usage       *resourceUsage  `json:"usage"`
 	Returns     *[]encodedValue `json:"returns,omitempty"`
 	Error       *diagnostic     `json:"error,omitempty"`
@@ -65,7 +67,7 @@ func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report 
 		return 1
 	}
 	for _, test := range cases {
-		result := test.run(instance, chunk)
+		result := test.run(instance, chunk, opts.seed)
 		report.Cases = append(report.Cases, result)
 		report.OK = report.OK && result.OK
 	}
@@ -163,6 +165,7 @@ func (bounded *boundedReader) limitError() error {
 type preparedCase struct {
 	name      string
 	limits    luascript.Limits
+	seed      *uint64
 	args      []luascript.Value
 	globals   map[string]luascript.Value
 	returns   []encodedValue
@@ -184,7 +187,7 @@ func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	prepared := &preparedCase{name: test.Name, limits: limits, errorCode: test.Error}
+	prepared := &preparedCase{name: test.Name, limits: limits, seed: test.Seed, errorCode: test.Error}
 	builder := fixtureValues{mocks: make(map[string]luascript.Value), callback: prepared.mocks.call}
 	var err error
 	prepared.args, err = builder.list(test.Args, 0)
@@ -225,15 +228,19 @@ func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error
 	return prepared, nil
 }
 
-func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) caseReport {
-	result := caseReport{Name: test.name, Limits: limitsReport(test.limits)}
+func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk, defaultSeed uint64) caseReport {
+	seed := defaultSeed
+	if test.seed != nil {
+		seed = *test.seed
+	}
+	result := caseReport{Name: test.name, Limits: limitsReport(test.limits), Seed: &seed}
 	var execution luascript.EvalResult
 	var err error
 	if instance.Limits() != test.limits {
 		err = instance.Reset(test.limits)
 	}
 	if err == nil {
-		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals}, test.args...)
+		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals, RandomSeed: seed}, test.args...)
 	}
 	result.Usage = usageReport(execution.Usage)
 	if err == nil {

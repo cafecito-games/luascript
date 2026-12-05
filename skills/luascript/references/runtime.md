@@ -12,7 +12,7 @@ The sandbox exposes a subset of Lua's base functions and frozen `math`, `table`,
 | `print`, `warn` | Return values for inspection or use a logging callback defined by the host. |
 | `load`, `loadfile`, `dofile`, `string.dump`, `string.pack`, `string.unpack`, `string.packsize` | Ship Lua source to the host and pass structured values across the boundary. |
 | `coroutine`, `collectgarbage`, GC-timed `__gc` callbacks | Keep work bounded within the current execution. Carry progress between executions as explicit host state. |
-| `math.random`, `math.randomseed`, `string.format` with `%p` | Use host-provided rolls or a seed when the contract calls for randomness. Use explicit IDs for ordering or identity across calls. |
+| `string.format` with `%p` | Use explicit IDs for ordering or identity across calls. `math.random` and `math.randomseed` are available and backed by a deterministic, host-seeded per-call xoshiro256** PRNG (`CallOptions.RandomSeed`, `--seed`, or fixture `seed`). |
 
 `#text` counts bytes, and `string.sub` and `string.find` use byte positions. Use `utf8.len` or `utf8.codes` when the script needs code points. Lua patterns use `%` escapes. Use `string.find(text, needle, 1, true)` for literal user-supplied text.
 

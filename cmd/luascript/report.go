@@ -20,6 +20,7 @@ type commandReport struct {
 	Version       *versionReport  `json:"version,omitempty"`
 	Source        *sourceReport   `json:"source,omitempty"`
 	Limits        *limitReport    `json:"limits,omitempty"`
+	Seed          *uint64         `json:"seed,omitempty"`
 	Usage         *resourceUsage  `json:"usage,omitempty"`
 	Returns       *[]encodedValue `json:"returns,omitempty"`
 	Diagnostics   []diagnostic    `json:"diagnostics,omitempty"`

@@ -14,10 +14,9 @@ func TestSandboxOmitsDangerousGlobalsAndFunctions(t *testing.T) {
 		local forbidden = {
 			io, os, package, require, debug, golib, runtime, coroutine,
 			collectgarbage, dofile, loadfile, load, print, warn,
-			math.random, math.randomseed,
 			string.dump, string.pack, string.unpack, string.packsize,
 		}
-		for i = 1, 20 do
+		for i = 1, 18 do
 			if forbidden[i] ~= nil then
 				error("forbidden global present at index " .. tostring(i))
 			end

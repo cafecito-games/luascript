@@ -120,3 +120,60 @@ func TestConcurrentSharedChunkExecutionAcrossVMs(t *testing.T) {
 
 	waitGroup.Wait()
 }
+
+func TestRandomSeedReplayAndPooledVMIsolation(t *testing.T) {
+	polluteChunk, err := luascript.Compile("pollute.lua", []byte(`
+		math.randomseed(999999, 123456)
+		local sum = 0
+		for _ = 1, 50 do
+			sum = sum + math.random(1, 100)
+		end
+		return sum
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	drawChunk, err := luascript.Compile("draw.lua", []byte(`
+		return function(count)
+			local rolls = {}
+			for i = 1, count do
+				rolls[i] = math.random(1, 1000)
+			end
+			return rolls, math.random(0)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	freshVM, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	// Default seed (0) is reported in EvalResult and replays identically.
+	defaultRes, err := freshVM.Call(drawChunk, luascript.CallOptions{}, luascript.Int(5))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0), defaultRes.RandomSeed)
+
+	// Explicit seed is reported in EvalResult and produces a distinct sequence.
+	seededRes, err := freshVM.Call(drawChunk, luascript.CallOptions{RandomSeed: 42}, luascript.Int(5))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(42), seededRes.RandomSeed)
+	assert.NotEqual(t, defaultRes.Values, seededRes.Values)
+
+	// Pooled VM: polluting math.randomseed in one call never leaks to the next call.
+	pooledVM, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	_, err = pooledVM.Eval(polluteChunk, luascript.CallOptions{RandomSeed: 1234})
+	require.NoError(t, err)
+
+	replayedDefault, err := pooledVM.Call(drawChunk, luascript.CallOptions{RandomSeed: defaultRes.RandomSeed}, luascript.Int(5))
+	require.NoError(t, err)
+	assert.Equal(t, defaultRes.Values, replayedDefault.Values)
+	assert.Equal(t, defaultRes.Usage, replayedDefault.Usage)
+
+	_, err = pooledVM.Eval(polluteChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+
+	replayedSeeded, err := pooledVM.Call(drawChunk, luascript.CallOptions{RandomSeed: seededRes.RandomSeed}, luascript.Int(5))
+	require.NoError(t, err)
+	assert.Equal(t, seededRes.Values, replayedSeeded.Values)
+	assert.Equal(t, seededRes.Usage, replayedSeeded.Usage)
+}

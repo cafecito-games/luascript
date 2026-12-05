@@ -432,6 +432,7 @@ func (machine *Machine) Reset(limits Limits) {
 	machine.limits = limits
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
+	machine.runtime.SeedRandom(0, 0)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
 }
 
@@ -507,12 +508,13 @@ func (machine *Machine) NewHostFunction(name string, callback HostFunc) *rt.GoFu
 // Eval executes a compiled chunk in a fresh call environment with optional globals.
 func (machine *Machine) Eval(
 	unit *compiler.Unit,
+	randomSeed uint64,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, envCapacity, skipBase, buildGlobals, nil, consumeResults)
+	return machine.executeGuarded(unit, randomSeed, envCapacity, skipBase, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -520,17 +522,19 @@ func (machine *Machine) Eval(
 // fresh environment and metered quota budget.
 func (machine *Machine) Call(
 	unit *compiler.Unit,
+	randomSeed uint64,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
+	return machine.executeGuarded(unit, randomSeed, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
 	unit *compiler.Unit,
+	randomSeed uint64,
 	envCapacity int,
 	skipBase func(name string) bool,
 	buildGlobals func(env *rt.Table) error,
@@ -548,6 +552,9 @@ func (machine *Machine) executeGuarded(
 
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
+	if randomSeed != 0 {
+		machine.runtime.SeedRandom(randomSeed, 0)
+	}
 	machine.capturedUsage = Usage{}
 	machine.pendingArgError = false
 	machine.lastUncaughtWasArgError = false

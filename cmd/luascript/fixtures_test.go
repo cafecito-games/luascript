@@ -526,3 +526,30 @@ func TestFixturesRejectMockMarkerInExpectations(t *testing.T) {
 		})
 	}
 }
+
+func TestFixturesSeedAndCLISeedOverride(t *testing.T) {
+	script := `return function()
+		return math.random(0), math.random(100)
+	end`
+	fixtures := `{"cases":[
+		{"name":"inherits cli seed","returns":[-1276290044721465627, 50]},
+		{"name":"overrides with zero","seed":0,"returns":[4554719557422691265, 9]},
+		{"name":"overrides with custom seed","seed":42,"returns":[-1276290044721465627, 50]}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "--seed", "42", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 3)
+
+	require.NotNil(t, result.Cases[0].Seed)
+	assert.Equal(t, uint64(42), *result.Cases[0].Seed)
+	require.NotNil(t, result.Cases[1].Seed)
+	assert.Equal(t, uint64(0), *result.Cases[1].Seed)
+	require.NotNil(t, result.Cases[2].Seed)
+	assert.Equal(t, uint64(42), *result.Cases[2].Seed)
+
+	invalidFixtures := `{"cases":[{"name":"bad seed","seed":-1,"returns":[]}]}`
+	badResult := invokeJSON(t, invalidFixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, badResult.code)
+	require.Len(t, badResult.Diagnostics, 1)
+	assert.Equal(t, "invalid_cases", badResult.Diagnostics[0].Code)
+}

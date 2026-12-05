@@ -84,18 +84,25 @@ type VMOptions struct {
 	Limits Limits
 }
 
-// CallOptions configures optional per-call environment globals.
+// CallOptions configures optional per-call environment globals and PRNG seed.
 type CallOptions struct {
 	// Globals injects additional host values into the fresh per-call _ENV.
 	Globals map[string]Value
+	// RandomSeed seeds the per-call xoshiro256** PRNG used by math.random.
+	// Zero uses the fixed default seed (0), so calls without an explicit seed
+	// still replay identically.
+	RandomSeed uint64
 }
 
-// EvalResult holds the converted return values and metered resource usage of a VM call.
+// EvalResult holds the converted return values, effective PRNG seed, and metered resource usage of a VM call.
 type EvalResult struct {
 	// Values holds the decoded return values from the executed Lua chunk or function.
 	Values []Value
 	// Usage reports the metered execution units and memory consumed by the run.
 	Usage Usage
+	// RandomSeed reports the initial PRNG seed used for this call so the run can
+	// be replayed with CallOptions{RandomSeed: result.RandomSeed}.
+	RandomSeed uint64
 	// CallbackErrors records errors returned by host callbacks during the run,
 	// including errors caught by Lua code via pcall or xpcall.
 	CallbackErrors []error
@@ -213,12 +220,13 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	}
 	usage, err := instance.machine.Eval(
 		chunk.unit,
+		options.RandomSeed,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, options.RandomSeed, err)
 }
 
 func emptyArgumentsBuilder([]rt.Value) ([]rt.Value, error) {
@@ -250,13 +258,14 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	}
 	usage, err := instance.machine.Call(
 		chunk.unit,
+		options.RandomSeed,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		buildArguments,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, options.RandomSeed, err)
 }
 
 func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
@@ -367,7 +376,7 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	return nil
 }
 
-func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult, error) {
+func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err error) (EvalResult, error) {
 	argumentError := bridge.argumentError
 	secondArgumentError := bridge.secondArgumentError
 	callbackErrors := bridge.callbackErrors
@@ -384,6 +393,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 			ExecutionUnits: usage.ExecutionUnits,
 			MemoryBytes:    usage.MemoryBytes,
 		},
+		RandomSeed:     randomSeed,
 		CallbackErrors: callbackErrors,
 	}
 	if argumentError != nil {

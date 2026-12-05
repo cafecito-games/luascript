@@ -19,9 +19,10 @@ type Runtime struct {
 	mainThread *Thread   // Initialized main thread
 	registry   *Table    // Runtime-local registry table
 
-	reservedGlobal  bool   // When true, "global" is a reserved keyword
-	objectCounter   uint64 // Monotonic deterministic ID generator for reference values
-	resetGeneration uint64 // Incremented on thread or root resets to invalidate per-runtime caches
+	reservedGlobal  bool      // When true, "global" is a reserved keyword
+	objectCounter   uint64    // Monotonic deterministic ID generator for reference values
+	resetGeneration uint64    // Incremented on thread or root resets to invalidate per-runtime caches
+	randomState     [4]uint64 // xoshiro256** PRNG state owned by this runtime
 
 	runtimeContextManager
 
@@ -88,6 +89,7 @@ func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 	r.mainThread = mainThread
 
 	r.initRoot()
+	r.SeedRandom(0, 0)
 
 	if rtOpts.runtimeContextDef != nil {
 		r.PushContext(*rtOpts.runtimeContextDef)

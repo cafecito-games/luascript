@@ -33,6 +33,7 @@ func run(arguments []string) int {
 type options struct {
 	expression     string
 	limits         luascript.Limits
+	seed           uint64
 	reservedGlobal bool
 	strict         bool
 	json           bool
@@ -130,6 +131,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 	if command == "run" || command == "test" {
 		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
 		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
+		flags.Uint64Var(&opts.seed, "seed", 0, "PRNG seed for math.random")
 	}
 	if command == "test" {
 		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
@@ -425,7 +427,9 @@ func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1
 	}
-	result, err := instance.Eval(chunk, luascript.CallOptions{})
+	result, err := instance.Eval(chunk, luascript.CallOptions{RandomSeed: opts.seed})
+	seed := result.RandomSeed
+	report.Seed = &seed
 	report.Usage = usageReport(result.Usage)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
