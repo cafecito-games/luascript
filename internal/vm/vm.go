@@ -574,18 +574,18 @@ func (machine *Machine) buildCallEnv(recordCount int, skipBase func(name string)
 	env := machine.runtime.NewTableWithCapacity(0, recordCount)
 	if skipBase == nil {
 		for _, entry := range machine.baseEnvEntries {
-			env.Set(entry.key, entry.value)
+			machine.runtime.SetTable(env, entry.key, entry.value)
 		}
-		env.Set(globalEnvKey, rt.TableValue(env))
+		machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
 		return env
 	}
 	for _, entry := range machine.baseEnvEntries {
 		if !skipBase(entry.name) {
-			env.Set(entry.key, entry.value)
+			machine.runtime.SetTable(env, entry.key, entry.value)
 		}
 	}
 	if !skipBase("_G") {
-		env.Set(globalEnvKey, rt.TableValue(env))
+		machine.runtime.SetTable(env, globalEnvKey, rt.TableValue(env))
 	}
 	return env
 }

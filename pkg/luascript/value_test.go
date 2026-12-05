@@ -620,6 +620,21 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	}
 	_, err = tinyMemVM.Eval(chunk, luascript.CallOptions{Globals: smallGlobals})
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Initializing a call environment must also respect tight execution quotas.
+	tinyCPUVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 1,
+			MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+		},
+	})
+	require.NoError(t, err)
+	versionChunk, err := luascript.Compile("version.lua", []byte(`return _VERSION`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	tinyCPUResult, err := tinyCPUVM.Eval(versionChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+	assert.Equal(t, uint64(1), tinyCPUResult.Usage.ExecutionUnits)
 }
 
 func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {

@@ -28,7 +28,7 @@ func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
 		 "returns":["running",1,null]},
 		{"name":"healthy","args":[{"hp":80,"retreat":{"$mock":"retreat"}},{"retreat_hp":30}],
 		 "returns":["failure",1,null]},
-		{"name":"quota at callback","limits":{"execution_units":50},
+		{"name":"quota at callback","limits":{"execution_units":80},
 		 "args":[{"hp":20,"retreat":{"$mock":"retreat"}},{"retreat_hp":30,"opts":[true]}],
 		 "calls":[{"mock":"retreat","args":[20,null,[true]],"execution_units":100}],
 		 "error":"execution_limit_exceeded"}
@@ -42,7 +42,7 @@ func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
 	assert.Equal(t, "low HP", low.Name)
 	assert.GreaterOrEqual(t, low.Usage.ExecutionUnits, healthy.Usage.ExecutionUnits+150)
 	assert.GreaterOrEqual(t, low.Usage.MemoryBytes, healthy.Usage.MemoryBytes+1000)
-	assert.Equal(t, uint64(50), quota.Limits.ExecutionUnits)
+	assert.Equal(t, uint64(80), quota.Limits.ExecutionUnits)
 	require.NotNil(t, quota.Error)
 	assert.Equal(t, "execution_limit_exceeded", quota.Error.Code)
 }
