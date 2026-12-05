@@ -963,11 +963,15 @@ func TestShortStringValueZeroAllocAndSemantics(t *testing.T) {
 	})
 	assert.Zero(t, allocs, "short StringValue should allocate 0 times")
 
-	// Repeated AsString/TryString on hot short strings must not allocate after warmup.
+	// Repeated AsString/TryString on hot short strings (including alternating pairs) must not allocate after warmup.
 	hot := StringValue("hp_val")
+	hotAlt1 := StringValue("aau")
+	hotAlt2 := StringValue("afd")
 	_ = hot.AsString()
+	_ = hotAlt1.AsString()
+	_ = hotAlt2.AsString()
 	asStringAllocs := testing.AllocsPerRun(100, func() {
-		if hot.AsString() != "hp_val" {
+		if hot.AsString() != "hp_val" || hotAlt1.AsString() != "aau" || hotAlt2.AsString() != "afd" {
 			t.Fatal("mismatch")
 		}
 	})
@@ -1220,12 +1224,13 @@ func TestHardStoppingParentTerminatesChildImmediately(t *testing.T) {
 	mt := r.MainThread()
 
 	postStopRan := false
-	_, outerErr := mt.CallContext(RuntimeContextDef{
+	outerCtx, outerErr := mt.CallContext(RuntimeContextDef{
 		HardLimits: RuntimeResources{Cpu: 1000},
 	}, func() error {
 		_, innerErr := mt.CallContext(RuntimeContextDef{
 			HardLimits: RuntimeResources{Cpu: 500},
 		}, func() error {
+			mt.RequireCPU(7)
 			mt.Parent().SetStopLevel(HardStop)
 			mt.RequireCPU(1)
 			postStopRan = true
@@ -1238,6 +1243,8 @@ func TestHardStoppingParentTerminatesChildImmediately(t *testing.T) {
 	var termErr ContextTerminationError
 	require.ErrorAs(t, outerErr, &termErr)
 	assert.Equal(t, TerminationForceKill, termErr.Kind())
+	require.NotNil(t, outerCtx)
+	assert.Equal(t, uint64(7), outerCtx.UsedResources().Cpu, "child usage must roll up to enclosing context on parent HardStop")
 
 	// Even if a callback recovers the immediate panic from Parent().SetStopLevel(HardStop),
 	// the active child must remain killed and panic on the next resource charge.
@@ -1363,16 +1370,18 @@ func TestSavedParentReferenceValidAfterChildAndOuterExit(t *testing.T) {
 	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
 	r.PopContext()
 
-	// SoftStop set on a retained Parent() reference must stay Due() after both contexts pop.
+	// SoftStop set via one Parent() reference must stay Due() on all references after both contexts pop.
 	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100}})
 	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 50}})
-	softParent := r.Parent()
-	softParent.SetStopLevel(SoftStop)
-	assert.True(t, softParent.Due())
+	softParent1 := r.Parent()
+	softParent2 := r.Parent()
+	assert.Same(t, softParent1, softParent2)
+	softParent2.SetStopLevel(SoftStop)
+	assert.True(t, softParent1.Due())
 	r.PopContext()
-	assert.True(t, softParent.Due())
+	assert.True(t, softParent1.Due())
 	r.PopContext()
-	assert.True(t, softParent.Due(), "retained parent reference must remain Due() after parent exits")
+	assert.True(t, softParent1.Due(), "retained parent reference must remain Due() after parent exits")
 }
 
 func TestHardStoppingRootReturnsErrorWithoutTeardownPanic(t *testing.T) {

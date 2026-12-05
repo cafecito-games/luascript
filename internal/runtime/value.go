@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"strconv"
 	"strings"
@@ -50,9 +51,12 @@ type shortStringEntry struct {
 	str    string
 }
 
-const shortStringCacheBits = 11
+const shortStringCacheSetBits = 10
 
-var shortStringCache [1 << shortStringCacheBits]atomic.Pointer[shortStringEntry]
+var (
+	shortStringCacheSeed = maphash.MakeSeed()
+	shortStringCache     [1 << shortStringCacheSetBits][2]atomic.Pointer[shortStringEntry]
+)
 
 func decodeShortString(scalar uint64) string {
 	n := scalar >> 56
@@ -62,14 +66,24 @@ func decodeShortString(scalar uint64) string {
 	if n == 1 {
 		return singleByteStrings[byte(scalar)]
 	}
-	idx := (scalar * 0x9e3779b97f4a7c15) >> (64 - shortStringCacheBits)
-	if entry := shortStringCache[idx].Load(); entry != nil && entry.scalar == scalar {
-		return entry.str
-	}
 	var bs [8]byte
 	binary.LittleEndian.PutUint64(bs[:], scalar)
+	set := maphash.Bytes(shortStringCacheSeed, bs[:]) & ((1 << shortStringCacheSetBits) - 1)
+	bucket := &shortStringCache[set]
+	e0 := bucket[0].Load()
+	if e0 != nil && e0.scalar == scalar {
+		return e0.str
+	}
+	e1 := bucket[1].Load()
+	if e1 != nil && e1.scalar == scalar {
+		return e1.str
+	}
 	s := string(bs[:n])
-	shortStringCache[idx].Store(&shortStringEntry{scalar: scalar, str: s})
+	entry := &shortStringEntry{scalar: scalar, str: s}
+	if e0 != nil {
+		bucket[1].Store(e0)
+	}
+	bucket[0].Store(entry)
 	return s
 }
 

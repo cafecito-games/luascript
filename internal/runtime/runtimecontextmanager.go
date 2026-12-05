@@ -24,6 +24,11 @@ type contextFrame struct {
 	// further down its chain were made outside the context.
 	startCont Cont
 
+	// view is lazily created when Parent() is called while a child is active so
+	// repeated Parent() calls share one handle and PopContext detaches it with
+	// the frame's final state.
+	view *parentContextView
+
 	trackCpu     bool
 	trackMem     bool
 	stopLevel    StopLevel
@@ -98,18 +103,51 @@ type parentContextView struct {
 
 var _ RuntimeContext = (*parentContextView)(nil)
 
-func newParentContextView(m *runtimeContextManager, index int) *parentContextView {
+func (m *runtimeContextManager) parentViewAt(index int) *parentContextView {
+	f := &m.parents[index]
+	if f.view != nil {
+		return f.view
+	}
 	var parentSnap *contextSnapshot
 	for i := range index {
 		snap := snapshotFromFrame(&m.parents[i], parentSnap)
 		parentSnap = &snap
 	}
-	f := &m.parents[index]
-	return &parentContextView{
+	v := &parentContextView{
 		manager:  m,
 		index:    index,
 		frameID:  f.id,
 		snapshot: snapshotFromFrame(f, parentSnap),
+	}
+	f.view = v
+	return v
+}
+
+func (m *runtimeContextManager) detachAllViews() {
+	hasView := m.view != nil
+	if !hasView {
+		for i := range m.parents {
+			if m.parents[i].view != nil {
+				hasView = true
+				break
+			}
+		}
+	}
+	if !hasView {
+		return
+	}
+	var parentSnap *contextSnapshot
+	for i := range m.parents {
+		snap := snapshotFromFrame(&m.parents[i], parentSnap)
+		if m.parents[i].view != nil {
+			m.parents[i].view.snapshot = snap
+			m.parents[i].view = nil
+		}
+		parentSnap = &snap
+	}
+	if m.view != nil {
+		m.view.snapshot = snapshotFromFrame(&m.contextFrame, parentSnap)
+		m.view = nil
 	}
 }
 
@@ -170,7 +208,7 @@ func (v *parentContextView) Parent() RuntimeContext {
 		if v.index <= 0 {
 			return nil
 		}
-		return newParentContextView(v.manager, v.index-1)
+		return v.manager.parentViewAt(v.index - 1)
 	}
 	return v.snapshot.Parent()
 }
@@ -242,6 +280,7 @@ func fastLimit(hardLimit uint64, stopLevel StopLevel) uint64 {
 }
 
 func (m *runtimeContextManager) initRoot() {
+	m.detachAllViews()
 	clear(m.parents)
 	m.parents = m.parentBuf[:0]
 	m.nextFrameID++
@@ -262,6 +301,7 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	if hardLimits.Memory > 0 {
 		flags |= ComplyMemSafe
 	}
+	m.detachAllViews()
 	clear(m.parents)
 	if m.parents != nil {
 		m.parents = m.parents[:0]
@@ -317,7 +357,7 @@ func (m *runtimeContextManager) Parent() RuntimeContext {
 	if len(m.parents) == 0 {
 		return nil
 	}
-	return newParentContextView(m, len(m.parents)-1)
+	return m.parentViewAt(len(m.parents) - 1)
 }
 
 func (m *runtimeContextManager) SetStopLevel(stopLevel StopLevel) {
@@ -348,6 +388,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.parents = append(m.parents, m.contextFrame)
 	m.nextFrameID++
 	m.id = m.nextFrameID
+	m.view = nil
 	if !m.softLimits.Dominates(m.usedResources) {
 		m.stopLevel |= SoftStop
 	}
@@ -397,14 +438,18 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	if popped.status == StatusLive {
 		popped.status = StatusDone
 	}
+	if m.view != nil {
+		m.view.snapshot = *popped
+	}
 	m.contextFrame = m.parents[last]
 	m.parents[last] = contextFrame{}
 	m.parents = m.parents[:last]
-	if m.status == StatusKilled && len(m.parents) == 0 {
-		// Restoring an already-killed root during CallContext teardown: record
-		// child usage without re-panicking since no enclosing CallContext exists.
+	if m.status == StatusKilled {
 		m.recordKilledUsage(popped.usedResources)
-		return popped
+		if len(m.parents) == 0 {
+			return popped
+		}
+		panic(m.termErr)
 	}
 	m.RequireCPU(popped.usedResources.Cpu)
 	m.RequireMem(popped.usedResources.Memory)
