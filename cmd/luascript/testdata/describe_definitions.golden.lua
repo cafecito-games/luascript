@@ -47,12 +47,13 @@ function ipairs(t) end
 ---@return V?
 function next(table, index) end
 
----Returns three values to iterate over all key-value pairs of table `t`, honoring the `__pairs` metamethod if present.
+---Returns up to four values (an iterator function, the state `t`, `nil`, and an optional closing value) to iterate over all key-value pairs of `t`, honoring the `__pairs` metamethod if present.
 ---@generic T: table, K, V
 ---@param t T
 ---@return fun(table: table<K, V>, index?: K): K, V
 ---@return T
 ---@return nil
+---@return any closing
 function pairs(t) end
 
 ---Calls function `f` with the given arguments in protected mode, catching any runtime error.
@@ -89,7 +90,7 @@ function rawset(table, index, value) end
 ---If `index` is a number, returns all arguments after argument number `index`; if `"#"`, returns the total number of extra arguments.
 ---@param index integer|"#"
 ---@param ... any
----@return any
+---@return any ...
 function select(index, ...) end
 
 ---Sets the metatable for the given table. Raises an error if the original metatable has a `__metatable` field.
@@ -367,7 +368,7 @@ function string.format(s, ...) end
 ---@param s string|number
 ---@param pattern string|number
 ---@param init? integer
----@return fun(): string|integer, ...
+---@return fun(): (string|integer)?, ...
 function string.gmatch(s, pattern, init) end
 
 ---Returns a copy of `s` in which all (or the first `n`, if given) occurrences of the `pattern` have been replaced by a replacement string specified by `repl`.

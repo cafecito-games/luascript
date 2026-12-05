@@ -253,13 +253,14 @@ var luaSymbolDefinitions = map[string]luaSymbolDefinition{
 		declaration: "function next(table, index) end",
 	},
 	"pairs": {
-		doc: "Returns three values to iterate over all key-value pairs of table `t`, honoring the `__pairs` metamethod if present.",
+		doc: "Returns up to four values (an iterator function, the state `t`, `nil`, and an optional closing value) to iterate over all key-value pairs of `t`, honoring the `__pairs` metamethod if present.",
 		annotations: []string{
 			"---@generic T: table, K, V",
 			"---@param t T",
 			"---@return fun(table: table<K, V>, index?: K): K, V",
 			"---@return T",
 			"---@return nil",
+			"---@return any closing",
 		},
 		declaration: "function pairs(t) end",
 	},
@@ -314,7 +315,7 @@ var luaSymbolDefinitions = map[string]luaSymbolDefinition{
 		annotations: []string{
 			`---@param index integer|"#"`,
 			"---@param ... any",
-			"---@return any",
+			"---@return any ...",
 		},
 		declaration: "function select(index, ...) end",
 	},
@@ -719,7 +720,7 @@ var luaSymbolDefinitions = map[string]luaSymbolDefinition{
 			"---@param s string|number",
 			"---@param pattern string|number",
 			"---@param init? integer",
-			"---@return fun(): string|integer, ...",
+			"---@return fun(): (string|integer)?, ...",
 		},
 		declaration: "function string.gmatch(s, pattern, init) end",
 	},
