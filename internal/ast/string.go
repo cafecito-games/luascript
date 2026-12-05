@@ -3,8 +3,6 @@ package ast
 import (
 	"bytes"
 	"fmt"
-	"regexp"
-	"strconv"
 
 	"github.com/cafecito-games/luascript/internal/luastrings"
 	"github.com/cafecito-games/luascript/internal/token"
@@ -19,9 +17,8 @@ type String struct {
 var _ ExpNode = String{}
 
 // NewString returns a String from a token containing a Lua short string
-// literal, or an error if it couln't (although perhaps it should panic instead?
-// Parsing should ensure well-formed string token).
-func NewString(id *token.Token) (ss String, err error) {
+// literal, or an error if an escape sequence is out of range.
+func NewString(id *token.Token) (String, error) {
 	s := luastrings.NormalizeNewLines(id.Lit)
 	inner := s[1 : len(s)-1]
 	if bytes.IndexByte(inner, '\\') == -1 {
@@ -30,17 +27,13 @@ func NewString(id *token.Token) (ss String, err error) {
 			Val:      inner,
 		}, nil
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			err2, ok := r.(error)
-			if ok {
-				err = err2
-			}
-		}
-	}()
+	unescaped, err := unescapeShortString(inner)
+	if err != nil {
+		return String{}, err
+	}
 	return String{
 		Location: LocFromToken(id),
-		Val:      escapeSeqs.ReplaceAllFunc(inner, replaceEscapeSeq),
+		Val:      unescaped,
 	}, nil
 }
 
@@ -69,54 +62,113 @@ func (s String) HWrite(w HWriter) {
 	w.Writef("%q", s.Val)
 }
 
-// This function replaces escape sequences with the values they escape.
-func replaceEscapeSeq(e []byte) []byte {
-	switch e[1] {
-	case 'a':
-		return []byte{7}
-	case 'b':
-		return []byte{8}
-	case 't':
-		return []byte{9}
-	case 'n':
-		return []byte{10}
-	case 'v':
-		return []byte{11}
-	case 'f':
-		return []byte{12}
-	case 'r':
-		return []byte{13}
-	case 'z':
-		return []byte{}
-	case 'x', 'X':
-		// The scanner accepts exactly two hex digits, so the value fits in
-		// a byte.
-		b, err := strconv.ParseUint(string(e[2:]), 16, 8)
-		if err != nil {
-			panic(err)
+func unescapeShortString(inner []byte) ([]byte, error) {
+	out := make([]byte, 0, len(inner))
+	for index := 0; index < len(inner); index++ {
+		if inner[index] != '\\' {
+			out = append(out, inner[index])
+			continue
 		}
-		return []byte{byte(b)}
-	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		b, err := strconv.ParseInt(string(e[1:]), 10, 64)
-		if err != nil {
-			panic(err)
+		if index+1 >= len(inner) {
+			out = append(out, '\\')
+			break
 		}
-		if b >= 256 {
-			panic(fmt.Errorf("decimal escape sequence out of range near '%s'", e))
+		escapeStart := index
+		index++
+		switch inner[index] {
+		case 'a':
+			out = append(out, '\a')
+		case 'b':
+			out = append(out, '\b')
+		case 't':
+			out = append(out, '\t')
+		case 'n':
+			out = append(out, '\n')
+		case 'v':
+			out = append(out, '\v')
+		case 'f':
+			out = append(out, '\f')
+		case 'r':
+			out = append(out, '\r')
+		case 'z':
+			for index+1 < len(inner) && isEscapeSpace(inner[index+1]) {
+				index++
+			}
+		case 'x', 'X':
+			if index+2 < len(inner) {
+				high, okHigh := hexDigitValue(inner[index+1])
+				low, okLow := hexDigitValue(inner[index+2])
+				if okHigh && okLow {
+					out = append(out, (high<<4)|low)
+					index += 2
+					continue
+				}
+			}
+			out = append(out, inner[index])
+		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			value := int(inner[index] - '0')
+			end := index + 1
+			for count := 1; count < 3 && end < len(inner) && inner[end] >= '0' && inner[end] <= '9'; count++ {
+				value = value*10 + int(inner[end]-'0')
+				end++
+			}
+			if value >= 256 {
+				return nil, fmt.Errorf("decimal escape sequence out of range near '%s'", inner[escapeStart:end])
+			}
+			out = append(out, byte(value))
+			index = end - 1
+		case 'u', 'U':
+			if index+1 < len(inner) && inner[index+1] == '{' {
+				cursor := index + 2
+				var value uint64
+				overflow := false
+				digits := 0
+				for cursor < len(inner) {
+					digit, ok := hexDigitValue(inner[cursor])
+					if !ok {
+						break
+					}
+					digits++
+					if !overflow {
+						value = (value << 4) | uint64(digit)
+						if value > 0x7fffffff {
+							overflow = true
+						}
+					}
+					cursor++
+				}
+				if digits > 0 && cursor < len(inner) && inner[cursor] == '}' {
+					if overflow {
+						return nil, fmt.Errorf("unicode escape sequence out of range near '%s'", inner[escapeStart:cursor+1])
+					}
+					var encoded [6]byte
+					written := luastrings.UTF8EncodeInt32(encoded[:], int32(value))
+					out = append(out, encoded[:written]...)
+					index = cursor
+					continue
+				}
+			}
+			out = append(out, inner[index])
+		default:
+			out = append(out, inner[index])
 		}
-		return []byte{byte(b)}
-	case 'u', 'U':
-		i, err := strconv.ParseInt(string(e[3:len(e)-1]), 16, 32)
-		if err != nil {
-			panic(fmt.Errorf("unicode escape sequence out of range near '%s'", e))
-		}
-		var p [6]byte
-		n := luastrings.UTF8EncodeInt32(p[:], int32(i))
-		return p[:n]
-	default:
-		return e[1:]
 	}
+	return out, nil
 }
 
-// This regex matches all the escape sequences that can be found in a Lua string.
-var escapeSeqs = regexp.MustCompile(`(?s)\\\d{1,3}|\\[xX][0-9a-fA-F]{2}|\\[abtnvfr\\]|\\z[\s\v]*|\\[uU]{[0-9a-fA-F]+}|\\.`)
+func isEscapeSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+func hexDigitValue(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}

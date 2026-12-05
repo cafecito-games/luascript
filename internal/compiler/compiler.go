@@ -113,6 +113,22 @@ func wrapParseError(name string, err error) error {
 }
 
 func wrapCompileError(name string, err error) error {
+	var astErr astcomp.Error
+	if errors.As(err, &astErr) {
+		line := 0
+		column := 0
+		if astErr.Where != nil {
+			pos := astErr.Where.Locate().StartPos()
+			line = pos.Line
+			column = pos.Column
+		}
+		return &Error{
+			ChunkName: name,
+			Line:      line,
+			Column:    column,
+			Message:   astErr.Message,
+		}
+	}
 	var compilePanic *ircomp.CompilationPanic
 	if errors.As(err, &compilePanic) {
 		return &Error{

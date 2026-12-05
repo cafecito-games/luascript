@@ -2,6 +2,7 @@ package tablelib_test
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -602,4 +603,99 @@ func TestNonTableMetamethodObjects(t *testing.T) {
 	_, err = rt.Call1(thread, tablePkg.Get(rt.StringValue("concat")), plainUserData)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "#1 must be a table")
+}
+
+func TestTableStringToNumberCPUQuota(t *testing.T) {
+	padded := strings.Repeat(" ", 64*500) + "1"
+	scripts := []string{
+		`return function(s) return table.concat({"a", "b"}, ",", s, 2) end`,
+		`return function(s) return table.concat({"a", "b"}, ",", 1, s) end`,
+		`return function(s) local t = {"a"}; table.insert(t, s, "b") end`,
+		`return function(s) local t = {"a"}; return table.move(t, s, 1, 1) end`,
+		`return function(s) local t = {"a"}; return table.move(t, 1, s, 1) end`,
+		`return function(s) local t = {"a"}; return table.move(t, 1, 1, s) end`,
+		`return function(s) local t = {"a"}; return table.remove(t, s) end`,
+		`return function(s) return table.unpack({"a", "b"}, s, 2) end`,
+		`return function(s) return table.unpack({"a", "b"}, 1, s) end`,
+		`return function(s) return table.create(s) end`,
+		`return function(s) return table.create(0, s) end`,
+	}
+	for _, source := range scripts {
+		chunk, err := luascript.Compile("quota.lua", []byte(source), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		vm, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 200,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = vm.Call(chunk, luascript.CallOptions{}, luascript.String(padded))
+		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
+	}
+}
+
+func TestConcatInvalidValueLargeNameAndPreSizing(t *testing.T) {
+	// Invalid concat value with huge __name must report type name cleanly without OOM.
+	tightLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    32 * 1024,
+	}
+	err := evalLuaError(t, `
+		local hugeName = string.rep("x", 18000)
+		local bad = setmetatable({}, { __name = hugeName })
+		return table.concat({ bad })
+	`, tightLimits)
+	assert.Contains(t, err.Error(), "invalid value (table) at index 1 in table for 'concat'")
+
+	// Pre-sized plain-string concat fits cleanly and matches separator/range semantics,
+	// while metatable __index is invoked once per index.
+	res := evalLua(t, `
+		local parts = {}
+		for i = 1, 200 do
+			parts[i] = "ab"
+		end
+		local joined = table.concat(parts, "-")
+		assert(#joined == 200 * 2 + 199)
+		assert(string.sub(joined, 1, 5) == "ab-ab")
+		assert(table.concat({"", "", ""}, ",") == ",,")
+		assert(table.concat({"only"}, ",") == "only")
+		assert(table.concat({"a", 2, "c"}, ":") == "a:2:c")
+
+		local calls = 0
+		local proxy = setmetatable({}, {
+			__len = function() return 3 end,
+			__index = function(_, k)
+				calls = calls + 1
+				return "v" .. tostring(k)
+			end,
+		})
+		assert(table.concat(proxy, ",") == "v1,v2,v3")
+		assert(calls == 3)
+
+		-- table.pack preallocates and preserves n and nil holes.
+		local emptyPack = table.pack()
+		assert(emptyPack.n == 0)
+		local packed = table.pack("a", nil, "c", nil)
+		assert(packed.n == 4 and packed[1] == "a" and packed[2] == nil and packed[3] == "c" and packed[4] == nil)
+		return true
+	`)
+	ok, valid := res.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+
+	// Pre-sized plain-string concat enforces memory limit before growing builder.
+	memErr := evalLuaError(t, `
+		local parts = {}
+		local chunk = string.rep("a", 1000)
+		for i = 1, 40 do
+			parts[i] = chunk
+		end
+		return table.concat(parts)
+	`, tightLimits)
+	require.ErrorIs(t, memErr, luascript.ErrMemoryLimitExceeded)
 }

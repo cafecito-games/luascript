@@ -409,10 +409,11 @@ func (c *compiler) compileEtcExp(e ast.TailExpNode, dst ir.Register) ir.Register
 	return ec.dst
 }
 
-// compileExpList compiles the given expressions into free registers, which are
-// recorded into dstRegs (hence exps and dstRegs must have the same length).
-// Those registers are taken so need to be released by the caller when no longer
-// needed.
+// compileExpList compiles exps into fresh registers recorded in dstRegs. When
+// len(exps) < len(dstRegs), a trailing multires expression expands into the
+// remaining slots or nil is loaded. Excess expressions beyond len(dstRegs) are
+// still compiled and evaluated in order for side effects and compile-time
+// checks, with their values discarded.
 func (c *compiler) compileExpList(exps []ast.ExpNode, dstRegs []ir.Register) {
 	commonCount := min(len(exps), len(dstRegs))
 	var tailExp ast.TailExpNode
@@ -438,6 +439,15 @@ func (c *compiler) compileExpList(exps []ast.ExpNode, dstRegs []ir.Register) {
 		nilK := ir.NilType{}
 		for _, dst := range dstRegs[len(exps):] {
 			c.emitLoadConst(nil, nilK, dst)
+		}
+	}
+	if len(exps) > len(dstRegs) {
+		for _, exp := range exps[len(dstRegs):] {
+			if call, ok := exp.(ast.FunctionCall); ok {
+				c.ProcessFunctionCallStat(call)
+			} else {
+				c.compileExpNoDestHint(exp)
+			}
 		}
 	}
 }

@@ -278,3 +278,37 @@ func TestNegatedLiterals(t *testing.T) {
 		}
 	}
 }
+
+func TestForInCapturedVarsMarkedFixed(t *testing.T) {
+	src := `
+		local fs = {}
+		for k, v in pairs({}) do
+			fs[#fs + 1] = function() return k, v end
+		end
+	`
+	stat, err := parsing.ParseChunk(scanner.New("test", []byte(src)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, consts, err := CompileLuaChunk("test", stat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optimised := ir.Optimise(consts)
+	foundClosure := false
+	for _, k := range optimised {
+		code, ok := k.(*ir.Code)
+		if !ok || len(code.UpvalueDests) != 2 {
+			continue
+		}
+		foundClosure = true
+		for i, upReg := range code.UpvalueDests {
+			if !code.Registers[upReg].IsFixed {
+				t.Fatalf("generic for upvalue %d (%s) was not marked fixed", i, code.UpNames[i])
+			}
+		}
+	}
+	if !foundClosure {
+		t.Fatal("expected closure capturing generic for variables")
+	}
+}

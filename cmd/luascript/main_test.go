@@ -270,4 +270,67 @@ func TestLegacyModeHonorsJSONAfterUnknownFlag(t *testing.T) {
 	assert.Equal(t, 2, exprValue.code)
 	assert.Empty(t, exprValue.stdout)
 	assert.Contains(t, exprValue.stderr, "unknown")
+
+	// A later --json=false after an unknown flag overrides an earlier --json in both modes.
+	legacyDisabled := invokeCLI("", "--json", "--unknown", "--json=false")
+	assert.Equal(t, 2, legacyDisabled.code)
+	assert.Empty(t, legacyDisabled.stdout)
+	assert.Contains(t, legacyDisabled.stderr, "unknown")
+
+	subcmdDisabled := invokeCLI("", "run", "--json", "--unknown", "--json=false")
+	assert.Equal(t, 2, subcmdDisabled.code)
+	assert.Empty(t, subcmdDisabled.stdout)
+	assert.Contains(t, subcmdDisabled.stderr, "unknown")
+}
+
+func TestVersionFlagWithJSONAndExtraArgs(t *testing.T) {
+	jsonResult := invokeCLI("", "--version", "--json")
+	assert.Equal(t, 0, jsonResult.code)
+	assert.Empty(t, jsonResult.stderr)
+	var report commandReport
+	require.NoError(t, json.Unmarshal([]byte(jsonResult.stdout), &report))
+	assert.True(t, report.OK)
+	assert.Equal(t, "version", report.Command)
+	require.NotNil(t, report.Version)
+	assert.Equal(t, version, report.Version.Version)
+	assert.Equal(t, commit, report.Version.Commit)
+	assert.Equal(t, date, report.Version.BuildDate)
+
+	extraArg := invokeCLI("", "--version", "script.lua")
+	assert.Equal(t, 2, extraArg.code)
+	assert.Empty(t, extraArg.stdout)
+	assert.Contains(t, extraArg.stderr, "version takes no script or other options")
+
+	extraArgJSON := invokeCLI("", "--version", "--json", "script.lua")
+	assert.Equal(t, 2, extraArgJSON.code)
+	assert.Empty(t, extraArgJSON.stderr)
+	var errReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(extraArgJSON.stdout), &errReport))
+	assert.False(t, errReport.OK)
+	assert.Equal(t, "version", errReport.Command)
+	require.Len(t, errReport.Diagnostics, 1)
+	assert.Equal(t, "usage", errReport.Diagnostics[0].Code)
+
+	withExpr := invokeCLI("", "--version", "-e", "return 1")
+	assert.Equal(t, 2, withExpr.code)
+	assert.Empty(t, withExpr.stdout)
+	assert.Contains(t, withExpr.stderr, "version takes no script or other options")
+
+	withUnknownJSON := invokeCLI("", "--version", "--json", "--unknown")
+	assert.Equal(t, 2, withUnknownJSON.code)
+	assert.Empty(t, withUnknownJSON.stderr)
+	var unknownReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(withUnknownJSON.stdout), &unknownReport))
+	assert.False(t, unknownReport.OK)
+	assert.Equal(t, "version", unknownReport.Command)
+	require.Len(t, unknownReport.Diagnostics, 1)
+	assert.Equal(t, "usage", unknownReport.Diagnostics[0].Code)
+
+	disabledVersionJSON := invokeCLI("", "--version", "--unknown", "--version=false", "--json")
+	assert.Equal(t, 2, disabledVersionJSON.code)
+	assert.Empty(t, disabledVersionJSON.stderr)
+	var disabledReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(disabledVersionJSON.stdout), &disabledReport))
+	assert.False(t, disabledReport.OK)
+	assert.Equal(t, "run", disabledReport.Command)
 }

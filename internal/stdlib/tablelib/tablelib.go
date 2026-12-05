@@ -53,6 +53,17 @@ func Load(r *rt.Runtime) *rt.Table {
 	return pkg
 }
 
+func chargeStringConversionCPU(t *rt.Thread, value rt.Value) {
+	if s, ok := value.TryString(); ok {
+		t.RequireCPU(uint64(len(s)/64 + 1))
+	}
+}
+
+func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.IntArg(index)
+}
+
 func checkTable(t *rt.Thread, c *rt.GoCont, argIndex int, access tableAccess) (*rt.Table, error) {
 	value := c.Arg(argIndex)
 	if table, ok := value.TryTable(); ok {
@@ -94,7 +105,8 @@ func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	if _, err := checkTable(t, c, 0, tableReadLen); err != nil {
+	table, err := checkTable(t, c, 0, tableReadLen)
+	if err != nil {
 		return nil, err
 	}
 	tableValue := c.Arg(0)
@@ -114,13 +126,13 @@ func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		}
 	}
 	if argCount >= 3 && !c.Arg(2).IsNil() {
-		first, err = c.IntArg(2)
+		first, err = intArg(t, c, 2)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if argCount >= 4 && !c.Arg(3).IsNil() {
-		last, err = c.IntArg(3)
+		last, err = intArg(t, c, 3)
 		if err != nil {
 			return nil, err
 		}
@@ -128,16 +140,56 @@ func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if first > last {
 		return c.PushingNext1(t.Runtime, rt.StringValue("")), nil
 	}
+	var builder strings.Builder
+	if table != nil && table.Metatable() == nil {
+		totalBytes := 0
+		allStrings := true
+		for index := first; ; index++ {
+			t.RequireCPU(1)
+			str, ok := table.Get(rt.IntValue(index)).TryString()
+			if !ok {
+				allStrings = false
+				break
+			}
+			if index > first {
+				if len(separator) > math.MaxInt-totalBytes {
+					return nil, errors.New("string length overflow")
+				}
+				totalBytes += len(separator)
+			}
+			if len(str) > math.MaxInt-totalBytes {
+				return nil, errors.New("string length overflow")
+			}
+			totalBytes += len(str)
+			if index == last {
+				break
+			}
+		}
+		if allStrings {
+			t.RequireBytes(totalBytes)
+			t.RequireCPU(uint64(totalBytes/64 + 1))
+			builder.Grow(totalBytes)
+			for index := first; ; index++ {
+				if index > first {
+					builder.WriteString(separator)
+				}
+				builder.WriteString(table.Get(rt.IntValue(index)).AsString())
+				if index == last {
+					break
+				}
+			}
+			return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
+		}
+	}
 	item, err := rt.Index(t, tableValue, rt.IntValue(first))
 	if err != nil {
 		return nil, err
 	}
-	var builder strings.Builder
 	s, ok := item.ToString()
 	if !ok {
 		return nil, errInvalidConcatValue(item, first)
 	}
-	t.RequireBytes(len(s))
+	builderMem := t.RequireBytes(len(s))
 	t.RequireCPU(uint64(len(s)/64 + 1))
 	builder.WriteString(s)
 	for first != math.MaxInt64 {
@@ -145,18 +197,20 @@ func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		if first > last {
 			break
 		}
-		t.RequireBytes(len(separator))
+		builderMem += t.RequireBytes(len(separator))
 		t.RequireCPU(uint64(len(separator)/64 + 1))
 		builder.WriteString(separator)
 		item, err = rt.Index(t, tableValue, rt.IntValue(first))
 		if err != nil {
+			t.ReleaseMem(builderMem)
 			return nil, err
 		}
 		s, ok = item.ToString()
 		if !ok {
+			t.ReleaseMem(builderMem)
 			return nil, errInvalidConcatValue(item, first)
 		}
-		t.RequireBytes(len(s))
+		builderMem += t.RequireBytes(len(s))
 		t.RequireCPU(uint64(len(s)/64 + 1))
 		builder.WriteString(s)
 	}
@@ -164,8 +218,7 @@ func concat(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 func errInvalidConcatValue(value rt.Value, index int64) error {
-	s, _ := value.ToString()
-	return fmt.Errorf("invalid value (%s) at index %d in table for 'concat'", s, index)
+	return fmt.Errorf("invalid value (%s) at index %d in table for 'concat'", value.TypeName(), index)
 }
 
 func insert(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -192,7 +245,7 @@ func insert(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		position int64
 	)
 	if c.NArgs() == 3 {
-		position, err = c.IntArg(1)
+		position, err = intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -233,15 +286,15 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	sourceValue := c.Arg(0)
-	sourceStart, err := c.IntArg(1)
+	sourceStart, err := intArg(t, c, 1)
 	if err != nil {
 		return nil, err
 	}
-	sourceEnd, err := c.IntArg(2)
+	sourceEnd, err := intArg(t, c, 2)
 	if err != nil {
 		return nil, err
 	}
-	destinationStart, err := c.IntArg(3)
+	destinationStart, err := intArg(t, c, 3)
 	if err != nil {
 		return nil, err
 	}
@@ -302,13 +355,14 @@ func move(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 func pack(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
-	table := t.NewTable()
+	values := c.Etc()
+	table := t.NewTableWithCapacity(len(values), 1)
 	// We can use t.SetTable() because table has no metatable.
-	for index, value := range c.Etc() {
+	for index, value := range values {
 		// SetTable always consumes CPU so the loop is protected.
 		t.SetTable(table, rt.IntValue(int64(index+1)), value)
 	}
-	t.SetTable(table, rt.StringValue("n"), rt.IntValue(int64(len(c.Etc()))))
+	t.SetTable(table, rt.StringValue("n"), rt.IntValue(int64(len(values))))
 	return c.PushingNext1(t.Runtime, rt.TableValue(table)), nil
 }
 
@@ -326,7 +380,7 @@ func remove(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	position := tableLength
 	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		position, err = c.IntArg(1)
+		position, err = intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -690,13 +744,13 @@ func unpack(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		err   error
 	)
 	if argCount >= 2 && !c.Arg(1).IsNil() {
-		first, err = c.IntArg(1)
+		first, err = intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if hasExplicitLast {
-		last, err = c.IntArg(2)
+		last, err = intArg(t, c, 2)
 	} else {
 		last, err = rt.IntLen(t, tableValue)
 	}
@@ -761,7 +815,7 @@ func create(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
-	sequenceCapacity, err := c.IntArg(0)
+	sequenceCapacity, err := intArg(t, c, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +825,7 @@ func create(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 
 	recordCapacity := int64(0)
 	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		recordCapacity, err = c.IntArg(1)
+		recordCapacity, err = intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}

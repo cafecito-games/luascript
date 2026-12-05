@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unsafe"
 )
 
 const maxPatternSize = 10000
@@ -16,38 +17,56 @@ type patternBuilder struct {
 	i                       int
 	allowStartAnchor        bool
 	anchorLeft, anchorRight bool
+	requireBytes            func(int) uint64
+	releaseMem              func(uint64)
+	chargedMem              uint64
 }
 
-func (pb *patternBuilder) getPattern() (*Pattern, error) {
-	// var anchorLeft, anchorRight bool
-	// if len(pb.ptn) > 0 && pb.ptn[0] == '^' {
-	// 	anchorLeft = true
-	// 	pb.ptn = pb.ptn[1:]
-	// }
-	// if last := len(pb.ptn) - 1; last >= 0 && pb.ptn[last] == '$' {
-	// 	anchorRight = true
-	// 	pb.ptn = pb.ptn[:last]
-	// }
+func (pb *patternBuilder) charge(bytes int) {
+	if pb.requireBytes != nil && bytes > 0 {
+		pb.chargedMem += pb.requireBytes(bytes)
+	}
+}
+
+func (pb *patternBuilder) release(bytes uint64) {
+	if pb.releaseMem != nil && bytes > 0 {
+		pb.releaseMem(bytes)
+		pb.chargedMem -= bytes
+	}
+}
+
+func (pb *patternBuilder) releaseAll() {
+	if pb.releaseMem != nil && pb.chargedMem > 0 {
+		pb.releaseMem(pb.chargedMem)
+		pb.chargedMem = 0
+	}
+}
+
+func (pb *patternBuilder) getPattern() (*Pattern, uint64, error) {
+	pb.charge(int(unsafe.Sizeof(Pattern{})))
 	sz := 0
 	for pb.i < len(pb.ptn) {
-		err := pb.getPatternItem()
-		if err != nil {
-			return nil, err
-		}
 		sz++
 		if sz > maxPatternSize {
-			return nil, errPatternTooComplex
+			pb.releaseAll()
+			return nil, 0, errPatternTooComplex
+		}
+		err := pb.getPatternItem()
+		if err != nil {
+			pb.releaseAll()
+			return nil, 0, err
 		}
 	}
 	if len(pb.cStack) != 0 {
-		return nil, errUnfinishedCapture
+		pb.releaseAll()
+		return nil, 0, errUnfinishedCapture
 	}
 	return &Pattern{
 		items:        pb.items,
 		captureCount: int(pb.ciMax),
 		startAnchor:  pb.anchorLeft,
 		endAnchor:    pb.anchorRight,
-	}, nil
+	}, pb.chargedMem, nil
 }
 
 func (pb *patternBuilder) next() (byte, error) {
@@ -64,6 +83,17 @@ func (pb *patternBuilder) back() {
 }
 
 func (pb *patternBuilder) emit(item patternItem) {
+	if len(pb.items) == cap(pb.items) {
+		oldCap := cap(pb.items)
+		newCap := min(max(oldCap*2, 8), maxPatternSize)
+		oldBytes := oldCap * int(unsafe.Sizeof(patternItem{}))
+		newBytes := newCap * int(unsafe.Sizeof(patternItem{}))
+		pb.charge(newBytes)
+		grown := make([]patternItem, len(pb.items), newCap)
+		copy(grown, pb.items)
+		pb.items = grown
+		pb.release(uint64(oldBytes))
+	}
 	pb.items = append(pb.items, item)
 }
 
@@ -187,7 +217,7 @@ func (pb *patternBuilder) getPatternItem() error {
 }
 
 func (pb *patternBuilder) checkCapture(ci uint64) bool {
-	if ci > pb.ciMax {
+	if ci == 0 || ci > pb.ciMax {
 		return false
 	}
 	return !slices.Contains(pb.cStack, ci)
@@ -216,68 +246,62 @@ func (pb *patternBuilder) getCharClass() (byteSet, error) {
 	}
 }
 
-func (pb *patternBuilder) getUnion() (s byteSet, err error) {
-	var b byte
-	b, err = pb.next()
+func (pb *patternBuilder) getUnion() (byteSet, error) {
+	var s byteSet
+	if pb.i >= len(pb.ptn) {
+		return s, errInvalidPattern
+	}
 	neg := false
-	// Note: no need to check err if b is not 0
-	if b == '^' {
+	if pb.ptn[pb.i] == '^' {
 		neg = true
-		b, err = pb.next()
+		pb.i++
 	}
-	if b == ']' {
-		s.add(b)
-		b, err = pb.next()
+	start := pb.i
+	end := start
+	for {
+		if end >= len(pb.ptn) {
+			return byteSet{}, errInvalidPattern
+		}
+		if pb.ptn[end] == '%' && end+1 < len(pb.ptn) {
+			end += 2
+		} else {
+			end++
+		}
+		if end >= len(pb.ptn) {
+			return byteSet{}, errInvalidPattern
+		}
+		if pb.ptn[end] == ']' {
+			break
+		}
 	}
-	var r byteSet
+	pb.i = end + 1
+
 	unionItems := 0
-Loop:
-	for err == nil {
+	for pos := start; pos < end; {
 		unionItems++
 		if unionItems > maxPatternSize*2 {
-			return byteSet{}, errors.New("pattern too complex")
+			return byteSet{}, errPatternTooComplex
 		}
-		switch b {
-		case ']':
-			if neg {
-				s.complement()
-			}
-			return
-		case '%':
-			b, err = pb.next()
+		b := pb.ptn[pos]
+		if b == '%' {
+			r, err := getCharRange(pb.ptn[pos+1])
 			if err != nil {
-				return
-			}
-			r, err = getCharRange(b)
-			if err != nil {
-				return
+				return byteSet{}, err
 			}
 			s.merge(r)
-		default:
-			c := b
-			b, err = pb.next()
-			if err != nil {
-				return
-			}
-			if b == '-' {
-				b, err = pb.next()
-				if err != nil {
-					return
-				}
-				if b == ']' {
-					s.add(c)
-					s.add('-')
-					continue Loop
-				}
-				s.merge(byteRange(c, b))
-			} else {
-				s.add(c)
-				continue Loop
-			}
+			pos += 2
+		} else if pos+2 < end && pb.ptn[pos+1] == '-' {
+			s.merge(byteRange(b, pb.ptn[pos+2]))
+			pos += 3
+		} else {
+			s.add(b)
+			pos++
 		}
-		b, err = pb.next()
 	}
-	return
+	if neg {
+		s.complement()
+	}
+	return s, nil
 }
 
 func getCharRange(c byte) (byteSet, error) {

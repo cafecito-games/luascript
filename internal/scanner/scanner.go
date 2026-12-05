@@ -121,31 +121,29 @@ func (l *Scanner) next() rune {
 	i := l.pos.Offset
 	if i >= len(l.input) {
 		l.last = l.pos
-		// fmt.Println("NEXT EOF")
 		return -1
 	}
-	c, width := utf8.DecodeRune(l.input[i:])
 	l.last = l.pos
-	l.pos.Offset += width
-	i += width
-	switch c {
-	case '\n':
-		if i < len(l.input) && l.input[i] == '\r' {
+	if b := l.input[i]; b < utf8.RuneSelf {
+		l.pos.Offset = i + 1
+		if b != '\n' && b != '\r' {
+			l.pos.Column++
+			return rune(b)
+		}
+		if b == '\n' {
+			if i+1 < len(l.input) && l.input[i+1] == '\r' {
+				l.pos.Offset++
+			}
+		} else if i+1 < len(l.input) && l.input[i+1] == '\n' {
 			l.pos.Offset++
 		}
 		l.pos.Line++
 		l.pos.Column = 1
-	case '\r':
-		if i < len(l.input) && l.input[i] == '\n' {
-			l.pos.Offset++
-		}
-		l.pos.Line++
-		l.pos.Column = 1
-		c = '\n'
-	default:
-		l.pos.Column++
+		return '\n'
 	}
-	// fmt.Println("NEXT", strconv.QuoteRune(c))
+	c, width := utf8.DecodeRune(l.input[i:])
+	l.pos.Offset += width
+	l.pos.Column++
 	return c
 }
 
@@ -173,14 +171,6 @@ func (l *Scanner) peek() rune {
 // if it's from the valid set.
 func (l *Scanner) accept(valid string) bool {
 	if strings.ContainsRune(valid, l.next()) {
-		return true
-	}
-	l.backup()
-	return false
-}
-
-func (l *Scanner) acceptRune(r rune) bool {
-	if l.next() == r {
 		return true
 	}
 	l.backup()

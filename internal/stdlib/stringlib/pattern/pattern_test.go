@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func sameCaptures(exp, act []Capture) bool {
@@ -344,5 +345,174 @@ func TestUnanchoredCaretAndMemSize(t *testing.T) {
 	}
 	if !sameCaptures([]Capture{{2, 4}}, captures) {
 		t.Fatalf("expected literal '^a' match at [2,4), got %v", captures)
+	}
+}
+
+func TestByteRangeExhaustive(t *testing.T) {
+	for a := 0; a <= 255; a++ {
+		for b := 0; b <= 255; b++ {
+			got := byteRange(byte(a), byte(b))
+			var want byteSet
+			if a <= b {
+				for v := a; v <= b; v++ {
+					want.add(byte(v))
+				}
+			}
+			if got != want {
+				t.Fatalf("byteRange(%d, %d) = %x, want %x", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestBracketClassRangeStartingWithClosingBracket(t *testing.T) {
+	pat, err := New("[]-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"]", "^", "_", "`", "a"} {
+		captures, _, matchErr := pat.MatchFromStart(ch, 0, 0)
+		if matchErr != nil {
+			t.Fatal(matchErr)
+		}
+		if !sameCaptures([]Capture{{0, 1}}, captures) {
+			t.Fatalf("[]-a] failed to match %q", ch)
+		}
+	}
+	if captures, _, _ := pat.MatchFromStart("b", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-a] unexpectedly matched 'b': %v", captures)
+	}
+	if captures, _, _ := pat.MatchFromStart("-", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-a] unexpectedly matched '-': %v", captures)
+	}
+
+	negPat, err := New("[^]-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := negPat.MatchFromStart("_", 0, 0); len(captures) != 0 {
+		t.Fatalf("[^]-a] unexpectedly matched '_': %v", captures)
+	}
+	if captures, _, _ := negPat.MatchFromStart("b", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[^]-a] failed to match 'b': %v", captures)
+	}
+
+	literalDash, err := New("[]-]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"]", "-"} {
+		if captures, _, _ := literalDash.MatchFromStart(ch, 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+			t.Fatalf("[]-] failed to match %q", ch)
+		}
+	}
+	if captures, _, _ := literalDash.MatchFromStart("a", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-] unexpectedly matched 'a'")
+	}
+
+	if _, err := New("[^]"); err == nil {
+		t.Fatal("expected error for unclosed bracket class [^]")
+	}
+
+	// Escaped closing bracket after a leading ']' range must not prematurely close the class.
+	escapedBracket, err := New("[]-%]]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := escapedBracket.MatchFromStart("]", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[]-%%]] failed to match ']': %v", captures)
+	}
+	if captures, _, _ := escapedBracket.MatchFromStart("a", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-%%]] unexpectedly matched 'a': %v", captures)
+	}
+
+	// Escaped '%' ending right before closing bracket after a range matches ']'.
+	escapedPct, err := New("[a-%%]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := escapedPct.MatchFromStart("]", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[a-%%%%] failed to match ']': %v", captures)
+	}
+
+	// Bracket-class complexity limit counts class items rather than raw bytes.
+	manyRanges, err := New("[" + strings.Repeat("a-z", 6667) + "]")
+	if err != nil {
+		t.Fatalf("unexpected error for 6667 ranges: %v", err)
+	}
+	if captures, _, _ := manyRanges.MatchFromStart("m", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("6667-range class failed to match 'm': %v", captures)
+	}
+}
+
+func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
+	var used, peak uint64
+	var budget uint64 = 4096
+	exceeded := errors.New("budget exceeded")
+
+	requireBytes := func(n int) uint64 {
+		if used+uint64(n) > budget {
+			panic(exceeded)
+		}
+		used += uint64(n)
+		if used > peak {
+			peak = used
+		}
+		return uint64(n)
+	}
+	releaseMem := func(n uint64) {
+		used -= n
+	}
+
+	// Syntax error releases all incrementally charged bytes.
+	used, peak = 0, 0
+	_, charged, err := NewWithMemory(strings.Repeat("a", 40)+"(", requireBytes, releaseMem)
+	if err == nil {
+		t.Fatal("expected syntax error")
+	}
+	if charged != 0 || used != 0 {
+		t.Fatalf("expected all memory released on error, got charged=%d used=%d", charged, used)
+	}
+
+	// Oversized pattern stops before allocating past budget.
+	used, peak = 0, 0
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		_, _, _ = NewWithMemory(strings.Repeat("a", 1000), requireBytes, releaseMem)
+	}()
+	if panicked != exceeded {
+		t.Fatalf("expected incremental budget panic, got %v (used=%d)", panicked, used)
+	}
+	if peak > budget {
+		t.Fatalf("peak %d exceeded budget %d", peak, budget)
+	}
+
+	// Slice growth accounts for both old and new backing arrays during copy,
+	// then releases the old backing array so steady-state charge equals pat.MemSize().
+	headerBytes := uint64(unsafe.Sizeof(Pattern{}))
+	itemBytes := uint64(unsafe.Sizeof(patternItem{}))
+	budget = headerBytes + (2048+512)*itemBytes
+	used, peak = 0, 0
+	panicked = nil
+	func() {
+		defer func() { panicked = recover() }()
+		_, _, _ = NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
+	}()
+	if panicked != exceeded {
+		t.Fatalf("expected transient copy peak to exceed budget %d, got %v (peak=%d)", budget, panicked, peak)
+	}
+
+	budget = headerBytes + (1024+2048)*itemBytes
+	used, peak = 0, 0
+	pat, charged, err := NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charged != uint64(pat.MemSize()) || used != uint64(pat.MemSize()) {
+		t.Fatalf("steady-state charge mismatch: charged=%d used=%d memSize=%d", charged, used, pat.MemSize())
+	}
+	if peak <= used {
+		t.Fatalf("expected transient growth peak (%d) > steady-state (%d)", peak, used)
 	}
 }

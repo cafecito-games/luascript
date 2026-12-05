@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unsafe"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -108,6 +109,7 @@ type VM struct {
 	limits  Limits
 	machine *vm.Machine
 	strict  bool
+	bridge  *valueBridge
 }
 
 // NewVM constructs a VM with validated resource limits and frozen pure standard libraries.
@@ -137,10 +139,19 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
 	})
 
+	bridge := &valueBridge{
+		machine: machine,
+		strict:  strict,
+	}
+	bridge.skipBaseFn = bridge.hasPendingGlobal
+	bridge.buildGlobalsFn = bridge.applyPendingGlobals
+	bridge.buildArgumentsFn = bridge.buildPendingArguments
+	bridge.decodeResultsFn = bridge.decodeResults
 	return &VM{
 		limits:  limits,
 		machine: machine,
 		strict:  strict,
+		bridge:  bridge,
 	}, nil
 }
 
@@ -171,18 +182,26 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	if chunk == nil || chunk.unit == nil {
 		return EvalResult{}, ErrNilChunk
 	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
 
-	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
-	envCapacity, overridesGlobalSelf := envTableLayout(options.Globals)
+	instance.bridge.prepare(options.Globals, nil)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
 	usage, err := instance.machine.Eval(
 		chunk.unit,
 		envCapacity,
-		overridesGlobalSelf,
-		instance.strict,
-		bridge.globalsBuilder(options.Globals),
-		bridge.decodeResults,
+		skipBase,
+		buildGlobals,
+		instance.bridge.decodeResultsFn,
 	)
-	return bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, err)
 }
 
 func emptyArgumentsBuilder([]rt.Value) ([]rt.Value, error) {
@@ -196,80 +215,115 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	if chunk == nil || chunk.unit == nil {
 		return EvalResult{}, ErrNilChunk
 	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
 
-	bridge := valueBridge{machine: instance.machine, strict: instance.strict}
+	instance.bridge.prepare(options.Globals, arguments)
 	buildArguments := emptyArgumentsBuilder
 	if len(arguments) > 0 {
-		buildArguments = func(buffer []rt.Value) ([]rt.Value, error) {
-			converted := buffer
-			if cap(converted) < len(arguments) {
-				converted = make([]rt.Value, 0, len(arguments))
-			}
-			for _, argument := range arguments {
-				runtimeValue, err := bridge.toRuntimeValue(argument, 0)
-				if err != nil {
-					return nil, err
-				}
-				converted = append(converted, runtimeValue)
-			}
-			return converted, nil
-		}
+		buildArguments = instance.bridge.buildArgumentsFn
 	}
-	envCapacity, overridesGlobalSelf := envTableLayout(options.Globals)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
 	usage, err := instance.machine.Call(
 		chunk.unit,
 		envCapacity,
-		overridesGlobalSelf,
-		instance.strict,
-		bridge.globalsBuilder(options.Globals),
+		skipBase,
+		buildGlobals,
 		buildArguments,
-		bridge.decodeResults,
+		instance.bridge.decodeResultsFn,
 	)
-	return bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, err)
 }
 
-func envTableLayout(globals map[string]Value) (capacity int, overridesGlobalSelf bool) {
+func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
+	capacity := machine.BaseGlobalCount() + 1
+	if len(globals) == 0 {
+		return capacity
+	}
+	maxExecutionUnits := machine.Limits().MaxExecutionUnits
+	if maxExecutionUnits > 0 && uint64(len(globals)) >= maxExecutionUnits {
+		return capacity
+	}
 	for key, value := range globals {
-		if key == "_G" {
-			overridesGlobalSelf = true
+		isNil := value.marshalsAsNil()
+		if key == "_G" || machine.HasBaseGlobal(key) {
+			if isNil {
+				capacity--
+			}
+			continue
 		}
-		if !value.marshalsAsNil() {
+		if !isNil {
 			capacity++
 		}
 	}
-	if !overridesGlobalSelf {
-		capacity++
-	}
-	return capacity, overridesGlobalSelf
+	return capacity
 }
 
-func (bridge *valueBridge) globalsBuilder(globals map[string]Value) func(env *rt.Table) error {
+func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) {
+	bridge.argumentError = nil
+	bridge.secondArgumentError = nil
+	bridge.results = nil
+	bridge.pendingGlobals = globals
+	bridge.pendingArguments = arguments
+}
+
+func (bridge *valueBridge) hasPendingGlobal(name string) bool {
+	_, ok := bridge.pendingGlobals[name]
+	return ok
+}
+
+func (bridge *valueBridge) buildPendingArguments(buffer []rt.Value) ([]rt.Value, error) {
+	arguments := bridge.pendingArguments
+	converted := buffer
+	if cap(converted) < len(arguments) {
+		converted = make([]rt.Value, 0, len(arguments))
+	}
+	for _, argument := range arguments {
+		runtimeValue, err := bridge.toRuntimeValue(argument, 0)
+		if err != nil {
+			return nil, err
+		}
+		converted = append(converted, runtimeValue)
+	}
+	return converted, nil
+}
+
+func (bridge *valueBridge) applyPendingGlobals(env *rt.Table) error {
+	globals := bridge.pendingGlobals
 	if len(globals) == 0 {
 		return nil
 	}
-	return func(env *rt.Table) error {
-		var keyBuffer [16]string
-		keys := keyBuffer[:0]
-		if len(globals) > len(keyBuffer) {
-			keys = make([]string, 0, len(globals))
-		}
-		for key := range globals {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		runtimeInstance := bridge.machine.Runtime()
-		for _, key := range keys {
-			val, err := bridge.toRuntimeValue(globals[key], 0)
-			if err != nil {
-				return err
-			}
-			if !val.IsNil() {
-				runtimeInstance.RequireBytes(len(key))
-			}
-			runtimeInstance.SetTable(env, rt.StringValue(key), val)
-		}
-		return nil
+	runtimeInstance := bridge.machine.Runtime()
+	if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(globals)) >= unusedCPU {
+		runtimeInstance.RequireCPU(unusedCPU)
 	}
+	var keyBuffer [16]string
+	keys := keyBuffer[:0]
+	if len(globals) > len(keyBuffer) {
+		keys = make([]string, 0, len(globals))
+	}
+	for key := range globals {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		val, err := bridge.toRuntimeValue(globals[key], 0)
+		if err != nil {
+			return err
+		}
+		if !val.IsNil() {
+			runtimeInstance.RequireBytes(len(key))
+		}
+		runtimeInstance.SetTable(env, rt.StringValue(key), val)
+	}
+	return nil
 }
 
 func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
@@ -277,7 +331,8 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 		return nil
 	}
 	runtimeInstance := bridge.machine.Runtime()
-	runtimeInstance.RequireMem(uint64(len(rawResults)) * decodedValueSizeBytes)
+	runtimeInstance.RequireCPU(uint64(len(rawResults)))
+	runtimeInstance.RequireArrSize(unsafe.Sizeof(Value{}), len(rawResults))
 	values := make([]Value, len(rawResults))
 	decoder := newValueDecoder(runtimeInstance, bridge.strict)
 	for index, rawVal := range rawResults {
@@ -295,31 +350,58 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 }
 
 func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult, error) {
+	argumentError := bridge.argumentError
+	secondArgumentError := bridge.secondArgumentError
+	results := bridge.results
+	bridge.argumentError = nil
+	bridge.secondArgumentError = nil
+	bridge.results = nil
+	bridge.pendingGlobals = nil
+	bridge.pendingArguments = nil
+
 	result := EvalResult{
 		Usage: Usage{
 			ExecutionUnits: usage.ExecutionUnits,
 			MemoryBytes:    usage.MemoryBytes,
 		},
 	}
-	if bridge.argumentError != nil {
+	if argumentError != nil {
 		var joined []error
 		if err != nil && !bridge.machine.MatchesObservedArgError(err) {
-			joined = append(joined, translateVMError(err))
+			joined = append(joined, translateObservedError(bridge.machine, err))
 		}
-		joined = append(joined, bridge.argumentError)
-		if bridge.secondArgumentError != nil {
-			joined = append(joined, bridge.secondArgumentError)
+		joined = append(joined, argumentError)
+		if secondArgumentError != nil {
+			joined = append(joined, secondArgumentError)
 		}
 		if len(joined) == 1 {
-			return result, bridge.argumentError
+			return result, argumentError
 		}
 		return result, errors.Join(joined...)
 	}
 	if err != nil {
-		return result, translateVMError(err)
+		return result, translateObservedError(bridge.machine, err)
 	}
-	result.Values = bridge.results
+	result.Values = results
 	return result, nil
+}
+
+func translateObservedError(machine *vm.Machine, err error) error {
+	translated := translateVMError(err)
+	if innerTrace, sentinelErr := machine.MatchesObservedReturnError(err); sentinelErr != nil {
+		var runtimeErr *RuntimeError
+		if errors.As(translated, &runtimeErr) {
+			if innerTrace != "" {
+				runtimeErr.Traceback = innerTrace + "\n" + runtimeErr.Traceback
+			}
+			return &wrappedRuntimeError{
+				runtime: runtimeErr,
+				cause:   sentinelErr,
+			}
+		}
+		return sentinelErr
+	}
+	return translated
 }
 
 func translateVMError(err error) error {

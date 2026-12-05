@@ -64,3 +64,71 @@ func TestCompileSyntaxErrorIncludesLocation(t *testing.T) {
 	assert.Equal(t, "bad.lua", compileErr.ChunkName)
 	assert.Equal(t, 2, compileErr.Line)
 }
+
+func TestCompileErrorPreservesLineAndColumn(t *testing.T) {
+	cases := []struct {
+		name     string
+		source   string
+		wantLine int
+		wantCol  int
+		substr   string
+	}{
+		{
+			name:     "astcomp ellipsis outside vararg",
+			source:   "local function f()\n  return ...\nend",
+			wantLine: 2,
+			wantCol:  10,
+			substr:   "outside a vararg function",
+		},
+		{
+			name:     "astcomp undeclared global",
+			source:   "global known\nlocal x = missing",
+			wantLine: 2,
+			wantCol:  11,
+			substr:   "undeclared global",
+		},
+		{
+			name:     "astcomp const reassignment",
+			source:   "local<const> x = 1\nx = 2",
+			wantLine: 2,
+			wantCol:  1,
+			substr:   "const",
+		},
+		{
+			name:     "string decimal escape out of range",
+			source:   "local a = 1\nlocal s = \"\\256\"",
+			wantLine: 2,
+			wantCol:  11,
+			substr:   "decimal escape sequence out of range",
+		},
+		{
+			name:     "string unicode escape out of range",
+			source:   "local a = 1\nlocal s = \"\\u{80000000}\"",
+			wantLine: 2,
+			wantCol:  11,
+			substr:   "unicode escape sequence out of range",
+		},
+		{
+			name:     "string call arg escape out of range",
+			source:   "local function f() end\nf \"\\256\"",
+			wantLine: 2,
+			wantCol:  3,
+			substr:   "decimal escape sequence out of range",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unit, err := compiler.Compile("diag.lua", []byte(tc.source), compiler.Options{})
+			assert.Nil(t, unit)
+			require.Error(t, err)
+
+			var compileErr *compiler.Error
+			require.ErrorAs(t, err, &compileErr)
+			assert.Equal(t, "diag.lua", compileErr.ChunkName)
+			assert.Equal(t, tc.wantLine, compileErr.Line)
+			assert.Equal(t, tc.wantCol, compileErr.Column)
+			assert.Contains(t, compileErr.Message, tc.substr)
+			assert.Contains(t, compileErr.Error(), "diag.lua:")
+		})
+	}
+}

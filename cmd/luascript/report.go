@@ -16,6 +16,7 @@ type commandReport struct {
 	SchemaVersion int             `json:"schema_version"`
 	Command       string          `json:"command"`
 	OK            bool            `json:"ok"`
+	Version       *versionReport  `json:"version,omitempty"`
 	Source        *sourceReport   `json:"source,omitempty"`
 	Limits        *limitReport    `json:"limits,omitempty"`
 	Usage         *resourceUsage  `json:"usage,omitempty"`
@@ -25,6 +26,12 @@ type commandReport struct {
 	Capabilities  *capabilities   `json:"capabilities,omitempty"`
 
 	plainValues []luascript.Value
+}
+
+type versionReport struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildDate string `json:"build_date"`
 }
 
 type sourceReport struct {

@@ -64,8 +64,10 @@ func (c *compiler) ProcessForInStat(s ast.ForInStat) {
 	c.emitLoadConst(s, ir.NilType{}, nilReg)
 
 	loopLbl := c.GetNewLabel()
+	endLbl := c.DeclareGotoLabelNoLine(breakLblName)
 	must(c.EmitLabelNoLine(loopLbl))
 
+	c.PushContext()
 	// The first variable is the control variable, which is read-only in
 	// Lua 5.5: the loop passes it back to the iterator.  The others are
 	// ordinary locals.
@@ -91,10 +93,10 @@ func (c *compiler) ProcessForInStat(s ast.ForInStat) {
 	})
 	var1 := localRegs[0]
 
-	endLbl := c.DeclareGotoLabelNoLine(breakLblName)
 	c.emitInstr(s, ir.JumpIfCmp{Op: ops.OpEq, Lsrc: var1, Rsrc: nilReg, Label: endLbl})
 	c.emitInstr(s, ir.Transform{Dst: varReg, Op: ops.OpId, Src: var1})
 	c.compileBlock(s.Body)
+	c.PopContext()
 
 	c.emitInstr(s, ir.Jump{Label: loopLbl})
 

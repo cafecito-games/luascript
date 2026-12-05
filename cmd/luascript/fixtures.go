@@ -14,6 +14,8 @@ import (
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
+const defaultMaxCasesBytes int64 = 10 << 20
+
 type fixtureFile struct {
 	Cases []fixtureCase `json:"cases"`
 }
@@ -74,6 +76,10 @@ func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report 
 }
 
 func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*preparedCase, error) {
+	return loadCasesWithLimit(input, path, defaults, defaultMaxCasesBytes)
+}
+
+func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits, limit int64) ([]*preparedCase, error) {
 	if path != "-" {
 		file, err := os.Open(path)
 		if err != nil {
@@ -82,7 +88,12 @@ func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*prep
 		defer func() { _ = file.Close() }()
 		input = file
 	}
-	decoder := json.NewDecoder(input)
+	bounded := &boundedReader{
+		reader:    input,
+		remaining: limit,
+		limit:     limit,
+	}
+	decoder := json.NewDecoder(bounded)
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	var fixture fixtureFile
@@ -116,6 +127,37 @@ func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*prep
 		cases = append(cases, prepared)
 	}
 	return cases, nil
+}
+
+type boundedReader struct {
+	reader    io.Reader
+	remaining int64
+	limit     int64
+	exceeded  bool
+}
+
+func (bounded *boundedReader) Read(buf []byte) (int, error) {
+	if bounded.exceeded {
+		return 0, bounded.limitError()
+	}
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	if int64(len(buf)) > bounded.remaining+1 {
+		buf = buf[:bounded.remaining+1]
+	}
+	n, err := bounded.reader.Read(buf)
+	if int64(n) > bounded.remaining {
+		bounded.remaining = 0
+		bounded.exceeded = true
+		return 0, bounded.limitError()
+	}
+	bounded.remaining -= int64(n)
+	return n, err
+}
+
+func (bounded *boundedReader) limitError() error {
+	return fmt.Errorf("cases input exceeds maximum allowed size of %d bytes", bounded.limit)
 }
 
 type preparedCase struct {
@@ -186,7 +228,10 @@ func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error
 func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) caseReport {
 	result := caseReport{Name: test.name, Limits: limitsReport(test.limits)}
 	var execution luascript.EvalResult
-	err := instance.Reset(test.limits)
+	var err error
+	if instance.Limits() != test.limits {
+		err = instance.Reset(test.limits)
+	}
 	if err == nil {
 		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals}, test.args...)
 	}
@@ -204,7 +249,8 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	}
 	var argumentError *luascript.HostArgumentError
 	invalidMockArg := errors.As(err, &argumentError)
-	expectedArgumentError := isStandaloneHostArgumentError(err) && !argumentError.Caught &&
+	standaloneArgumentError := isStandaloneHostArgumentError(err)
+	expectedArgumentError := standaloneArgumentError && !argumentError.Caught &&
 		test.errorCode != "" && result.Error != nil && result.Error.Code == test.errorCode &&
 		errorCode(argumentError, "") == test.errorCode
 
@@ -216,7 +262,7 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 			result.Diagnostics = append(result.Diagnostics, *result.Error)
 			result.fail("expected_error", fmt.Sprintf("expected %s, got %s", test.errorCode, result.Error.Code))
 		}
-	case result.Error != nil && !invalidMockArg:
+	case result.Error != nil && !hasOnlyHostArgumentErrors(err):
 		result.Diagnostics = append(result.Diagnostics, *result.Error)
 	case result.Returns != nil && !reflect.DeepEqual(test.returns, *result.Returns):
 		result.fail("return_mismatch", fmt.Sprintf("expected %s, got %s", describeValues(test.returns), describeValues(*result.Returns)))
@@ -239,6 +285,27 @@ func isStandaloneHostArgumentError(err error) bool {
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
 		return false
+	}
+	var argErr *luascript.HostArgumentError
+	return errors.As(err, &argErr)
+}
+
+func hasOnlyHostArgumentErrors(err error) bool {
+	if err == nil {
+		return false
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		unwrapped := joined.Unwrap()
+		if len(unwrapped) == 0 {
+			return false
+		}
+		for _, item := range unwrapped {
+			if !hasOnlyHostArgumentErrors(item) {
+				return false
+			}
+		}
+		return true
 	}
 	var argErr *luascript.HostArgumentError
 	return errors.As(err, &argErr)

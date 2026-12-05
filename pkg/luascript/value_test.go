@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -545,12 +546,25 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	_, err = boundedVM.Eval(chunk, luascript.CallOptions{Globals: nonNilGlobals})
 	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
 
-	// Overriding _G alongside 1,023 other globals leaves 1,024 total keys and must not size for 2,048.
+	// Overriding _G alongside enough other globals to reach 1,024 total keys must not size for 2,048.
+	countChunk, err := luascript.Compile("count_globals.lua", []byte(`
+		local n = 0
+		for _ in pairs(_G) do n = n + 1 end
+		return n
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	countResult, err := tightVM.Eval(countChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	baseTotal, ok := countResult.First().AsInt()
+	require.True(t, ok)
+	require.Greater(t, baseTotal, int64(1))
+	extraFor1024 := int(1_024 - baseTotal)
+
 	envChunk, err := luascript.Compile("return_g.lua", []byte(`return _G`), luascript.CompileOptions{})
 	require.NoError(t, err)
-	globalsWithG := make(map[string]luascript.Value, 1_024)
+	globalsWithG := make(map[string]luascript.Value, extraFor1024+1)
 	globalsWithG["_G"] = luascript.Int(42)
-	for index := range 1_023 {
+	for index := range extraFor1024 {
 		globalsWithG[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
 	}
 	envVM, err := luascript.NewVM(luascript.VMOptions{
@@ -567,10 +581,10 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(42), envVal)
 
-	// Removing _G via Nil() alongside 1,024 live globals also leaves 1,024 total keys.
-	globalsWithNilG := make(map[string]luascript.Value, 1_025)
+	// Removing _G via Nil() alongside one more live global also leaves 1,024 total keys.
+	globalsWithNilG := make(map[string]luascript.Value, extraFor1024+2)
 	globalsWithNilG["_G"] = luascript.Nil()
-	for index := range 1_024 {
+	for index := range extraFor1024 + 1 {
 		globalsWithNilG[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
 	}
 	nilGResult, err := envVM.Eval(chunk, luascript.CallOptions{Globals: globalsWithNilG})
@@ -578,6 +592,49 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	nilGVal, ok := nilGResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(1), nilGVal)
+
+	// Removing a stdlib global via Nil() alongside one more live global also leaves 1,024 total keys.
+	globalsWithNilMath := make(map[string]luascript.Value, extraFor1024+2)
+	globalsWithNilMath["math"] = luascript.Nil()
+	for index := range extraFor1024 + 1 {
+		globalsWithNilMath[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
+	}
+	nilMathResult, err := envVM.Eval(chunk, luascript.CallOptions{Globals: globalsWithNilMath})
+	require.NoError(t, err)
+	nilMathVal, ok := nilMathResult.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), nilMathVal)
+
+	// Small environments with injected globals must still enforce tight memory quotas on hash storage.
+	tinyMemVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: luascript.DefaultMaxExecutionUnits,
+			MaxMemoryBytes:    768,
+		},
+	})
+	require.NoError(t, err)
+	smallGlobals := make(map[string]luascript.Value, 9)
+	for index := range 9 {
+		smallGlobals[string(rune('a'+index))] = luascript.Int(int64(index))
+	}
+	_, err = tinyMemVM.Eval(chunk, luascript.CallOptions{Globals: smallGlobals})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+
+	// Initializing a call environment must also respect tight execution quotas.
+	tinyCPUVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 1,
+			MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+		},
+	})
+	require.NoError(t, err)
+	versionChunk, err := luascript.Compile("version.lua", []byte(`return _VERSION`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	tinyCPUResult, err := tinyCPUVM.Eval(versionChunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+	assert.Equal(t, uint64(1), tinyCPUResult.Usage.ExecutionUnits)
 }
 
 func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
@@ -635,4 +692,546 @@ func TestReentrantEvalAndResetRejectedWithoutDisablingOuterQuotas(t *testing.T) 
 	require.Error(t, nestedResetErr)
 	require.ErrorIs(t, evalErr, luascript.ErrExecutionLimitExceeded)
 	assert.GreaterOrEqual(t, result.Usage.ExecutionUnits, luascript.DefaultMaxExecutionUnits)
+}
+
+func TestValueDecoderMetersSparseAndClearedTables(t *testing.T) {
+	source := []byte(`
+		local t = {}
+		for i = 1, 512 do
+			t["k" .. tostring(i)] = i
+		end
+		for i = 1, 511 do
+			t["k" .. tostring(i)] = nil
+		end
+		for i = 1, 200 do
+			sink(t)
+		end
+		return true
+	`)
+	chunk, err := luascript.Compile("cleared_tombstones.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	for _, testCase := range []struct {
+		name   string
+		strict bool
+	}{
+		{name: "non-strict", strict: false},
+		{name: "strict", strict: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			limits := luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 25_000,
+				MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+			}
+			var instance *luascript.VM
+			var createErr error
+			if testCase.strict {
+				instance, createErr = luascript.NewStrictVM(luascript.VMOptions{Limits: limits})
+			} else {
+				instance, createErr = luascript.NewVM(luascript.VMOptions{Limits: limits})
+			}
+			require.NoError(t, createErr)
+
+			_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{
+					"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+						return nil, nil
+					}),
+				},
+			})
+			require.ErrorIs(t, evalErr, luascript.ErrExecutionLimitExceeded)
+		})
+	}
+}
+
+func TestHostFuncScalarArgDecodingAndAllocationIsMetered(t *testing.T) {
+	t.Run("many scalar arguments charge CPU in a loop", func(t *testing.T) {
+		source := []byte(`
+			local args = {}
+			for i = 1, 50 do
+				args[i] = i
+			end
+			for i = 1, 500 do
+				sink(table.unpack(args))
+			end
+			return true
+		`)
+		chunk, err := luascript.Compile("many_scalar_cpu.lua", source, luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 15_000,
+				MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+			},
+		})
+		require.NoError(t, err)
+
+		_, evalErr := instance.Eval(chunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					return nil, nil
+				}),
+			},
+		})
+		require.ErrorIs(t, evalErr, luascript.ErrExecutionLimitExceeded)
+	})
+
+	t.Run("huge scalar argument list hits memory limit before allocating goArgs", func(t *testing.T) {
+		controlSource := []byte(`
+			local args = table.create(400)
+			for i = 1, 400 do
+				args[i] = i
+			end
+			markReached()
+			local function noop(...) end
+			noop(table.unpack(args))
+		`)
+		hostSource := []byte(`
+			local args = table.create(400)
+			for i = 1, 400 do
+				args[i] = i
+			end
+			markReached()
+			sink(table.unpack(args))
+		`)
+		controlChunk, err := luascript.Compile("many_scalar_control.lua", controlSource, luascript.CompileOptions{})
+		require.NoError(t, err)
+		hostChunk, err := luascript.Compile("many_scalar_mem.lua", hostSource, luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 50_000,
+				MaxMemoryBytes:    45_000,
+			},
+		})
+		require.NoError(t, err)
+
+		// Verify setup and table.unpack fit within the 45,000-byte limit when calling a Lua function.
+		controlReached := false
+		_, controlErr := instance.Eval(controlChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"markReached": luascript.Func("markReached", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					controlReached = true
+					return nil, nil
+				}),
+			},
+		})
+		require.NoError(t, controlErr)
+		assert.True(t, controlReached)
+
+		// Calling the host bridge with the same 400 scalar arguments exceeds memory quota before allocating goArgs.
+		hostReached := false
+		sinkCalled := false
+		_, evalErr := instance.Eval(hostChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"markReached": luascript.Func("markReached", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					hostReached = true
+					return nil, nil
+				}),
+				"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					sinkCalled = true
+					return nil, nil
+				}),
+			},
+		})
+		require.ErrorIs(t, evalErr, luascript.ErrMemoryLimitExceeded)
+		assert.True(t, hostReached)
+		assert.False(t, sinkCalled)
+	})
+}
+
+func TestGlobalsBuilderPrechecksCPUQuotaBeforeSorting(t *testing.T) {
+	chunk, err := luascript.Compile("globals_cpu.lua", []byte(`return 1`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	globals := make(map[string]luascript.Value, 5_000)
+	for index := range 5_000 {
+		globals[fmt.Sprintf("g%05d", index)] = luascript.Nil()
+	}
+
+	instance, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 500,
+			MaxMemoryBytes:    luascript.DefaultMaxMemoryBytes,
+		},
+	})
+	require.NoError(t, err)
+
+	_, evalErr := instance.Eval(chunk, luascript.CallOptions{Globals: globals})
+	require.ErrorIs(t, evalErr, luascript.ErrExecutionLimitExceeded)
+}
+
+func TestValueImmutabilityAndDefensiveCopying(t *testing.T) {
+	// Mutating source map after Table() and FrozenTable() does not affect stored Values.
+	srcMap := map[string]luascript.Value{"a": luascript.Int(1)}
+	mutableVal := luascript.Table(srcMap)
+	frozenVal := luascript.FrozenTable(srcMap)
+	srcMap["a"] = luascript.Int(999)
+	srcMap["extra"] = luascript.Int(2)
+
+	for _, val := range []luascript.Value{mutableVal, frozenVal} {
+		got, ok := val.AsTable()
+		require.True(t, ok)
+		require.Len(t, got, 1)
+		n, isInt := got["a"].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, int64(1), n)
+
+		// Mutating map returned by AsTable() does not affect subsequent calls.
+		got["a"] = luascript.Int(777)
+		got["injected"] = luascript.Bool(true)
+
+		gotAgain, ok := val.AsTable()
+		require.True(t, ok)
+		require.Len(t, gotAgain, 1)
+		nAgain, isInt := gotAgain["a"].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, int64(1), nAgain)
+	}
+
+	// Mutating source slice after List() and FrozenList() does not affect stored Values.
+	srcSlice := []luascript.Value{luascript.Int(10), luascript.Int(20)}
+	listVal := luascript.List(srcSlice)
+	frozenListVal := luascript.FrozenList(srcSlice)
+	srcSlice[0] = luascript.Int(999)
+
+	for _, val := range []luascript.Value{listVal, frozenListVal} {
+		got, ok := val.AsList()
+		require.True(t, ok)
+		require.Len(t, got, 2)
+		n, isInt := got[0].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, int64(10), n)
+
+		// Mutating slice returned by AsList() does not affect subsequent calls.
+		got[0] = luascript.Int(555)
+		gotAgain, ok := val.AsList()
+		require.True(t, ok)
+		nAgain, isInt := gotAgain[0].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, int64(10), nAgain)
+	}
+
+	// Concurrent AsTable() and VM.Call reads of a shared FrozenTable are race-free.
+	chunk, err := luascript.Compile("read_frozen.lua", []byte(`return function(t) return t.x + t.y end`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	shared := luascript.FrozenTable(map[string]luascript.Value{
+		"x": luascript.Int(17),
+		"y": luascript.Int(25),
+	})
+	var waitGroup sync.WaitGroup
+	errCh := make(chan error, 8)
+	for range 8 {
+		waitGroup.Go(func() {
+			vmInstance, vmErr := luascript.NewVM(luascript.VMOptions{})
+			if vmErr != nil {
+				errCh <- vmErr
+				return
+			}
+			for range 20 {
+				m, ok := shared.AsTable()
+				if !ok {
+					errCh <- errors.New("expected table")
+					return
+				}
+				m["x"] = luascript.Int(0)
+				res, callErr := vmInstance.Call(chunk, luascript.CallOptions{}, shared)
+				if callErr != nil {
+					errCh <- callErr
+					return
+				}
+				sum, isInt := res.First().AsInt()
+				if !isInt || sum != 42 {
+					errCh <- fmt.Errorf("expected 42, got %v (isInt=%v)", sum, isInt)
+					return
+				}
+			}
+		})
+	}
+	waitGroup.Wait()
+	close(errCh)
+	for workerErr := range errCh {
+		require.NoError(t, workerErr)
+	}
+}
+
+func TestEmptyTableReturnsWritableMapInStrictAndNonStrictVMs(t *testing.T) {
+	chunk, err := luascript.Compile("empty_tbl.lua", []byte(`return {}`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	nonStrictVM, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+	strictVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	for _, instance := range []*luascript.VM{nonStrictVM, strictVM} {
+		res, evalErr := instance.Eval(chunk, luascript.CallOptions{})
+		require.NoError(t, evalErr)
+		fields, ok := res.First().AsTable()
+		require.True(t, ok)
+		require.NotNil(t, fields)
+		assert.Empty(t, fields)
+		assert.NotPanics(t, func() {
+			fields["k"] = luascript.Int(1)
+		})
+	}
+
+	nilTable, ok := luascript.Table(nil).AsTable()
+	require.True(t, ok)
+	require.NotNil(t, nilTable)
+	nilFrozen, ok := luascript.FrozenTable(nil).AsTable()
+	require.True(t, ok)
+	require.NotNil(t, nilFrozen)
+	nilList, ok := luascript.List(nil).AsList()
+	require.True(t, ok)
+	require.NotNil(t, nilList)
+}
+
+func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
+	deepVal := luascript.Int(1)
+	for range 40 {
+		deepVal = luascript.Table(map[string]luascript.Value{"child": deepVal})
+	}
+
+	for _, testCase := range []struct {
+		name   string
+		strict bool
+	}{
+		{name: "non-strict", strict: false},
+		{name: "strict", strict: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var instance *luascript.VM
+			var err error
+			if testCase.strict {
+				instance, err = luascript.NewStrictVM(luascript.VMOptions{})
+			} else {
+				instance, err = luascript.NewVM(luascript.VMOptions{})
+			}
+			require.NoError(t, err)
+
+			deepSingle := luascript.Func("deepSingle", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return []luascript.Value{deepVal}, nil
+			})
+			deepMulti := luascript.Func("deepMulti", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				return []luascript.Value{luascript.Int(1), deepVal}, nil
+			})
+
+			singleChunk, err := luascript.Compile("single.lua", []byte(`local v = deepSingle(); return v`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(singleChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var singleRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &singleRuntimeErr)
+			assert.Contains(t, singleRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, singleRuntimeErr.Traceback, "single.lua")
+
+			multiChunk, err := luascript.Compile("multi.lua", []byte(`local a, b = deepMulti(); return a, b`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(multiChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepMulti": deepMulti},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var multiRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &multiRuntimeErr)
+			assert.Contains(t, multiRuntimeErr.Traceback, "deepMulti")
+			assert.Contains(t, multiRuntimeErr.Traceback, "multi.lua")
+
+			// Nested invocation via stdlib (string.gsub) preserves both ErrNestingTooDeep and the callback frame.
+			gsubChunk, err := luascript.Compile("gsub.lua", []byte(`local value = string.gsub("x", "x", deepSingle); return value`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(gsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var gsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &gsubRuntimeErr)
+			assert.Contains(t, gsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub")
+			assert.Contains(t, gsubRuntimeErr.Traceback, "gsub.lua")
+
+			// Metamethod invocation preserves both the callback frame and the exact failing Lua line.
+			metaChunk, err := luascript.Compile("meta.lua", []byte("local function f(t)\n\tt.tag = 7\n\treturn t + 1\nend\nlocal t = setmetatable({}, {__add = deepSingle})\nlocal result = f(t)\nreturn result\n"), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(metaChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var metaRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &metaRuntimeErr)
+			assert.Contains(t, metaRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, metaRuntimeErr.Traceback, "meta.lua:3")
+
+			// Deeply recursive (>32 frames) nested callback still preserves the failing callback and caller frames.
+			deepGsubChunk, err := luascript.Compile("deep_gsub.lua", []byte(`
+				local function descend(n)
+					if n == 0 then
+						return deepSingle() + 0
+					end
+					return descend(n - 1) + 0
+				end
+				return string.gsub("x", "x", function() return descend(40) end)
+			`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(deepGsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var deepGsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &deepGsubRuntimeErr)
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "descend")
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "gsub")
+
+			// Multiple nested stdlib boundaries preserve intermediate Lua frames as well.
+			nestedGsubChunk, err := luascript.Compile("nested.lua", []byte("local function middle()\n\tlocal s = string.gsub(\"i\", \"i\", deepSingle)\n\treturn s\nend\nlocal s = string.gsub(\"o\", \"o\", middle)\nreturn s\n"), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(nestedGsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var nestedGsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &nestedGsubRuntimeErr)
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "middle")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "nested.lua:2")
+			assert.Contains(t, nestedGsubRuntimeErr.Traceback, "nested.lua:5")
+
+			// A stdlib callback invoking a host metamethod preserves the exact failing Lua line.
+			nestedMetaChunk, err := luascript.Compile("nested_meta.lua", []byte("local t = setmetatable({}, {__add = deepSingle})\nlocal function middle()\n\tt.tag = 7\n\treturn t + 1\nend\nlocal out = string.gsub(\"x\", \"x\", middle)\nreturn out\n"), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(nestedMetaChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var nestedMetaRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &nestedMetaRuntimeErr)
+			assert.Contains(t, nestedMetaRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, nestedMetaRuntimeErr.Traceback, "middle")
+			assert.Contains(t, nestedMetaRuntimeErr.Traceback, "nested_meta.lua:4")
+			assert.Contains(t, nestedMetaRuntimeErr.Traceback, "gsub")
+			assert.Contains(t, nestedMetaRuntimeErr.Traceback, "nested_meta.lua:6")
+
+			// Caught via pcall succeeds with false.
+			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			res, err := instance.Eval(caughtChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.NoError(t, err)
+			okVal, isBool := res.First().AsBool()
+			require.True(t, isBool)
+			assert.False(t, okVal)
+
+			// A <close> handler that succeeds preserves ErrNestingTooDeep.
+			closeOKChunk, err := luascript.Compile("close_ok.lua", []byte(`
+				local g <close> = setmetatable({}, { __close = function() end })
+				return deepSingle()
+			`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(closeOKChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+
+			// A <close> handler that raises a new error replaces ErrNestingTooDeep.
+			closeErrChunk, err := luascript.Compile("close_err.lua", []byte(`
+				local g <close> = setmetatable({}, { __close = function() error("close override") end })
+				return deepSingle()
+			`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(closeErrChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.Error(t, err)
+			require.NotErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var runtimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &runtimeErr)
+			assert.Contains(t, runtimeErr.Message, "close override")
+		})
+	}
+}
+
+func TestNilAndZeroHostCallGuardsDoNotPanic(t *testing.T) {
+	var nilCall *luascript.HostCall
+	assert.Nil(t, nilCall.Args())
+	assert.True(t, nilCall.Arg(0).IsNil())
+	_, err := nilCall.ArgInt(0)
+	require.Error(t, err)
+	_, err = nilCall.ArgString(0)
+	require.Error(t, err)
+	_, err = nilCall.ArgBool(0)
+	require.Error(t, err)
+	assert.NotPanics(t, func() {
+		nilCall.ChargeExecution(10)
+		nilCall.ChargeMemory(10)
+	})
+
+	zeroCall := luascript.HostCall{}
+	assert.NotPanics(t, func() {
+		zeroCall.ChargeExecution(10)
+		zeroCall.ChargeMemory(10)
+	})
+}
+
+func TestStrictTableSequentialAndOutOfOrderIntegerKeys(t *testing.T) {
+	strictVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	// Dense sequential array fast path.
+	denseChunk, err := luascript.Compile("dense.lua", []byte(`return {10, 20, 30, 40}`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err := strictVM.Eval(denseChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	items, ok := res.First().AsList()
+	require.True(t, ok)
+	require.Len(t, items, 4)
+	for i, want := range []int64{10, 20, 30, 40} {
+		got, isInt := items[i].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, want, got)
+	}
+
+	// Out-of-order integer keys that still form a dense 1..N sequence.
+	outOfOrderChunk, err := luascript.Compile("out_of_order.lua", []byte(`
+		local t = {}
+		t[3] = 30
+		t[1] = 10
+		t[2] = 20
+		t[4] = 40
+		return t
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	res, err = strictVM.Eval(outOfOrderChunk, luascript.CallOptions{})
+	require.NoError(t, err)
+	items, ok = res.First().AsList()
+	require.True(t, ok)
+	require.Len(t, items, 4)
+	for i, want := range []int64{10, 20, 30, 40} {
+		got, isInt := items[i].AsInt()
+		require.True(t, isInt)
+		assert.Equal(t, want, got)
+	}
+
+	// Sparse, mixed, and non-positive integer keys remain rejected.
+	for _, script := range []string{
+		`return {[1] = 10, [3] = 30}`,
+		`return {[2] = 20}`,
+		`return {10, a = 1}`,
+		`return {a = 1, [1] = 10}`,
+		`return {[0] = 1}`,
+	} {
+		chunk, compileErr := luascript.Compile("bad_strict.lua", []byte(script), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+		_, evalErr := strictVM.Eval(chunk, luascript.CallOptions{})
+		require.ErrorIs(t, evalErr, luascript.ErrUnsupportedValue, "script: %s", script)
+	}
 }

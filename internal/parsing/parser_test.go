@@ -1656,3 +1656,66 @@ func TestPowerOpRecordsOperatorTokenLocation(t *testing.T) {
 		t.Fatalf("expected '^' operator on line 2, got line %d", gotLine)
 	}
 }
+
+func TestFunctionParamListTrailingCommaRejected(t *testing.T) {
+	invalid := []string{
+		"function f(a,) end",
+		"function f(a, b,) end",
+		"local f = function(a, b,) end",
+		"function f(,) end",
+		"function f(...,) end",
+		"function f(...t,) end",
+	}
+	for _, src := range invalid {
+		t.Run("reject "+src, func(t *testing.T) {
+			if _, err := ParseChunk(scanner.New("test", []byte(src))); err == nil {
+				t.Fatalf("expected syntax error for %q, got nil", src)
+			}
+		})
+	}
+
+	valid := []string{
+		"function f() end",
+		"function f(...) end",
+		"function f(...t) end",
+		"function f(a) end",
+		"function f(a, ...) end",
+		"function f(a, ...t) end",
+		"local f = function(a, b, ...rest) end",
+	}
+	for _, src := range valid {
+		t.Run("accept "+src, func(t *testing.T) {
+			if _, err := ParseChunk(scanner.New("test", []byte(src))); err != nil {
+				t.Fatalf("unexpected error for %q: %v", src, err)
+			}
+		})
+	}
+}
+
+func TestLiteralParseErrorIncludesTokenLocation(t *testing.T) {
+	cases := []struct {
+		name     string
+		src      string
+		wantLine int
+		wantCol  int
+	}{
+		{"decimal escape in exp", "local a = 1\nlocal b = \"\\256\"", 2, 11},
+		{"unicode escape in exp", "local a = 1\nlocal b = \"\\u{80000000}\"", 2, 11},
+		{"decimal escape in string call arg", "local f\nf \"\\256\"", 2, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseChunk(scanner.New("test", []byte(tc.src)))
+			if err == nil {
+				t.Fatal("expected parse error")
+			}
+			parseErr, ok := err.(Error)
+			if !ok {
+				t.Fatalf("expected parsing.Error, got %T (%v)", err, err)
+			}
+			if parseErr.Got == nil || parseErr.Got.Line != tc.wantLine || parseErr.Got.Column != tc.wantCol {
+				t.Fatalf("got location %v, want %d:%d", parseErr.Got, tc.wantLine, tc.wantCol)
+			}
+		})
+	}
+}

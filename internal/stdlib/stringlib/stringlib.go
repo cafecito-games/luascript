@@ -81,7 +81,7 @@ func bytef(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	i, j := 1, 1
 	if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		ii, err := c.IntArg(1)
+		ii, err := intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +89,7 @@ func bytef(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		j = i
 	}
 	if c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		jj, err := c.IntArg(2)
+		jj, err := intArg(t, c, 2)
 		if err != nil {
 			return nil, err
 		}
@@ -114,6 +114,7 @@ func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	t.RequireBytes(len(vals))
 	buf := make([]byte, len(vals))
 	for i, v := range vals {
+		chargeStringConversionCPU(t, v)
 		x, ok := rt.ToInt(v)
 		if !ok {
 			t.ReleaseBytes(len(vals))
@@ -221,7 +222,7 @@ func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err != nil {
 		return nil, err
 	}
-	countArg, err := c.IntArg(1)
+	countArg, err := intArg(t, c, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -269,9 +270,15 @@ func rep(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var builder strings.Builder
 	builder.Grow(totalBytes)
 	builder.WriteString(s)
-	for i := 1; i < n; i++ {
-		builder.WriteString(separator)
-		builder.WriteString(s)
+	builder.WriteString(separator)
+	builder.WriteString(s)
+	for builder.Len() < totalBytes {
+		chunk := builder.String()[len(s):]
+		remaining := totalBytes - builder.Len()
+		if len(chunk) > remaining {
+			chunk = chunk[:remaining]
+		}
+		builder.WriteString(chunk)
 	}
 	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
@@ -285,13 +292,20 @@ func reverse(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	t.RequireCPU(uint64(len(s)/16 + 1))
-	t.RequireBytes(len(s))
-	sb := []byte(s)
-	l := len(s) - 1
-	for i := 0; 2*i <= l; i++ {
-		sb[i], sb[l-i] = sb[l-i], sb[i]
+	if len(s) <= 1 {
+		if c.Arg(0).Type() == rt.StringType {
+			return c.PushingNext1(t.Runtime, c.Arg(0)), nil
+		}
+		t.RequireBytes(len(s))
+		return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 	}
-	return c.PushingNext1(t.Runtime, rt.StringValue(string(sb))), nil
+	t.RequireBytes(len(s))
+	var builder strings.Builder
+	builder.Grow(len(s))
+	for i := len(s) - 1; i >= 0; i-- {
+		builder.WriteByte(s[i])
+	}
+	return c.PushingNext1(t.Runtime, rt.StringValue(builder.String())), nil
 }
 
 func sub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -302,14 +316,14 @@ func sub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err != nil {
 		return nil, err
 	}
-	ii, err := c.IntArg(1)
+	ii, err := intArg(t, c, 1)
 	if err != nil {
 		return nil, err
 	}
 	i := luastrings.StringNormPos(s, rt.ClampToInt(ii))
 	j := len(s)
 	if c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		jj, err := c.IntArg(2)
+		jj, err := intArg(t, c, 2)
 		if err != nil {
 			return nil, err
 		}

@@ -1,12 +1,17 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
 func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
@@ -25,7 +30,7 @@ func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
 		 "returns":["running",1,null]},
 		{"name":"healthy","args":[{"hp":80,"retreat":{"$mock":"retreat"}},{"retreat_hp":30}],
 		 "returns":["failure",1,null]},
-		{"name":"quota at callback","limits":{"execution_units":50},
+		{"name":"quota at callback","limits":{"execution_units":80},
 		 "args":[{"hp":20,"retreat":{"$mock":"retreat"}},{"retreat_hp":30,"opts":[true]}],
 		 "calls":[{"mock":"retreat","args":[20,null,[true]],"execution_units":100}],
 		 "error":"execution_limit_exceeded"}
@@ -39,7 +44,7 @@ func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
 	assert.Equal(t, "low HP", low.Name)
 	assert.GreaterOrEqual(t, low.Usage.ExecutionUnits, healthy.Usage.ExecutionUnits+150)
 	assert.GreaterOrEqual(t, low.Usage.MemoryBytes, healthy.Usage.MemoryBytes+1000)
-	assert.Equal(t, uint64(50), quota.Limits.ExecutionUnits)
+	assert.Equal(t, uint64(80), quota.Limits.ExecutionUnits)
 	require.NotNil(t, quota.Error)
 	assert.Equal(t, "execution_limit_exceeded", quota.Error.Code)
 }
@@ -387,4 +392,100 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.NotNil(t, nonCallableResult.Cases[0].Error)
 	assert.Equal(t, "runtime_error", nonCallableResult.Cases[0].Error.Code)
 	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[len(nonCallableResult.Cases[0].Diagnostics)-1].Code)
+}
+
+func TestFixturesReportRealErrorAfterCaughtInvalidMockArg(t *testing.T) {
+	t.Run("execution limit exceeded after caught invalid mock arg", func(t *testing.T) {
+		script := `return function(mock)
+			pcall(mock, function() end)
+			while true do end
+		end`
+		fixtures := `{"cases":[{"name":"quota after invalid mock","args":[{"$mock":"m"}],
+			"limits":{"execution_units":100},"returns":[1]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "execution_limit_exceeded", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for i, item := range entry.Diagnostics {
+			codes[i] = item.Code
+		}
+		assert.Contains(t, codes, "execution_limit_exceeded")
+		assert.Contains(t, codes, "unexpected_mock_call")
+	})
+
+	t.Run("runtime error after caught invalid mock arg", func(t *testing.T) {
+		script := `return function(mock)
+			pcall(mock, function() end)
+			error("real crash")
+		end`
+		fixtures := `{"cases":[{"name":"crash after invalid mock","args":[{"$mock":"m"}],"returns":[1]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "runtime_error", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for i, item := range entry.Diagnostics {
+			codes[i] = item.Code
+		}
+		assert.Contains(t, codes, "runtime_error")
+		assert.Contains(t, codes, "unexpected_mock_call")
+	})
+
+	t.Run("two caught invalid mock args do not duplicate diagnostics", func(t *testing.T) {
+		script := `return function(m, n)
+			pcall(m, function() end)
+			pcall(n, function() end)
+		end`
+		fixtures := `{"cases":[{"name":"two caught invalid mocks","args":[{"$mock":"m"},{"$mock":"n"}],"returns":[]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.Len(t, entry.Diagnostics, 1)
+		assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+	})
+}
+
+func TestFixturesRejectOversizedCasesInput(t *testing.T) {
+	payload := `{"cases":[{"name":"a","returns":[1]}]}`
+	cases, err := loadCasesWithLimit(strings.NewReader(payload), "-", luascript.DefaultLimits(), int64(len(payload)))
+	require.NoError(t, err)
+	require.Len(t, cases, 1)
+
+	_, err = loadCasesWithLimit(strings.NewReader(payload), "-", luascript.DefaultLimits(), int64(len(payload)-1))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+
+	// Trailing data past the size bound must also be rejected.
+	_, err = loadCasesWithLimit(strings.NewReader(payload+"  "), "-", luascript.DefaultLimits(), int64(len(payload)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+
+	// Malformed JSON on an open stdin pipe must fail immediately without waiting for EOF.
+	pipeReader, pipeWriter := io.Pipe()
+	defer func() {
+		_ = pipeWriter.Close()
+		_ = pipeReader.Close()
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, loadErr := loadCasesWithLimit(pipeReader, "-", luascript.DefaultLimits(), defaultMaxCasesBytes)
+		done <- loadErr
+	}()
+	_, writeErr := pipeWriter.Write([]byte("!"))
+	require.NoError(t, writeErr)
+	select {
+	case loadErr := <-done:
+		require.Error(t, loadErr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("loadCasesWithLimit blocked on malformed JSON while stdin remained open")
+	}
 }

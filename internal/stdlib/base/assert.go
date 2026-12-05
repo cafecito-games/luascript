@@ -19,6 +19,9 @@ func assert(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
+	if len(etc) > 0 {
+		t.RequireCPU(uint64(len(etc)))
+	}
 	t.Push1(next, arg)
 	t.Push(next, etc...)
 	return next, nil

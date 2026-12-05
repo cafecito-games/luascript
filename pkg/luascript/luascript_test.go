@@ -1,6 +1,7 @@
 package luascript_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -126,6 +127,56 @@ func TestNewVMAndReset(t *testing.T) {
 
 	_, err = instance.Call(nil, luascript.CallOptions{})
 	require.ErrorIs(t, err, luascript.ErrNilChunk)
+
+	// Copying an initialized VM by value must remain comparable and preserve Eval and Call results.
+	stored := *instance
+	if any(stored) != any(*instance) || stored != *instance {
+		t.Fatal("expected copied VM value to compare equal to original")
+	}
+	evalChunk, err := luascript.Compile("stored_eval.lua", []byte("return base + 40"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	evalRes, err := stored.Eval(evalChunk, luascript.CallOptions{
+		Globals: map[string]luascript.Value{"base": luascript.Int(2)},
+	})
+	require.NoError(t, err)
+	evalVal, ok := evalRes.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), evalVal)
+
+	callChunk, err := luascript.Compile("stored_call.lua", []byte("return function(x) return x + 1 end"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	callRes, err := stored.Call(callChunk, luascript.CallOptions{}, luascript.Int(41))
+	require.NoError(t, err)
+	callVal, ok := callRes.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(42), callVal)
+
+	// Resetting through a value copy updates the shared machine's limits used for env sizing.
+	tightVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 100,
+			MaxMemoryBytes:    70_000,
+		},
+	})
+	require.NoError(t, err)
+	copiedVM := *tightVM
+	require.NoError(t, copiedVM.Reset(luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 10_000,
+		MaxMemoryBytes:    70_000,
+	}))
+	oneChunk, err := luascript.Compile("one.lua", []byte("return 1"), luascript.CompileOptions{})
+	require.NoError(t, err)
+	manyGlobals := make(map[string]luascript.Value, 1_000)
+	for index := range 1_000 {
+		manyGlobals[fmt.Sprintf("g%04d", index)] = luascript.Int(int64(index))
+	}
+	resAfterReset, err := tightVM.Eval(oneChunk, luascript.CallOptions{Globals: manyGlobals})
+	require.NoError(t, err)
+	oneVal, ok := resAfterReset.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(1), oneVal)
 }
 
 func TestErrorFormatting(t *testing.T) {
@@ -155,4 +206,7 @@ func TestErrorFormatting(t *testing.T) {
 		Traceback: "in function leaf (retreat.lua:5)",
 	}
 	assert.Equal(t, "attempt to index nil\nin function leaf (retreat.lua:5)", runtimeErr.Error())
+
+	positional := &luascript.RuntimeError{"callback failed", ""}
+	assert.Equal(t, "callback failed", positional.Error())
 }
