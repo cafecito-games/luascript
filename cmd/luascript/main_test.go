@@ -334,3 +334,10 @@ func TestVersionFlagWithJSONAndExtraArgs(t *testing.T) {
 	assert.False(t, disabledReport.OK)
 	assert.Equal(t, "run", disabledReport.Command)
 }
+
+func TestRunPlainPrintsUnsupportedLuaType(t *testing.T) {
+	result := invokeCLI("", "run", "-e", "return function() end")
+	assert.Equal(t, 0, result.code)
+	assert.Empty(t, result.stderr)
+	assert.Equal(t, "function\n", result.stdout)
+}

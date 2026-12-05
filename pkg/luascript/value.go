@@ -25,6 +25,7 @@ const (
 	KindTable
 	KindList
 	KindFunc
+	KindUnsupported
 )
 
 // String returns the Lua-style name for the kind.
@@ -44,6 +45,8 @@ func (kind ValueKind) String() string {
 		return "table"
 	case KindFunc:
 		return "function"
+	case KindUnsupported:
+		return "unsupported"
 	default:
 		return "unknown"
 	}
@@ -75,7 +78,7 @@ func (call *HostCall) Arg(index int) Value {
 func (call *HostCall) ArgInt(index int) (int64, error) {
 	value := call.Arg(index)
 	if value.kind != KindInt {
-		return 0, fmt.Errorf("argument #%d: expected integer, got %s", index+1, value.kind)
+		return 0, fmt.Errorf("argument #%d: expected integer, got %s", index+1, value.typeName())
 	}
 	return int64(value.scalar), nil
 }
@@ -84,7 +87,7 @@ func (call *HostCall) ArgInt(index int) (int64, error) {
 func (call *HostCall) ArgString(index int) (string, error) {
 	value := call.Arg(index)
 	if value.kind != KindString {
-		return "", fmt.Errorf("argument #%d: expected string, got %s", index+1, value.kind)
+		return "", fmt.Errorf("argument #%d: expected string, got %s", index+1, value.typeName())
 	}
 	return value.text, nil
 }
@@ -93,7 +96,7 @@ func (call *HostCall) ArgString(index int) (string, error) {
 func (call *HostCall) ArgBool(index int) (bool, error) {
 	value := call.Arg(index)
 	if value.kind != KindBool {
-		return false, fmt.Errorf("argument #%d: expected boolean, got %s", index+1, value.kind)
+		return false, fmt.Errorf("argument #%d: expected boolean, got %s", index+1, value.typeName())
 	}
 	return value.scalar != 0, nil
 }
@@ -252,6 +255,22 @@ func (value Value) Kind() ValueKind {
 // IsNil reports whether the value is nil.
 func (value Value) IsNil() bool {
 	return value.kind == KindNil
+}
+
+// UnsupportedType returns the original Lua type name (such as "function") and
+// true when value is KindUnsupported.
+func (value Value) UnsupportedType() (string, bool) {
+	if value.kind != KindUnsupported {
+		return "", false
+	}
+	return value.text, true
+}
+
+func (value Value) typeName() string {
+	if value.kind == KindUnsupported && value.text != "" {
+		return value.text
+	}
+	return value.kind.String()
 }
 
 func (value Value) marshalsAsNil() bool {
@@ -525,7 +544,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			case 1:
 				converted, err := bridge.toRuntimeValue(results[0], 0)
 				if err != nil {
-					if errors.Is(err, ErrNestingTooDeep) && !isInsideProtectedCall(continuation) {
+					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
 						bridge.machine.MarkPendingReturnError(err)
 					}
 					return nil, err
@@ -540,7 +559,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 				for _, resultValue := range results {
 					converted, err := bridge.toRuntimeValue(resultValue, 0)
 					if err != nil {
-						if errors.Is(err, ErrNestingTooDeep) && !isInsideProtectedCall(continuation) {
+						if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
 							bridge.machine.MarkPendingReturnError(err)
 						}
 						return nil, err
@@ -553,6 +572,8 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, err
 			}
 		})
 		return rt.FunctionValue(goFunction), nil
+	case KindUnsupported:
+		return rt.NilValue, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
 	default:
 		return rt.NilValue, fmt.Errorf("unsupported value kind: %v", value.kind)
 	}
@@ -632,10 +653,11 @@ func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 		}
 		return decoder.looseTable(table, depth)
 	default:
+		typeName := value.TypeName()
 		if decoder.strict {
-			return Value{}, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+			return Value{}, fmt.Errorf("%w: %s", ErrUnsupportedValue, typeName)
 		}
-		return Nil(), nil
+		return Value{kind: KindUnsupported, text: typeName}, nil
 	}
 }
 

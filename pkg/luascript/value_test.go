@@ -1235,3 +1235,228 @@ func TestStrictTableSequentialAndOutOfOrderIntegerKeys(t *testing.T) {
 		require.ErrorIs(t, evalErr, luascript.ErrUnsupportedValue, "script: %s", script)
 	}
 }
+
+func TestNonStrictPreservesUnsupportedValueTypeIdentity(t *testing.T) {
+	t.Run("host callback distinguishes function from nil", func(t *testing.T) {
+		source := []byte(`
+			return function(ctx)
+				local okFn, errFn = ctx.state.set("counter", function() end)
+				local okNil, errNil = ctx.state.set("counter", nil)
+				return okFn, errFn, okNil, errNil
+			end
+		`)
+		chunk, err := luascript.Compile("state_set.lua", source, luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		state := map[string]int64{"counter": 42}
+		sawFunctionArg := false
+		sawNilArg := false
+		ctx := luascript.FrozenTable(map[string]luascript.Value{
+			"state": luascript.FrozenTable(map[string]luascript.Value{
+				"set": luascript.Func("state.set", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					key, keyErr := call.ArgString(0)
+					if keyErr != nil {
+						return nil, keyErr
+					}
+					val := call.Arg(1)
+					if val.IsNil() {
+						sawNilArg = true
+						delete(state, key)
+						return []luascript.Value{luascript.Bool(true), luascript.Nil()}, nil
+					}
+					if integer, ok := val.AsInt(); ok {
+						state[key] = integer
+						return []luascript.Value{luascript.Bool(true), luascript.Nil()}, nil
+					}
+					sawFunctionArg = true
+					assert.Equal(t, luascript.KindUnsupported, val.Kind())
+					assert.Equal(t, "unsupported", val.Kind().String())
+					luaType, isUnsupported := val.UnsupportedType()
+					assert.True(t, isUnsupported)
+					assert.Equal(t, "function", luaType)
+					assert.Equal(t, int64(42), state[key], "type mismatch must not clear existing state")
+					return []luascript.Value{luascript.Bool(false), luascript.String("type mismatch: " + luaType)}, nil
+				}),
+			}),
+		})
+
+		result, err := instance.Call(chunk, luascript.CallOptions{}, ctx)
+		require.NoError(t, err)
+		require.Len(t, result.Values, 4)
+
+		assert.True(t, sawFunctionArg)
+		assert.True(t, sawNilArg)
+		_, stillPresent := state["counter"]
+		assert.False(t, stillPresent, "explicit nil should clear existing state")
+
+		okFn, ok := result.Values[0].AsBool()
+		require.True(t, ok)
+		assert.False(t, okFn)
+		errFn, ok := result.Values[1].AsString()
+		require.True(t, ok)
+		assert.Equal(t, "type mismatch: function", errFn)
+		okNil, ok := result.Values[2].AsBool()
+		require.True(t, ok)
+		assert.True(t, okNil)
+		assert.True(t, result.Values[3].IsNil())
+	})
+
+	t.Run("typed Arg helpers report concrete Lua type for unsupported values", func(t *testing.T) {
+		chunk, err := luascript.Compile("typed_args.lua", []byte(`
+			local ok1, err1 = pcall(need_int, function() end)
+			local ok2, err2 = pcall(need_str, function() end)
+			local ok3, err3 = pcall(need_bool, function() end)
+			return ok1, err1, ok2, err2, ok3, err3
+		`), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		result, err := instance.Eval(chunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"need_int": luascript.Func("need_int", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					_, argErr := call.ArgInt(0)
+					return nil, argErr
+				}),
+				"need_str": luascript.Func("need_str", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					_, argErr := call.ArgString(0)
+					return nil, argErr
+				}),
+				"need_bool": luascript.Func("need_bool", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					_, argErr := call.ArgBool(0)
+					return nil, argErr
+				}),
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Values, 6)
+
+		for _, pair := range []struct {
+			okIndex  int
+			errIndex int
+			expected string
+		}{
+			{0, 1, "expected integer, got function"},
+			{2, 3, "expected string, got function"},
+			{4, 5, "expected boolean, got function"},
+		} {
+			okVal, ok := result.Values[pair.okIndex].AsBool()
+			require.True(t, ok)
+			assert.False(t, okVal)
+			errMsg, ok := result.Values[pair.errIndex].AsString()
+			require.True(t, ok)
+			assert.Contains(t, errMsg, pair.expected)
+		}
+	})
+
+	t.Run("Eval and nested tables preserve KindUnsupported and reject re-marshaling", func(t *testing.T) {
+		chunk, err := luascript.Compile("ret_fn.lua", []byte(`return function() end, { fn = function() end }`), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		result, err := instance.Eval(chunk, luascript.CallOptions{})
+		require.NoError(t, err)
+		require.Len(t, result.Values, 2)
+
+		fnVal := result.Values[0]
+		assert.False(t, fnVal.IsNil())
+		assert.Equal(t, luascript.KindUnsupported, fnVal.Kind())
+		luaType, ok := fnVal.UnsupportedType()
+		require.True(t, ok)
+		assert.Equal(t, "function", luaType)
+
+		fields, ok := result.Values[1].AsTable()
+		require.True(t, ok)
+		nestedFn := fields["fn"]
+		assert.False(t, nestedFn.IsNil())
+		assert.Equal(t, luascript.KindUnsupported, nestedFn.Kind())
+		nestedType, ok := nestedFn.UnsupportedType()
+		require.True(t, ok)
+		assert.Equal(t, "function", nestedType)
+
+		// Re-entering an unsupported Value into Lua is rejected instead of coercing to nil.
+		echoChunk, err := luascript.Compile("echo.lua", []byte(`return function(v) return v end`), luascript.CompileOptions{})
+		require.NoError(t, err)
+		_, callErr := instance.Call(echoChunk, luascript.CallOptions{}, fnVal)
+		require.ErrorIs(t, callErr, luascript.ErrUnsupportedValue)
+
+		noopChunk, err := luascript.Compile("noop.lua", []byte(`return 1`), luascript.CompileOptions{})
+		require.NoError(t, err)
+		_, globalErr := instance.Eval(noopChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{"bad": fnVal},
+		})
+		require.ErrorIs(t, globalErr, luascript.ErrUnsupportedValue)
+
+		// Returning an unsupported Value from a HostFunc preserves ErrUnsupportedValue.
+		hostEchoChunk, err := luascript.Compile("host_echo.lua", []byte(`return echo(function() end)`), luascript.CompileOptions{})
+		require.NoError(t, err)
+		_, hostErr := instance.Eval(hostEchoChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{
+				"echo": luascript.Func("echo", func(call *luascript.HostCall) ([]luascript.Value, error) {
+					return []luascript.Value{call.Arg(0)}, nil
+				}),
+			},
+		})
+		require.ErrorIs(t, hostErr, luascript.ErrUnsupportedValue)
+	})
+}
+
+func TestSharedTableDAGHostArgumentIsBounded(t *testing.T) {
+	source := []byte(`
+		return function(ctx)
+			local t = {}
+			for _ = 1, 12 do
+				t = { a = t, b = t, c = t, d = t }
+			end
+			ctx.query(t)
+		end
+	`)
+	chunk, err := luascript.Compile("dag_4x12.lua", source, luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	t.Run("non-strict VM hits quota before callback runs", func(t *testing.T) {
+		instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		called := false
+		ctx := luascript.FrozenTable(map[string]luascript.Value{
+			"query": luascript.Func("query", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				called = true
+				return nil, nil
+			}),
+		})
+
+		_, callErr := instance.Call(chunk, luascript.CallOptions{}, ctx)
+		require.Error(t, callErr)
+		assert.False(t, called)
+		assert.True(
+			t,
+			errors.Is(callErr, luascript.ErrMemoryLimitExceeded) || errors.Is(callErr, luascript.ErrExecutionLimitExceeded),
+			"expected quota error, got %v",
+			callErr,
+		)
+	})
+
+	t.Run("strict VM rejects shared table reference immediately", func(t *testing.T) {
+		instance, err := luascript.NewStrictVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		require.NoError(t, err)
+
+		called := false
+		ctx := luascript.FrozenTable(map[string]luascript.Value{
+			"query": luascript.Func("query", func(call *luascript.HostCall) ([]luascript.Value, error) {
+				called = true
+				return nil, nil
+			}),
+		})
+
+		_, callErr := instance.Call(chunk, luascript.CallOptions{}, ctx)
+		require.ErrorIs(t, callErr, luascript.ErrUnsupportedValue)
+		assert.False(t, called)
+	})
+}
