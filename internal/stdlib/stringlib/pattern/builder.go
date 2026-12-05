@@ -28,6 +28,13 @@ func (pb *patternBuilder) charge(bytes int) {
 	}
 }
 
+func (pb *patternBuilder) release(bytes uint64) {
+	if pb.releaseMem != nil && bytes > 0 {
+		pb.releaseMem(bytes)
+		pb.chargedMem -= bytes
+	}
+}
+
 func (pb *patternBuilder) releaseAll() {
 	if pb.releaseMem != nil && pb.chargedMem > 0 {
 		pb.releaseMem(pb.chargedMem)
@@ -77,12 +84,15 @@ func (pb *patternBuilder) back() {
 
 func (pb *patternBuilder) emit(item patternItem) {
 	if len(pb.items) == cap(pb.items) {
-		newCap := min(max(cap(pb.items)*2, 8), maxPatternSize)
-		deltaBytes := (newCap - cap(pb.items)) * int(unsafe.Sizeof(patternItem{}))
-		pb.charge(deltaBytes)
+		oldCap := cap(pb.items)
+		newCap := min(max(oldCap*2, 8), maxPatternSize)
+		oldBytes := oldCap * int(unsafe.Sizeof(patternItem{}))
+		newBytes := newCap * int(unsafe.Sizeof(patternItem{}))
+		pb.charge(newBytes)
 		grown := make([]patternItem, len(pb.items), newCap)
 		copy(grown, pb.items)
 		pb.items = grown
+		pb.release(uint64(oldBytes))
 	}
 	pb.items = append(pb.items, item)
 }

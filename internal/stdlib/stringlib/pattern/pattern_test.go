@@ -415,8 +415,8 @@ func TestBracketClassRangeStartingWithClosingBracket(t *testing.T) {
 }
 
 func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
-	var used uint64
-	const budget uint64 = 4096
+	var used, peak uint64
+	var budget uint64 = 4096
 	exceeded := errors.New("budget exceeded")
 
 	requireBytes := func(n int) uint64 {
@@ -424,6 +424,9 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 			panic(exceeded)
 		}
 		used += uint64(n)
+		if used > peak {
+			peak = used
+		}
 		return uint64(n)
 	}
 	releaseMem := func(n uint64) {
@@ -431,7 +434,7 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 	}
 
 	// Syntax error releases all incrementally charged bytes.
-	used = 0
+	used, peak = 0, 0
 	_, charged, err := NewWithMemory(strings.Repeat("a", 40)+"(", requireBytes, releaseMem)
 	if err == nil {
 		t.Fatal("expected syntax error")
@@ -441,7 +444,7 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 	}
 
 	// Oversized pattern stops before allocating past budget.
-	used = 0
+	used, peak = 0, 0
 	var panicked any
 	func() {
 		defer func() { panicked = recover() }()
@@ -450,7 +453,33 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 	if panicked != exceeded {
 		t.Fatalf("expected incremental budget panic, got %v (used=%d)", panicked, used)
 	}
-	if used > budget {
-		t.Fatalf("used %d exceeded budget %d", used, budget)
+	if peak > budget {
+		t.Fatalf("peak %d exceeded budget %d", peak, budget)
+	}
+
+	// Slice growth accounts for both old and new backing arrays during copy,
+	// then releases the old backing array so steady-state charge equals pat.MemSize().
+	budget = 112 * 1024
+	used, peak = 0, 0
+	panicked = nil
+	func() {
+		defer func() { panicked = recover() }()
+		_, _, _ = NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
+	}()
+	if panicked != exceeded {
+		t.Fatalf("expected transient copy peak to exceed 112 KiB budget, got %v (peak=%d)", panicked, peak)
+	}
+
+	budget = 256 * 1024
+	used, peak = 0, 0
+	pat, charged, err := NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charged != uint64(pat.MemSize()) || used != uint64(pat.MemSize()) {
+		t.Fatalf("steady-state charge mismatch: charged=%d used=%d memSize=%d", charged, used, pat.MemSize())
+	}
+	if peak <= used {
+		t.Fatalf("expected transient growth peak (%d) > steady-state (%d)", peak, used)
 	}
 }
