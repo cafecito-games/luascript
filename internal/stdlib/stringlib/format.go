@@ -170,6 +170,7 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			if argIndex >= len(values) {
 				return "", errNotEnoughValues
 			}
+			chargeStringConversionCPU(t, values[argIndex])
 			n, ok := rt.ToInt(values[argIndex])
 			if !ok {
 				return "", errors.New("invalid value for integer format")
@@ -191,15 +192,32 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			if argIndex >= len(values) {
 				return "", errNotEnoughValues
 			}
-			s, err := base.ToString(t, values[argIndex])
-			if err != nil {
-				return "", err
+			var s string
+			if strVal, ok := values[argIndex].TryString(); ok {
+				s = strVal
+			} else {
+				var err error
+				s, err = base.ToString(t, values[argIndex])
+				if err != nil {
+					return "", err
+				}
 			}
 			argIndex++
+			t.RequireCPU(uint64(len(s)/16 + 1))
+			if !hasModifiers {
+				if literalStart == 0 && i == 1 && len(format) == 2 {
+					return s, nil
+				}
+				tmpMem += t.RequireBytes(len(s))
+				out.WriteString(s)
+				break
+			}
+			if strings.IndexByte(s, 0) >= 0 {
+				return "", errors.New("string contains zeros")
+			}
 			if hasPrec && precision < len(s) {
 				s = s[:precision]
 			}
-			t.RequireCPU(uint64(len(s)/16 + 1))
 			padding := max(0, width-len(s))
 			tmpMem += t.RequireBytes(len(s) + padding)
 			if flagMinus {
@@ -227,6 +245,7 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			if argIndex >= len(values) {
 				return "", errNotEnoughValues
 			}
+			chargeStringConversionCPU(t, values[argIndex])
 			n, ok := rt.ToInt(values[argIndex])
 			if !ok {
 				return "", errors.New("invalid value for integer format")
@@ -266,11 +285,25 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			if argIndex >= len(values) {
 				return "", errNotEnoughValues
 			}
+			chargeStringConversionCPU(t, values[argIndex])
 			f, ok := rt.ToFloat(values[argIndex])
 			if !ok {
 				return "", errors.New("invalid value for float format")
 			}
 			argIndex++
+			if math.IsInf(f, 0) || math.IsNaN(f) {
+				formatted := formatNonFiniteFloat(f, spec, flagPlus, flagSpace)
+				padding := max(0, width-len(formatted))
+				tmpMem += t.RequireBytes(len(formatted) + padding)
+				if flagMinus {
+					out.WriteString(formatted)
+					writeSpaces(&out, padding)
+				} else {
+					writeSpaces(&out, padding)
+					out.WriteString(formatted)
+				}
+				break
+			}
 			goVerb := spec
 			if spec == 'a' || spec == 'A' {
 				goVerb += 'x' - 'a'
@@ -363,6 +396,38 @@ func buildPrintfSpec(
 	buf[n] = verb
 	n++
 	return string(buf[:n])
+}
+
+func formatNonFiniteFloat(f float64, spec byte, flagPlus, flagSpace bool) string {
+	uppercase := spec == 'A' || spec == 'E' || spec == 'F' || spec == 'G'
+	var word string
+	var sign string
+	if math.IsNaN(f) {
+		if uppercase {
+			word = "NAN"
+		} else {
+			word = "nan"
+		}
+		if flagPlus {
+			sign = "+"
+		} else if flagSpace {
+			sign = " "
+		}
+	} else {
+		if uppercase {
+			word = "INF"
+		} else {
+			word = "inf"
+		}
+		if f < 0 {
+			sign = "-"
+		} else if flagPlus {
+			sign = "+"
+		} else if flagSpace {
+			sign = " "
+		}
+	}
+	return sign + word
 }
 
 func writeSpaces(builder *strings.Builder, count int) {

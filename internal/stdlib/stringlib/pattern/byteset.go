@@ -24,15 +24,23 @@ func (s byteSet) contains(b byte) bool {
 	return s[b>>6]>>(b&0x3F)&1 != 0
 }
 
-// byte sets below are built with this function
 func byteRange(a, b byte) (s byteSet) {
 	if a > b {
 		return
 	}
-	for i := a; i < b; i++ {
-		s.add(i)
+	startWord := a >> 6
+	endWord := b >> 6
+	startMask := full64 << (a & 0x3F)
+	endMask := full64 >> (63 - (b & 0x3F))
+	if startWord == endWord {
+		s[startWord] = startMask & endMask
+		return
 	}
-	s.add(b)
+	s[startWord] = startMask
+	for word := startWord + 1; word < endWord; word++ {
+		s[word] = full64
+	}
+	s[endWord] = endMask
 	return
 }
 

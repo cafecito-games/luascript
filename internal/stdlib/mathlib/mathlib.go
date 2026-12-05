@@ -70,12 +70,6 @@ func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
 	return c.IntArg(index)
 }
 
-func numberArg(t *rt.Thread, c *rt.GoCont, index int) (int64, float64, rt.NumberType) {
-	value := c.Arg(index)
-	chargeStringConversionCPU(t, value)
-	return rt.ToNumber(value)
-}
-
 // integralFloatValue converts an integral float64 into an integer Value when it
 // fits losslessly in int64, guarded explicitly so 2.0^63 stays a float on both
 // ARM64 and x86-64.
@@ -94,18 +88,18 @@ func abs(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	n, f, numberType := numberArg(t, c, 0)
-	switch numberType {
-	case rt.IsInt:
+	if n, ok := c.Arg(0).TryInt(); ok {
 		if n < 0 {
 			n = -n
 		}
 		t.Push1(next, rt.IntValue(n))
-	case rt.IsFloat:
-		t.Push1(next, rt.FloatValue(math.Abs(f)))
-	default:
-		return nil, errors.New("#1 must be a number")
+		return next, nil
 	}
+	f, err := floatArg(t, c, 0)
+	if err != nil {
+		return nil, err
+	}
+	t.Push1(next, rt.FloatValue(math.Abs(f)))
 	return next, nil
 }
 
@@ -189,7 +183,7 @@ func deg(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err != nil {
 		return nil, err
 	}
-	y := rt.FloatValue(x * 180 / math.Pi)
+	y := rt.FloatValue(x * (180 / math.Pi))
 	return c.PushingNext1(t.Runtime, y), nil
 }
 
@@ -348,7 +342,7 @@ func rad(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err != nil {
 		return nil, err
 	}
-	y := rt.FloatValue(x * math.Pi / 180)
+	y := rt.FloatValue(x * (math.Pi / 180))
 	return c.PushingNext1(t.Runtime, y), nil
 }
 

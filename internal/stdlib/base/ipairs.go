@@ -7,7 +7,7 @@ func ipairsIteratorF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	coll := c.Arg(0)
-	n, err := c.IntArg(1)
+	n, err := intArg(t, c, 1)
 	if err != nil {
 		return nil, err
 	}

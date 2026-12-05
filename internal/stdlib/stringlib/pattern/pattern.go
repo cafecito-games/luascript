@@ -19,14 +19,38 @@ type Pattern struct {
 // New returns a new Pattern built from the given string (or an error if it is
 // not a valid pattern string). A leading '^' is interpreted as a start anchor.
 func New(ptn string) (*Pattern, error) {
-	pb := &patternBuilder{ptn: ptn, allowStartAnchor: true}
+	pat, _, err := NewWithMemory(ptn, nil, nil)
+	return pat, err
+}
+
+// NewWithMemory compiles ptn while charging memory incrementally before slice
+// growth and releasing any charged memory if compilation fails.
+func NewWithMemory(ptn string, requireBytes func(int) uint64, releaseMem func(uint64)) (*Pattern, uint64, error) {
+	pb := &patternBuilder{
+		ptn:              ptn,
+		allowStartAnchor: true,
+		requireBytes:     requireBytes,
+		releaseMem:       releaseMem,
+	}
 	return pb.getPattern()
 }
 
 // NewUnanchored returns a new Pattern where a leading '^' is treated as a
 // literal character rather than a start anchor (as required by string.gmatch).
 func NewUnanchored(ptn string) (*Pattern, error) {
-	pb := &patternBuilder{ptn: ptn, allowStartAnchor: false}
+	pat, _, err := NewUnanchoredWithMemory(ptn, nil, nil)
+	return pat, err
+}
+
+// NewUnanchoredWithMemory compiles an unanchored pattern while charging memory
+// incrementally before slice growth and releasing any charged memory on error.
+func NewUnanchoredWithMemory(ptn string, requireBytes func(int) uint64, releaseMem func(uint64)) (*Pattern, uint64, error) {
+	pb := &patternBuilder{
+		ptn:              ptn,
+		allowStartAnchor: false,
+		requireBytes:     requireBytes,
+		releaseMem:       releaseMem,
+	}
 	return pb.getPattern()
 }
 

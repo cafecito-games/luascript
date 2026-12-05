@@ -19,7 +19,7 @@ func next(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		return nil, err
 	}
 	next := c.Next()
-	nk, nv, ok := tbl.Next(k)
+	nk, nv, ok := t.TableNext(tbl, k)
 	if !ok {
 		return nil, errors.New("invalid key for 'next'")
 	}

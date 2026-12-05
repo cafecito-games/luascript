@@ -22,7 +22,7 @@ type Bundle struct {
 // The resulting BaseEnv is frozen and can be shared safely across fresh per-call
 // environments via an __index metatable.
 func NewBundle(r *rt.Runtime) *Bundle {
-	baseEnv := rt.NewTable()
+	baseEnv := r.NewTable()
 	base.Load(r, baseEnv)
 
 	mathTable := mathlib.Load(r)
