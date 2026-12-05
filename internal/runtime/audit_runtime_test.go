@@ -266,7 +266,42 @@ func TestPcallUnwindReleasesLuaAndGoContinuations(t *testing.T) {
 	require.NoError(t, Call(mt, FunctionValue(closeErrChunk), nil, closeTerm))
 	assert.Equal(t, BoolValue(false), closeTerm.Get(0))
 	assert.Contains(t, closeTerm.Get(1).AsString(), "#2 must be an integer")
+
+	// Verify custom Cont wrapper passed as nested Call result continuation stops unwinding.
+	wrapperErr := r.NewGoFunction(func(_ *Thread, _ *GoCont) (Cont, error) {
+		return nil, NewError(StringValue("wrapped_boom"))
+	}, "wrapped_fail", 0, false, NoYieldAcross)
+	SolemnlyDeclareCompliance(
+		ComplyCpuSafe|ComplyMemSafe,
+		wrapperErr,
+		r.SetEnvGoFunc(env, "host_wrapped_call", func(t *Thread, c *GoCont) (Cont, error) {
+			w := &customContWrapper{next: c.Next()}
+			if callErr := Call(t, FunctionValue(wrapperErr), nil, w); callErr != nil {
+				return c.PushingNext1(t.Runtime, IntValue(42)), nil
+			}
+			return c.Next(), nil
+		}, 0, false, NoYieldAcross),
+	)
+	wrapCallerChunk, err := r.CompileAndLoadLuaChunk("wrapped_caller", []byte(`
+		local n = host_wrapped_call()
+		return n + 1
+	`), TableValue(env))
+	require.NoError(t, err)
+	wrapTerm := NewTerminationWith(nil, 1, false)
+	require.NoError(t, Call(mt, FunctionValue(wrapCallerChunk), nil, wrapTerm))
+	assert.Equal(t, IntValue(43), wrapTerm.Get(0))
 }
+
+type customContWrapper struct {
+	next Cont
+}
+
+func (w *customContWrapper) Next() Cont                        { return w.next }
+func (w *customContWrapper) Parent() Cont                      { return w.next }
+func (w *customContWrapper) DebugInfo() *DebugInfo             { return nil }
+func (w *customContWrapper) Push(*Runtime, Value)              {}
+func (w *customContWrapper) PushEtc(*Runtime, []Value)         {}
+func (w *customContWrapper) RunInThread(*Thread) (Cont, error) { return w.next, nil }
 
 func TestPushEtcShortCircuitsAndMetersVarargs(t *testing.T) {
 	r := New(io.Discard)
@@ -1214,6 +1249,23 @@ func TestPushContextZeroAllocations(t *testing.T) {
 	r.PopContext()
 	assert.True(t, r.Due())
 	r.PopContext()
+
+	// Spilling past the 4-element inline parentBuf must clear parentBuf so discarded
+	// message handlers are not retained after contexts pop.
+	handler := r.NewGoFunction(func(_ *Thread, c *GoCont) (Cont, error) {
+		return c.Next(), nil
+	}, "msg_handler", 1, false, NoYieldAcross)
+	r.ResetRoot(RuntimeResources{}, 0)
+	r.PushContext(RuntimeContextDef{MessageHandler: handler})
+	for range 4 {
+		r.PushContext(RuntimeContextDef{})
+	}
+	for range 5 {
+		r.PopContext()
+	}
+	for i := range r.parentBuf {
+		assert.Nil(t, r.parentBuf[i].messageHandler, "parentBuf[%d] must not retain discarded messageHandler", i)
+	}
 }
 
 func TestSlotCacheDeterminismAcrossCalls(t *testing.T) {

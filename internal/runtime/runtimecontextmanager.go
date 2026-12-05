@@ -288,6 +288,7 @@ func fastLimit(hardLimit uint64, stopLevel StopLevel) uint64 {
 func (m *runtimeContextManager) initRoot() {
 	m.detachAllViews()
 	clear(m.parents)
+	clear(m.parentBuf[:])
 	m.parents = m.parentBuf[:0]
 	m.nextFrameID++
 	m.contextFrame = contextFrame{
@@ -309,6 +310,7 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	}
 	m.detachAllViews()
 	clear(m.parents)
+	clear(m.parentBuf[:])
 	if m.parents != nil {
 		m.parents = m.parents[:0]
 	} else {
@@ -391,7 +393,11 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	if m.parents == nil {
 		m.parents = m.parentBuf[:0]
 	}
+	spillingInline := len(m.parents) == len(m.parentBuf) && cap(m.parents) == len(m.parentBuf)
 	m.parents = append(m.parents, m.contextFrame)
+	if spillingInline {
+		clear(m.parentBuf[:])
+	}
 	m.nextFrameID++
 	m.id = m.nextFrameID
 	m.view = nil

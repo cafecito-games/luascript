@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"reflect"
 	"unsafe"
 )
 
@@ -156,7 +157,8 @@ func sameCont(a, b Cont) bool {
 		y, ok := b.(*messageHandlerCont)
 		return ok && x == y
 	default:
-		return false
+		ta := reflect.TypeOf(a)
+		return ta == reflect.TypeOf(b) && ta.Comparable() && a == b
 	}
 }
 
