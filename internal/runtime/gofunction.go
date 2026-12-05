@@ -14,7 +14,6 @@ type GoFunction struct {
 	safetyFlags ComplianceFlags
 	name        string
 	nArgs       int
-	frameMem    uint64
 	hasEtc      bool
 
 	noYieldAcross bool
@@ -72,11 +71,10 @@ var _ Callable = (*GoFunction)(nil)
 // creation within quota contexts, use the method (*Runtime).NewGoFunction.
 func NewGoFunction(f GoFunctionFunc, name string, nArgs int, hasEtc bool, opts ...GoFunctionOption) *GoFunction {
 	gof := &GoFunction{
-		f:        f,
-		name:     name,
-		nArgs:    nArgs,
-		frameMem: goFrameMemBytes(nArgs),
-		hasEtc:   hasEtc,
+		f:      f,
+		name:   name,
+		nArgs:  nArgs,
+		hasEtc: hasEtc,
 	}
 	for _, opt := range opts {
 		opt(gof)

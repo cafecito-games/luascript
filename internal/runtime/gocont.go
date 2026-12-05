@@ -20,7 +20,7 @@ var _ Cont = (*GoCont)(nil)
 
 // NewGoCont returns a new pointer to GoCont for the given GoFunction and Cont.
 func NewGoCont(t *Thread, f *GoFunction, next Cont) *GoCont {
-	t.RequireMem(f.frameMem)
+	t.RequireMem(goFrameMemBytes(f.nArgs))
 	var args, etc []Value
 	if f.nArgs > 0 {
 		args = t.argsPool.get(f.nArgs)
@@ -132,7 +132,7 @@ func (c *GoCont) release(r *Runtime) {
 	if c.GoFunction == nil {
 		return
 	}
-	releaseMem := c.frameMem
+	releaseMem := goFrameMemBytes(c.GoFunction.nArgs)
 	if c.args != nil {
 		r.argsPool.release(c.args)
 	}

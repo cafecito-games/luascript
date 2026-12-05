@@ -104,3 +104,28 @@ func TestHardStopTerminatesRunLoopAtFlushPoint(t *testing.T) {
 	require.Error(t, callErr)
 	assert.Equal(t, StatusKilled, ctx.Status())
 }
+
+func TestAllocatedMemUnchangedByKilledChildPop(t *testing.T) {
+	var manager runtimeContextManager
+	manager.PushContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Memory: 100},
+	})
+	manager.RequireMem(10)
+	assert.Equal(t, uint64(10), manager.AllocatedMem())
+
+	manager.PushContext(RuntimeContextDef{})
+	manager.RequireMem(20)
+	parent := manager.Parent()
+	require.NotNil(t, parent)
+	func() {
+		defer func() {
+			require.NotNil(t, recover())
+		}()
+		parent.SetStopLevel(HardStop)
+	}()
+
+	popped := manager.PopContext()
+	require.NotNil(t, popped)
+	assert.Equal(t, uint64(30), manager.UsedResources().Memory)
+	assert.Equal(t, uint64(10), manager.AllocatedMem())
+}

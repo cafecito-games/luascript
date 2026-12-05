@@ -17,6 +17,7 @@ type contextFrame struct {
 	usedResources    RuntimeResources
 	renewedResources RuntimeResources
 	releasedMem      uint64
+	killedMemOffset  uint64
 
 	requiredFlags ComplianceFlags
 
@@ -102,6 +103,14 @@ func totalUsed(
 	}
 }
 
+func allocatedMemFromFrame(usedMem, releasedMem, killedMemOffset uint64) uint64 {
+	var netUsed uint64
+	if usedMem > killedMemOffset {
+		netUsed = usedMem - killedMemOffset
+	}
+	return saturatingAdd(netUsed, releasedMem)
+}
+
 func snapshotFromFrame(f *contextFrame, parent *contextSnapshot) contextSnapshot {
 	var used RuntimeResources
 	if f.trackCpu {
@@ -115,7 +124,7 @@ func snapshotFromFrame(f *contextFrame, parent *contextSnapshot) contextSnapshot
 		softLimits:       f.softLimits,
 		usedResources:    used,
 		renewedResources: f.renewedResources,
-		allocatedMem:     saturatingAdd(used.Memory, f.releasedMem),
+		allocatedMem:     allocatedMemFromFrame(used.Memory, f.releasedMem, f.killedMemOffset),
 		requiredFlags:    f.requiredFlags,
 		status:           f.status,
 		termKind:         f.termErr.kind,
@@ -522,7 +531,7 @@ func (m *runtimeContextManager) AllocatedMem() uint64 {
 	if !m.trackMem {
 		return 0
 	}
-	return saturatingAdd(m.usedResources.Memory, m.releasedMem)
+	return allocatedMemFromFrame(m.usedResources.Memory, m.releasedMem, m.killedMemOffset)
 }
 
 // RenewResources rolls the active window's used CPU and memory into
@@ -633,6 +642,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.usedResources = RuntimeResources{}
 	m.renewedResources = RuntimeResources{}
 	m.releasedMem = 0
+	m.killedMemOffset = 0
 	m.requiredFlags |= ctx.RequiredFlags
 
 	if ctx.HardLimits.Cpu > 0 {
@@ -707,7 +717,9 @@ func (m *runtimeContextManager) recordKilledUsage(used RuntimeResources) {
 		if memUsed < m.usedResources.Memory {
 			memUsed = ^uint64(0)
 		}
+		delta := memUsed - m.usedResources.Memory
 		m.usedResources.Memory = memUsed
+		m.killedMemOffset = saturatingAdd(m.killedMemOffset, delta)
 		m.memFastLimit = memUsed
 	}
 }
@@ -769,6 +781,7 @@ func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 	if !m.trackMem {
 		m.usedResources.Memory = 0
 		m.releasedMem = 0
+		m.killedMemOffset = 0
 		m.memFastLimit = ^uint64(0)
 		return
 	}
