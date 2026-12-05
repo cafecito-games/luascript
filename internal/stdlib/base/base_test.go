@@ -487,7 +487,7 @@ func TestToStringLargeNameRespectsMemoryQuotaAndBaseEnvID(t *testing.T) {
 	require.True(t, validID)
 	assert.True(t, okID)
 
-	// Large __name must hit memory quota before allocating the formatted string.
+	// Large __name must hit memory quota via tight lower-bound pre-charging.
 	chunk, err := luascript.Compile("large_name.lua", []byte(`
 		local name = string.rep("x", 18000)
 		local obj = setmetatable({}, { __name = name })

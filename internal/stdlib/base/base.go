@@ -79,8 +79,11 @@ func ToString(t *rt.Thread, v rt.Value) (string, error) {
 		if v.Type() == rt.TableType || v.Type() == rt.UserDataType {
 			if nameStr, ok := rt.RawGet(meta, nameMetaName).TryString(); ok {
 				t.RequireCPU(uint64(len(nameStr)/64 + 1))
-				// Output is "%s: 0x%x" (at least len(nameStr)+5 bytes); charge the
-				// lower bound before v.ToString() allocates, then top up to len(s).
+				// Output is "%s: 0x%x" (len(nameStr)+5 to len(nameStr)+20 bytes).
+				// Pre-charge the tight lower bound before v.ToString() so huge
+				// __name values fail without allocating while valid results that
+				// fit in the remaining quota are never rejected by over-reservation,
+				// then charge the remaining hex-ID suffix bytes (at most 15 bytes).
 				minBytes := len(nameStr) + 5
 				t.RequireBytes(minBytes)
 				s, _ := v.ToString()
