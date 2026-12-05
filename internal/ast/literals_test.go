@@ -79,10 +79,10 @@ func TestNewStringFastAndEscapedPaths(t *testing.T) {
 		literal string
 		substr  string
 	}{
-		{`"\256"`, `decimal escape sequence out of range near '\256'`},
-		{`"\999"`, `decimal escape sequence out of range near '\999'`},
-		{`"\u{80000000}"`, `unicode escape sequence out of range near '\u{80000000}'`},
-		{`"\u{100000000000000000}"`, `unicode escape sequence out of range near '\u{100000000000000000}'`},
+		{`"\256"`, "decimal escape too large"},
+		{`"\999"`, "decimal escape too large"},
+		{`"\u{80000000}"`, "UTF-8 value too large"},
+		{`"\u{100000000000000000}"`, "UTF-8 value too large"},
 	}
 	for _, tc := range errCases {
 		_, err := NewString(&token.Token{Type: token.STRING, Lit: []byte(tc.literal)})

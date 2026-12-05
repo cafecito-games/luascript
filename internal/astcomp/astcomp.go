@@ -32,8 +32,15 @@ func CompileLuaChunk(source string, s ast.BlockStat) (kidx uint, consts []ir.Con
 	return kidx, kp.Constants(), nil
 }
 
+type blockFrame struct {
+	laterLabels map[ir.Name]int
+	segLocals   []string
+	curSeg      int
+}
+
 type compiler struct {
 	*ir.CodeBuilder
+	blocks []blockFrame
 }
 
 func (c *compiler) NewChild(name string) *compiler {

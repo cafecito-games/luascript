@@ -55,9 +55,13 @@ func scanToken(l *Scanner) stateFn {
 			l.emit(token.EOF)
 			return nil
 		default:
-			return l.errorf(token.INVALID, "illegal character")
+			return l.errorMsgToken(token.INVALID, "illegal character")
 		}
-		l.emit(sgType[string(l.lit())])
+		tp, ok := sgType[string(l.lit())]
+		if !ok {
+			return l.errorMsgToken(token.INVALID, "illegal character")
+		}
+		l.emit(tp)
 	}
 	return scanToken
 }
@@ -105,7 +109,7 @@ func scanLong(comment bool) stateFn {
 					l.ignore()
 					return scanShortComment
 				}
-				return l.errorf(token.INVALID, "expected opening long bracket")
+				return l.errorMsgToken(token.INVALID, "expected opening long bracket")
 			}
 		}
 		closeLevel := -1
@@ -129,7 +133,10 @@ func scanLong(comment bool) stateFn {
 					closeLevel++
 				}
 			case -1:
-				return l.errorf(token.UNFINISHED, "illegal <eof> in long bracket of level %d", level)
+				if comment {
+					return l.errorToken(token.UNFINISHED, l.pos, formatStartLine("unfinished long comment (starting at line ", l.start.Line))
+				}
+				return l.errorToken(token.UNFINISHED, l.pos, formatStartLine("unfinished long string (starting at line ", l.start.Line))
 			default:
 				closeLevel = -1
 			}
@@ -148,19 +155,19 @@ func scanShortString(q rune) stateFn {
 				switch c := l.next(); {
 				case c == 'x':
 					if accept(l, isHex, 2) != 2 {
-						return l.errorf(token.INVALID, `\x must be followed by 2 hex digits`)
+						return l.errorMsgToken(token.INVALID, `\x must be followed by 2 hex digits`)
 					}
 				case isDec(c):
 					accept(l, isDec, 2)
 				case c == 'u':
 					if l.next() != '{' {
-						return l.errorf(token.INVALID, `\u must be followed by '{'`)
+						return l.errorMsgToken(token.INVALID, `\u must be followed by '{'`)
 					}
 					if accept(l, isHex, -1) == 0 {
-						return l.errorf(token.INVALID, "at least 1 hex digit required")
+						return l.errorMsgToken(token.INVALID, "at least 1 hex digit required")
 					}
 					if l.next() != '}' {
-						return l.errorf(token.INVALID, "missing '}'")
+						return l.errorMsgToken(token.INVALID, "missing '}'")
 					}
 				case c == 'z':
 					accept(l, isSpace, -1)
@@ -171,13 +178,13 @@ func scanShortString(q rune) stateFn {
 					case 'a', 'b', 'f', 'n', 'r', 't', 'v', '"', '\'', '\\':
 						break
 					default:
-						return l.errorf(token.INVALID, "illegal escaped character")
+						return l.errorMsgToken(token.INVALID, "illegal escaped character")
 					}
 				}
 			case '\n', '\r':
-				return l.errorf(token.INVALID, "illegal new line in string literal")
+				return l.errorMsgToken(token.INVALID, "illegal new line in string literal")
 			case -1:
-				return l.errorf(token.INVALID, "illegal <eof> in string literal")
+				return l.errorMsgToken(token.INVALID, "illegal <eof> in string literal")
 			}
 		}
 	}
@@ -209,7 +216,7 @@ func scanNumber(l *Scanner) stateFn {
 		dcount += accept(l, isDigit, -1)
 	}
 	if dcount == 0 {
-		return l.errorf(token.INVALID, "no digits in mantissa")
+		return l.errorMsgToken(token.INVALID, "no digits in mantissa")
 	}
 	return scanExp(l, isDigit, exp, tp)
 }
@@ -218,13 +225,13 @@ func scanExp(l *Scanner, isDigit func(rune) bool, exp string, tp token.Type) sta
 	if l.accept(exp) {
 		l.accept("+-")
 		if accept(l, isDec, -1) == 0 {
-			return l.errorf(token.INVALID, "digit required after exponent")
+			return l.errorMsgToken(token.INVALID, "digit required after exponent")
 		}
 	}
 	l.emit(tp)
 	if isAlpha(l.peek()) {
 		l.next()
-		return l.errorf(token.INVALID, "illegal character following number")
+		return l.errorMsgToken(token.INVALID, "illegal character following number")
 	}
 	return scanToken
 }

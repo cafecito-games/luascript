@@ -3,9 +3,10 @@ package parsing
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/cafecito-games/luascript/internal/ast"
-	"github.com/cafecito-games/luascript/internal/luastrings"
 	"github.com/cafecito-games/luascript/internal/ops"
 	"github.com/cafecito-games/luascript/internal/token"
 )
@@ -42,11 +43,15 @@ type Scanner interface {
 	ErrorMsg() string
 }
 
+const maxNearTokenBytes = 60
+
 type Error struct {
 	Got      *token.Token
 	Expected string
 	// Message, when set, replaces the "expected ..." text.
 	Message string
+	// Opening, when set, is the opening construct token for a missing closer.
+	Opening *token.Token
 }
 
 func (e Error) Error() string {
@@ -61,19 +66,57 @@ func (e Error) Description() string {
 	} else if e.Got.Type == token.INVALID {
 		expected = "invalid token: " + expected
 	} else if e.Got.Type == token.UNFINISHED {
-		expected = "unexpected <eof>"
+		if expected == "" {
+			expected = "unexpected <eof>"
+		}
 	} else if expected == "" {
 		expected = "unexpected symbol"
+	} else if e.Opening != nil && e.Opening.Line != e.Got.Line {
+		expected = fmt.Sprintf("expected %s (to close '%s' at line %d)", expected, string(e.Opening.Lit), e.Opening.Line)
 	} else {
 		expected = "expected " + expected
 	}
-	var tok string
-	if e.Got.Type == token.EOF {
-		tok = "<eof>"
-	} else {
-		tok = luastrings.Quote(string(e.Got.Lit), '\'')
+	return fmt.Sprintf("%s near %s", expected, formatNearToken(e.Got))
+}
+
+func formatNearToken(tok *token.Token) string {
+	if tok.Type == token.EOF || tok.Type == token.UNFINISHED {
+		return "<eof>"
 	}
-	return fmt.Sprintf("%s near %s", expected, tok)
+	raw := tok.Lit
+	truncated := false
+	if len(raw) > maxNearTokenBytes {
+		cut := maxNearTokenBytes
+		for cut > 0 && !utf8.RuneStart(raw[cut]) {
+			cut--
+		}
+		raw = raw[:cut]
+		truncated = true
+	}
+	var out strings.Builder
+	out.Grow(len(raw) + 5)
+	out.WriteByte('\'')
+	for _, b := range raw {
+		switch b {
+		case '\n':
+			out.WriteString(`\n`)
+		case '\r':
+			out.WriteString(`\r`)
+		case '\t':
+			out.WriteString(`\t`)
+		default:
+			if b < 0x20 || b == 0x7f {
+				fmt.Fprintf(&out, `\x%02x`, b)
+			} else {
+				out.WriteByte(b)
+			}
+		}
+	}
+	if truncated {
+		out.WriteString("...")
+	}
+	out.WriteByte('\'')
+	return out.String()
 }
 
 // ParseExp takes in a function that returns tokens and builds an ExpNode for it
@@ -119,7 +162,7 @@ func ParseChunk(scanner Scanner) (stat ast.BlockStat, err error) {
 // Scan returns the next token.
 func (p *Parser) Scan() *token.Token {
 	tok := p.scanner.Scan()
-	if tok.Type == token.INVALID {
+	if tok.Type == token.INVALID || tok.Type == token.UNFINISHED {
 		panic(Error{Got: tok, Expected: p.scanner.ErrorMsg()})
 	}
 	return tok
@@ -138,17 +181,17 @@ func (p *Parser) Stat(t *token.Token) (ast.Stat, *token.Token) {
 		return ast.NewGotoStat(t, ast.NewName(dest)), p.Scan()
 	case token.KwDo:
 		stat, closer := p.Block(p.Scan())
-		expectType(closer, token.KwEnd, "'end'")
+		expectClose(closer, token.KwEnd, "'end'", t)
 		return stat, p.Scan()
 	case token.KwWhile:
 		cond, doTok := p.Exp(p.Scan())
 		expectType(doTok, token.KwDo, "'do'")
 		body, endTok := p.Block(p.Scan())
-		expectType(endTok, token.KwEnd, "'end'")
+		expectClose(endTok, token.KwEnd, "'end'", t)
 		return ast.NewWhileStat(t, endTok, cond, body), p.Scan()
 	case token.KwRepeat:
 		body, untilTok := p.Block(p.Scan())
-		expectType(untilTok, token.KwUntil, "'until'")
+		expectClose(untilTok, token.KwUntil, "'until'", t)
 		cond, next := p.Exp(p.Scan())
 		return ast.NewRepeatStat(t, body, cond), next
 	case token.KwIf:
@@ -209,7 +252,7 @@ func (p *Parser) prefixExpStat(exp ast.ExpNode, t *token.Token, parenthesized bo
 			if v, ok := pexp.(ast.Var); ok && !itemParenthesized {
 				vars = append(vars, v)
 			} else {
-				tokenError(t, "expected variable")
+				tokenError(t, "variable")
 			}
 		}
 		expectType(t, token.SgAssign, "'='")
@@ -239,11 +282,11 @@ func (p *Parser) If(t *token.Token) (ast.IfStat, *token.Token) {
 			return ifStat, p.Scan()
 		case token.KwElse:
 			elseBlock, elseTok := p.Block(p.Scan())
-			expectType(elseTok, token.KwEnd, "'end'")
+			expectClose(elseTok, token.KwEnd, "'end'", t)
 			ifStat = ifStat.WithElse(endTok, elseBlock)
 			return ifStat, p.Scan()
 		default:
-			tokenError(endTok, "'elseif' or 'end' or 'else'")
+			expectClose(endTok, token.KwEnd, "'end'", t)
 		}
 	}
 }
@@ -264,7 +307,7 @@ func (p *Parser) For(t *token.Token) (ast.Stat, *token.Token) {
 		}
 		expectType(nextTok, token.KwDo, "'do'")
 		body, endTok := p.Block(p.Scan())
-		expectType(endTok, token.KwEnd, "'end'")
+		expectClose(endTok, token.KwEnd, "'end'", t)
 		forStat := ast.NewForStat(t, endTok, name, params, body)
 		return forStat, p.Scan()
 	}
@@ -287,7 +330,7 @@ func (p *Parser) For(t *token.Token) (ast.Stat, *token.Token) {
 	}
 	expectType(nextTok, token.KwDo, "'do'")
 	body, endTok := p.Block(p.Scan())
-	expectType(endTok, token.KwEnd, "'end'")
+	expectClose(endTok, token.KwEnd, "'end'", t)
 	forInStat := ast.NewForInStat(t, endTok, names, params, body)
 	return forInStat, p.Scan()
 
@@ -298,8 +341,9 @@ func (p *Parser) For(t *token.Token) (ast.Stat, *token.Token) {
 func (p *Parser) Local(*token.Token) (ast.Stat, *token.Token) {
 	t := p.Scan()
 	if t.Type == token.KwFunction {
+		funcTok := t
 		name, t := p.Name(p.Scan())
-		fx, t := p.FunctionDef(t)
+		fx, t := p.functionDef(funcTok, t)
 		return ast.NewLocalFunctionStat(name, fx), t
 	}
 	// local [<attrib>] namelist ['=' explist]
@@ -328,8 +372,9 @@ func (p *Parser) Local(*token.Token) (ast.Stat, *token.Token) {
 // (already scanned by the caller for context-sensitive disambiguation).
 func (p *Parser) Global(globalTok *token.Token, t *token.Token) (ast.Stat, *token.Token) {
 	if t.Type == token.KwFunction {
+		funcTok := t
 		name, t := p.Name(p.Scan())
-		fx, t := p.FunctionDef(t)
+		fx, t := p.functionDef(funcTok, t)
 		return ast.NewGlobalFunctionStat(name, fx), t
 	}
 
@@ -365,7 +410,7 @@ func (p *Parser) NameAttrib(t *token.Token) (ast.NameAttrib, *token.Token) {
 
 // FunctionStat parses a function definition statement. It assumes that t is the
 // "function" token.
-func (p *Parser) FunctionStat(*token.Token) (ast.Stat, *token.Token) {
+func (p *Parser) FunctionStat(funcTok *token.Token) (ast.Stat, *token.Token) {
 	name, t := p.Name(p.Scan())
 	var v ast.Var = name
 	var method ast.Name
@@ -380,7 +425,7 @@ func (p *Parser) FunctionStat(*token.Token) (ast.Stat, *token.Token) {
 	if t.Type == token.SgColon {
 		method, t = p.Name(p.Scan())
 	}
-	fx, t := p.FunctionDef(t)
+	fx, t := p.functionDef(funcTok, t)
 	return ast.NewFunctionStat(v, method, fx), t
 }
 
@@ -438,8 +483,9 @@ func mergepop(stack []item, it item) ([]item, item) {
 
 // Exp parses any expression.
 func (p *Parser) Exp(t *token.Token) (ast.ExpNode, *token.Token) {
-	// One level for the expression, and one per operator: operands build a
-	// tree as deep as the chain, whatever the associativity.
+	// Charge one level for the expression plus one per deferred operator on the
+	// precedence stack. Same-precedence left-associative chains flatten into a
+	// single BinOp node and keep stack depth constant.
 	p.enter(t)
 	opened := 1
 	defer func() { p.levels -= opened }()
@@ -452,8 +498,6 @@ func (p *Parser) Exp(t *token.Token) (ast.ExpNode, *token.Token) {
 	for t.IsBinOp() {
 		op = binopMap[t.Type]
 		opTok = t
-		p.enter(opTok)
-		opened++
 		exp, t = p.ShortExp(p.Scan())
 		for len(stack) > 0 {
 			pdiff := op.Precedence() - last.op.Precedence()
@@ -461,7 +505,11 @@ func (p *Parser) Exp(t *token.Token) (ast.ExpNode, *token.Token) {
 				break
 			}
 			stack, last = mergepop(stack, last)
+			p.levels--
+			opened--
 		}
+		p.enter(opTok)
+		opened++
 		stack = append(stack, last)
 		last = item{exp: exp, op: op, tok: opTok}
 	}
@@ -505,7 +553,7 @@ func (p *Parser) ShortExp(t *token.Token) (ast.ExpNode, *token.Token) {
 	case token.SgEtc:
 		exp, t = ast.NewEtc(t), p.Scan()
 	case token.KwFunction:
-		exp, t = p.FunctionDef(p.Scan())
+		exp, t = p.functionDef(t, p.Scan())
 	case token.SgMinus, token.KwNot, token.SgHash, token.SgTilde:
 		// A unary operator!
 		opTok := t
@@ -563,6 +611,10 @@ var binopMap = map[token.Type]ops.Op{
 
 // FunctionDef parses a function definition expression.
 func (p *Parser) FunctionDef(startTok *token.Token) (ast.Function, *token.Token) {
+	return p.functionDef(nil, startTok)
+}
+
+func (p *Parser) functionDef(funcTok *token.Token, startTok *token.Token) (ast.Function, *token.Token) {
 	p.enter(startTok)
 	defer func() { p.levels-- }()
 	expectType(startTok, token.SgOpenBkt, "'('")
@@ -597,7 +649,7 @@ func (p *Parser) FunctionDef(startTok *token.Token) (ast.Function, *token.Token)
 	}
 	expectType(t, token.SgCloseBkt, "')'")
 	body, endTok := p.Block(p.Scan())
-	expectType(endTok, token.KwEnd, "'end'")
+	expectClose(endTok, token.KwEnd, "'end'", funcTok)
 	def := ast.NewFunction(startTok, endTok, ast.NewParList(names, hasEtc, varargName), body)
 	return def, p.Scan()
 }
@@ -614,6 +666,7 @@ func (p *Parser) prefixExp(t *token.Token) (ast.ExpNode, *token.Token, bool) {
 	parenthesized := false
 	switch t.Type {
 	case token.SgOpenBkt:
+		openTok := t
 		parenthesized = true
 		exp, t = p.Exp(p.Scan())
 		switch e := exp.(type) {
@@ -622,7 +675,7 @@ func (p *Parser) prefixExp(t *token.Token) (ast.ExpNode, *token.Token, bool) {
 		case ast.Etc:
 			exp = e.InBrackets()
 		}
-		expectType(t, token.SgCloseBkt, "')'")
+		expectClose(t, token.SgCloseBkt, "')'", openTok)
 	case token.IDENT:
 		exp = ast.NewName(t)
 	default:
@@ -635,14 +688,22 @@ func (p *Parser) prefixExp(t *token.Token) (ast.ExpNode, *token.Token, bool) {
 // calls) of a prefix expression. exp is the already-parsed head and t is the
 // first token after it.
 func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token, parenthesized bool) (ast.ExpNode, *token.Token, bool) {
-	// Each suffix nests the expression one level deeper.
-	opened := 0
-	defer func() { p.levels -= opened }()
+	entered := false
+	defer func() {
+		if entered {
+			p.levels--
+		}
+	}()
+	enterOnce := func(tok *token.Token) {
+		if !entered {
+			p.enter(tok)
+			entered = true
+		}
+	}
 	for {
-		p.enter(t)
-		opened++
 		switch t.Type {
 		case token.SgOpenSquareBkt:
+			enterOnce(t)
 			var idxExp ast.ExpNode
 			idxExp, t = p.Exp(p.Scan())
 			expectType(t, token.SgCloseSquareBkt, "']'")
@@ -650,28 +711,30 @@ func (p *Parser) prefixExpTail(exp ast.ExpNode, t *token.Token, parenthesized bo
 			exp = ast.NewIndexExp(exp, idxExp)
 			parenthesized = false
 		case token.SgDot:
+			enterOnce(t)
 			var name ast.Name
 			name, t = p.Name(p.Scan())
 			exp = ast.NewIndexExp(exp, name.AstString())
 			parenthesized = false
 		case token.SgColon:
+			enterOnce(t)
 			var name ast.Name
 			var args []ast.ExpNode
 			name, t = p.Name(p.Scan())
 			args, t = p.Args(t)
 			if args == nil {
-				tokenError(t, "expected function arguments")
+				tokenError(t, "function arguments")
 			}
 			exp = ast.NewFunctionCall(exp, name, args)
 			parenthesized = false
-		default:
+		case token.SgOpenBkt, token.SgOpenBrace, token.STRING, token.LONGSTRING:
+			enterOnce(t)
 			var args []ast.ExpNode
 			args, t = p.Args(t)
-			if args == nil {
-				return exp, t, parenthesized
-			}
 			exp = ast.NewFunctionCall(exp, ast.Name{}, args)
 			parenthesized = false
+		default:
+			return exp, t, parenthesized
 		}
 	}
 }
@@ -721,20 +784,20 @@ func (p *Parser) TableConstructor(opTok *token.Token) (ast.TableConstructor, *to
 	defer func() { p.levels-- }()
 	t := p.Scan()
 	var fields []ast.TableField
-	if t.Type != token.SgCloseBrace {
+	if t.Type != token.SgCloseBrace && t.Type != token.EOF {
 		var field ast.TableField
 		field, t = p.Field(t)
 		fields = []ast.TableField{field}
 		for t.Type == token.SgComma || t.Type == token.SgSemicolon {
 			t = p.Scan()
-			if t.Type == token.SgCloseBrace {
+			if t.Type == token.SgCloseBrace || t.Type == token.EOF {
 				break
 			}
 			field, t = p.Field(t)
 			fields = append(fields, field)
 		}
 	}
-	expectType(t, token.SgCloseBrace, "'}'")
+	expectClose(t, token.SgCloseBrace, "'}'", opTok)
 	return ast.NewTableConstructor(opTok, t, fields), p.Scan()
 }
 
@@ -807,6 +870,12 @@ func expectIdent(t *token.Token) {
 func expectType(t *token.Token, tp token.Type, expected string) {
 	if t.Type != tp {
 		panic(Error{Got: t, Expected: expected})
+	}
+}
+
+func expectClose(t *token.Token, tp token.Type, expected string, opening *token.Token) {
+	if t.Type != tp {
+		panic(Error{Got: t, Expected: expected, Opening: opening})
 	}
 }
 

@@ -15,7 +15,18 @@ func (c *compiler) emitInstr(l ast.Locator, instr ir.Instruction) {
 }
 
 func (c *compiler) emitJump(l ast.Locator, lbl ir.Name) {
-	if !c.EmitJump(lbl, getLine(l)) {
+	line := getLine(l)
+	if !c.EmitJump(lbl, line) {
+		for i := len(c.blocks) - 1; i >= 0; i-- {
+			frame := &c.blocks[i]
+			if labelSeg, ok := frame.laterLabels[lbl]; ok && labelSeg > frame.curSeg {
+				localName := frame.segLocals[frame.curSeg+1]
+				panic(Error{
+					Where:   l,
+					Message: fmt.Sprintf("<goto %s> at line %d jumps into the scope of '%s'", lbl, line, localName),
+				})
+			}
+		}
 		panic(Error{
 			Where:   l,
 			Message: fmt.Sprintf("no visible label '%s'", lbl),

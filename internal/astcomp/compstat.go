@@ -35,7 +35,12 @@ func (c *compiler) ProcessBlockStat(s ast.BlockStat) {
 
 // ProcessBreakStat compiles a BreakStat.
 func (c *compiler) ProcessBreakStat(s ast.BreakStat) {
-	c.emitJump(s, breakLblName)
+	if !c.EmitJump(breakLblName, getLine(s)) {
+		panic(Error{
+			Where:   s,
+			Message: "break outside loop",
+		})
+	}
 }
 
 // ProcessEmptyStat compiles a EmptyStat.
@@ -257,6 +262,28 @@ func (c *compiler) ProcessLocalStat(s ast.LocalStat) {
 }
 
 func (c *compiler) compileLocalStat(s ast.LocalStat) []ir.Register {
+	if s.PrefixAttrib != nil && s.PrefixAttrib.Type == ast.CloseAttrib && len(s.NameAttribs) > 1 {
+		panic(Error{
+			Where:   s.NameAttribs[1].Name,
+			Message: "multiple to-be-closed variables in local list",
+		})
+	}
+	closeCount := 0
+	for _, nameAttrib := range s.NameAttribs {
+		attrib := nameAttrib.Attrib
+		if attrib == nil {
+			attrib = s.PrefixAttrib
+		}
+		if attrib != nil && attrib.Type == ast.CloseAttrib {
+			closeCount++
+			if closeCount > 1 {
+				panic(Error{
+					Where:   nameAttrib.Name,
+					Message: "multiple to-be-closed variables in local list",
+				})
+			}
+		}
+	}
 	localRegs := make([]ir.Register, len(s.NameAttribs))
 	c.compileExpList(s.Values, localRegs)
 	for i, reg := range localRegs {
@@ -440,33 +467,120 @@ func (c *compiler) compileBlock(s ast.BlockStat) {
 	pop()
 }
 
+type segmentLabel struct {
+	seg  int
+	stat ast.LabelStat
+}
+
 // compileBlockNoPop compiles a block without closing the scopes its local
 // declarations open.  It returns the function that closes them and how many
 // there are.
 func (c *compiler) compileBlockNoPop(s ast.BlockStat, complete bool) (pop func(), depth int) {
-	totalDepth := 0
-	noBackLabels := getLabels(c.CodeBuilder, s.Stats)
+	var segLabels []segmentLabel
+	var laterLabels map[ir.Name]int
+	var segLocals []string
 	truncLen := len(s.Stats)
-	if complete && !noBackLabels && s.Return == nil {
-		truncLen -= getBackLabels(c.CodeBuilder, s.Stats)
-	}
+	firstLocal := -1
 	for i, stat := range s.Stats {
+		switch st := stat.(type) {
+		case ast.LabelStat:
+			declareLabel(c.CodeBuilder, st)
+		case ast.LocalStat, ast.LocalFunctionStat:
+			firstLocal = i
+		}
+		if firstLocal >= 0 {
+			break
+		}
+	}
+	if firstLocal >= 0 {
+		if complete && s.Return == nil {
+			truncLen -= getBackLabels(c.CodeBuilder, s.Stats)
+		}
+		seg := 0
+		for _, stat := range s.Stats[firstLocal:truncLen] {
+			switch st := stat.(type) {
+			case ast.LabelStat:
+				segLabels = append(segLabels, segmentLabel{seg: seg, stat: st})
+				if laterLabels == nil {
+					laterLabels = make(map[ir.Name]int)
+				}
+				if _, exists := laterLabels[ir.Name(st.Val)]; !exists {
+					laterLabels[ir.Name(st.Val)] = seg
+				}
+			case ast.LocalStat:
+				seg++
+				if len(segLocals) == 0 {
+					segLocals = append(segLocals, "")
+				}
+				firstName := ""
+				if len(st.NameAttribs) > 0 {
+					firstName = st.NameAttribs[0].Name.Val
+				}
+				segLocals = append(segLocals, firstName)
+			case ast.LocalFunctionStat:
+				seg++
+				if len(segLocals) == 0 {
+					segLocals = append(segLocals, "")
+				}
+				segLocals = append(segLocals, st.Name.Val)
+			}
+		}
+	}
+
+	pushedFrame := len(laterLabels) > 0
+	if pushedFrame {
+		c.blocks = append(c.blocks, blockFrame{
+			laterLabels: laterLabels,
+			segLocals:   segLocals,
+		})
+	}
+
+	totalDepth := 0
+	hasLabelInScope := false
+	curSeg := 0
+	nextLabelIdx := 0
+	for _, stat := range s.Stats {
 		switch stat.(type) {
 		case ast.LocalStat, ast.LocalFunctionStat:
-			totalDepth++
-			c.PushContext()
-			getLabels(c.CodeBuilder, s.Stats[i+1:truncLen])
+			curSeg++
+			if pushedFrame {
+				c.blocks[len(c.blocks)-1].curSeg = curSeg
+			}
+			hasLaterLabels := nextLabelIdx < len(segLabels)
+			if totalDepth == 0 || hasLabelInScope || hasLaterLabels {
+				totalDepth++
+				c.PushContext()
+				hasLabelInScope = false
+			}
+			for nextLabelIdx < len(segLabels) && segLabels[nextLabelIdx].seg == curSeg {
+				declareLabel(c.CodeBuilder, segLabels[nextLabelIdx].stat)
+				hasLabelInScope = true
+				nextLabelIdx++
+			}
 		}
 		c.CompileStat(stat)
 	}
 	if s.Return != nil {
 		c.compileReturn(s.Return)
 	}
+	if pushedFrame {
+		c.blocks = c.blocks[:len(c.blocks)-1]
+	}
 	return func() {
 		for ; totalDepth > 0; totalDepth-- {
 			c.PopContext()
 		}
 	}, totalDepth
+}
+
+func declareLabel(c *ir.CodeBuilder, s ast.LabelStat) {
+	_, err := c.DeclareUniqueGotoLabel(ir.Name(s.Val), s.StartPos().Line)
+	if err != nil {
+		panic(Error{
+			Where:   s.Name,
+			Message: err.Error(),
+		})
+	}
 }
 
 func (c *compiler) compileReturn(rtn []ast.ExpNode) {
@@ -486,27 +600,6 @@ func (c *compiler) compileReturn(rtn []ast.ExpNode) {
 	}
 }
 
-// Declares goto labels for the statements in order, stopping when encountering
-// a local variable declaration.  Return true if the whole slice was processed
-// (so no need to get back labels)
-func getLabels(c *ir.CodeBuilder, statements []ast.Stat) bool {
-	for _, stat := range statements {
-		switch s := stat.(type) {
-		case ast.LabelStat:
-			_, err := c.DeclareUniqueGotoLabel(ir.Name(s.Val), s.StartPos().Line)
-			if err != nil {
-				panic(Error{
-					Where:   s.Name,
-					Message: err.Error(),
-				})
-			}
-		case ast.LocalStat, ast.LocalFunctionStat:
-			return false
-		}
-	}
-	return true
-}
-
 // Process the statements in reverse order to declare "back labels".  Return the
 // number of statements processed.
 func getBackLabels(c *ir.CodeBuilder, statements []ast.Stat) int {
@@ -516,13 +609,7 @@ func getBackLabels(c *ir.CodeBuilder, statements []ast.Stat) int {
 		case ast.EmptyStat:
 			// That doesn't count
 		case ast.LabelStat:
-			_, err := c.DeclareUniqueGotoLabel(ir.Name(s.Val), s.StartPos().Line)
-			if err != nil {
-				panic(Error{
-					Where:   s.Name,
-					Message: err.Error(),
-				})
-			}
+			declareLabel(c, s)
 		default:
 			return count
 		}
