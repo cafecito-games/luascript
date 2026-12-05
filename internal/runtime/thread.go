@@ -165,6 +165,7 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (suspended Cont, err error
 			activeThread = nil
 		}
 		if active.resumable && active.ShouldSuspend() && active.CanSuspend() {
+			active.CheckCanceled()
 			return c, ErrBudgetSuspended
 		}
 		next, err = c.RunInThread(active)

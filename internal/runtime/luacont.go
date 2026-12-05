@@ -190,6 +190,9 @@ func (c *LuaCont) RunInThread(t *Thread) (Cont, error) {
 		return c.runLoopInstrumented(t)
 	}
 	if t.resumable {
+		if t.uncheckedBytecode && !c.fromBinary {
+			return c.runLoopUncheckedResumable(t)
+		}
 		return c.runLoopResumable(t)
 	}
 	if t.uncheckedBytecode && !c.fromBinary {
