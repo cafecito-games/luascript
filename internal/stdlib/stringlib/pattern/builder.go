@@ -267,9 +267,6 @@ func (pb *patternBuilder) getUnion() (byteSet, error) {
 		} else {
 			end++
 		}
-		if end-start > maxPatternSize*2 {
-			return byteSet{}, errPatternTooComplex
-		}
 		if end >= len(pb.ptn) {
 			return byteSet{}, errInvalidPattern
 		}
@@ -279,7 +276,12 @@ func (pb *patternBuilder) getUnion() (byteSet, error) {
 	}
 	pb.i = end + 1
 
+	unionItems := 0
 	for pos := start; pos < end; {
+		unionItems++
+		if unionItems > maxPatternSize*2 {
+			return byteSet{}, errPatternTooComplex
+		}
 		b := pb.ptn[pos]
 		if b == '%' {
 			r, err := getCharRange(pb.ptn[pos+1])

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func sameCaptures(exp, act []Capture) bool {
@@ -433,6 +434,15 @@ func TestBracketClassRangeStartingWithClosingBracket(t *testing.T) {
 	if captures, _, _ := escapedPct.MatchFromStart("]", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
 		t.Fatalf("[a-%%%%] failed to match ']': %v", captures)
 	}
+
+	// Bracket-class complexity limit counts class items rather than raw bytes.
+	manyRanges, err := New("[" + strings.Repeat("a-z", 6667) + "]")
+	if err != nil {
+		t.Fatalf("unexpected error for 6667 ranges: %v", err)
+	}
+	if captures, _, _ := manyRanges.MatchFromStart("m", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("6667-range class failed to match 'm': %v", captures)
+	}
 }
 
 func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
@@ -480,7 +490,9 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 
 	// Slice growth accounts for both old and new backing arrays during copy,
 	// then releases the old backing array so steady-state charge equals pat.MemSize().
-	budget = 112 * 1024
+	headerBytes := uint64(unsafe.Sizeof(Pattern{}))
+	itemBytes := uint64(unsafe.Sizeof(patternItem{}))
+	budget = headerBytes + (2048+512)*itemBytes
 	used, peak = 0, 0
 	panicked = nil
 	func() {
@@ -488,10 +500,10 @@ func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
 		_, _, _ = NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
 	}()
 	if panicked != exceeded {
-		t.Fatalf("expected transient copy peak to exceed 112 KiB budget, got %v (peak=%d)", panicked, peak)
+		t.Fatalf("expected transient copy peak to exceed budget %d, got %v (peak=%d)", budget, panicked, peak)
 	}
 
-	budget = 256 * 1024
+	budget = headerBytes + (1024+2048)*itemBytes
 	used, peak = 0, 0
 	pat, charged, err := NewWithMemory(strings.Repeat("a", 1025), requireBytes, releaseMem)
 	if err != nil {
