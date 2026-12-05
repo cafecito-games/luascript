@@ -412,6 +412,27 @@ func TestBracketClassRangeStartingWithClosingBracket(t *testing.T) {
 	if _, err := New("[^]"); err == nil {
 		t.Fatal("expected error for unclosed bracket class [^]")
 	}
+
+	// Escaped closing bracket after a leading ']' range must not prematurely close the class.
+	escapedBracket, err := New("[]-%]]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := escapedBracket.MatchFromStart("]", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[]-%%]] failed to match ']': %v", captures)
+	}
+	if captures, _, _ := escapedBracket.MatchFromStart("a", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-%%]] unexpectedly matched 'a': %v", captures)
+	}
+
+	// Escaped '%' ending right before closing bracket after a range matches ']'.
+	escapedPct, err := New("[a-%%]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := escapedPct.MatchFromStart("]", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[a-%%%%] failed to match ']': %v", captures)
+	}
 }
 
 func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {

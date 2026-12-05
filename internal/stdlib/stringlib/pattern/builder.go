@@ -246,65 +246,60 @@ func (pb *patternBuilder) getCharClass() (byteSet, error) {
 	}
 }
 
-func (pb *patternBuilder) getUnion() (s byteSet, err error) {
-	var b byte
-	b, err = pb.next()
-	neg := false
-	// Note: no need to check err if b is not 0
-	if b == '^' {
-		neg = true
-		b, err = pb.next()
+func (pb *patternBuilder) getUnion() (byteSet, error) {
+	var s byteSet
+	if pb.i >= len(pb.ptn) {
+		return s, errInvalidPattern
 	}
-	var r byteSet
-	unionItems := 0
-Loop:
-	for err == nil {
-		unionItems++
-		if unionItems > maxPatternSize*2 {
-			return byteSet{}, errors.New("pattern too complex")
+	neg := false
+	if pb.ptn[pb.i] == '^' {
+		neg = true
+		pb.i++
+	}
+	start := pb.i
+	end := start
+	for {
+		if end >= len(pb.ptn) {
+			return byteSet{}, errInvalidPattern
 		}
-		if b == ']' && unionItems > 1 {
-			if neg {
-				s.complement()
-			}
-			return
+		if pb.ptn[end] == '%' && end+1 < len(pb.ptn) {
+			end += 2
+		} else {
+			end++
 		}
-		switch b {
-		case '%':
-			b, err = pb.next()
+		if end-start > maxPatternSize*2 {
+			return byteSet{}, errPatternTooComplex
+		}
+		if end >= len(pb.ptn) {
+			return byteSet{}, errInvalidPattern
+		}
+		if pb.ptn[end] == ']' {
+			break
+		}
+	}
+	pb.i = end + 1
+
+	for pos := start; pos < end; {
+		b := pb.ptn[pos]
+		if b == '%' {
+			r, err := getCharRange(pb.ptn[pos+1])
 			if err != nil {
-				return
-			}
-			r, err = getCharRange(b)
-			if err != nil {
-				return
+				return byteSet{}, err
 			}
 			s.merge(r)
-		default:
-			c := b
-			b, err = pb.next()
-			if err != nil {
-				return
-			}
-			if b == '-' {
-				b, err = pb.next()
-				if err != nil {
-					return
-				}
-				if b == ']' {
-					s.add(c)
-					s.add('-')
-					continue Loop
-				}
-				s.merge(byteRange(c, b))
-			} else {
-				s.add(c)
-				continue Loop
-			}
+			pos += 2
+		} else if pos+2 < end && pb.ptn[pos+1] == '-' {
+			s.merge(byteRange(b, pb.ptn[pos+2]))
+			pos += 3
+		} else {
+			s.add(b)
+			pos++
 		}
-		b, err = pb.next()
 	}
-	return
+	if neg {
+		s.complement()
+	}
+	return s, nil
 }
 
 func getCharRange(c byte) (byteSet, error) {
