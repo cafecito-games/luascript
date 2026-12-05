@@ -465,10 +465,8 @@ func (builder fixtureValues) value(item any, depth int) (luascript.Value, error)
 				builder.mocks[name] = value
 				return value, nil
 			}
-			if !builder.expectation {
-				if name, ok := marker.(string); ok && strings.TrimSpace(name) != "" && len(item) == 1 {
-					return luascript.Value{}, errors.New("$mock is only allowed in case args and globals")
-				}
+			if name, ok := marker.(string); ok && strings.TrimSpace(name) != "" && len(item) == 1 {
+				return luascript.Value{}, errors.New("$mock is only allowed in case args and globals")
 			}
 		}
 		fields, err := builder.fields(item, depth+1)
