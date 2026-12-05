@@ -1587,4 +1587,27 @@ func TestHardStoppingRootReturnsErrorWithoutTeardownPanic(t *testing.T) {
 	require.ErrorAs(t, err2, &termErr)
 	assert.Equal(t, TerminationForceKill, termErr.Kind())
 	assert.Equal(t, uint64(5), r2.UsedResources().Cpu)
+
+	// Hard-stopping a manually pushed intermediate context B inside CallContext A must
+	// return a termination error from C without aborting the live ancestor CallContext A.
+	r3 := New(io.Discard)
+	mt3 := r3.MainThread()
+	ancestorContinued := false
+	_, errA := mt3.CallContext(RuntimeContextDef{}, func() error {
+		var errC error
+		func() {
+			r3.PushContext(RuntimeContextDef{})
+			defer r3.PopContext()
+			_, errC = mt3.CallContext(RuntimeContextDef{}, func() error {
+				mt3.Parent().SetStopLevel(HardStop)
+				return nil
+			})
+		}()
+		require.ErrorAs(t, errC, &termErr)
+		assert.Equal(t, TerminationForceKill, termErr.Kind())
+		ancestorContinued = true
+		return nil
+	})
+	require.NoError(t, errA)
+	assert.True(t, ancestorContinued, "live ancestor CallContext A must continue after manually pushed B is popped")
 }

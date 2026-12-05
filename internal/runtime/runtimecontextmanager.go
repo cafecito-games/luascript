@@ -29,20 +29,20 @@ type contextFrame struct {
 	// the frame's final state.
 	view *parentContextView
 
-	trackCpu     bool
-	trackMem     bool
-	stopLevel    StopLevel
-	cpuFastLimit uint64
-	memFastLimit uint64
-	termErr      ContextTerminationError
+	inCallContext bool
+	trackCpu      bool
+	trackMem      bool
+	stopLevel     StopLevel
+	cpuFastLimit  uint64
+	memFastLimit  uint64
+	termErr       ContextTerminationError
 }
 
 type runtimeContextManager struct {
 	contextFrame
-	nextFrameID      uint64
-	callContextDepth int
-	parents          []contextFrame
-	parentBuf        [4]contextFrame
+	nextFrameID uint64
+	parents     []contextFrame
+	parentBuf   [4]contextFrame
 }
 
 type contextSnapshot struct {
@@ -395,6 +395,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.nextFrameID++
 	m.id = m.nextFrameID
 	m.view = nil
+	m.inCallContext = false
 	if !m.softLimits.Dominates(m.usedResources) {
 		m.stopLevel |= SoftStop
 	}
@@ -453,7 +454,7 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	m.parents = m.parents[:last]
 	if m.status == StatusKilled {
 		m.recordKilledUsage(popped.usedResources)
-		if m.callContextDepth == 0 {
+		if !m.inCallContext {
 			return popped
 		}
 		panic(m.termErr)
