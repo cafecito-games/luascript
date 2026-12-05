@@ -1214,6 +1214,52 @@ func TestArrayGrowthCPUFailurePreservesExistingEntries(t *testing.T) {
 	assert.Equal(t, StringValue("one"), tbl.Get(IntValue(1)))
 	assert.Equal(t, StringValue("two"), tbl.Get(IntValue(2)))
 	assert.Equal(t, StringValue("six"), tbl.Get(IntValue(6)), "existing hash entry must not be shadowed after failed array growth")
+
+	// Rejected insertion when array growth fits but hash cleanup exceeds memory limit
+	// must leave the hash part untouched so an active table iterator does not skip keys.
+	iterTbl := r.NewTableWithCapacity(4, 2)
+	r.SetTable(iterTbl, IntValue(1), StringValue("one"))
+	r.SetTable(iterTbl, IntValue(2), StringValue("two"))
+	r.SetTable(iterTbl, IntValue(6), StringValue("six"))
+	r.SetTable(iterTbl, StringValue("x"), StringValue("ex"))
+
+	// Walk iterator until "x" is yielded, then pause.
+	seen := map[Value]Value{}
+	var k Value
+	for {
+		var v Value
+		var ok bool
+		k, v, ok = iterTbl.Next(k)
+		require.True(t, ok)
+		require.False(t, k.IsNil())
+		seen[k] = v
+		if k == StringValue("x") {
+			break
+		}
+	}
+
+	_, err = mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Memory: 8*uint64(unsafe.Sizeof(Value{})) + 1},
+	}, func() error {
+		r.SetTable(iterTbl, IntValue(5), StringValue("five"))
+		return nil
+	})
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationMemoryLimit, termErr.Kind())
+
+	// Resume iteration from "x": all remaining existing keys (including 6) must be visited.
+	for {
+		var v Value
+		var ok bool
+		k, v, ok = iterTbl.Next(k)
+		require.True(t, ok)
+		if k.IsNil() {
+			break
+		}
+		seen[k] = v
+	}
+	assert.Equal(t, StringValue("six"), seen[IntValue(6)], "active iterator must not skip key 6 after quota-rejected insertion")
+	assert.True(t, iterTbl.Get(IntValue(5)).IsNil())
 }
 
 func TestPoppedContextParentRemainsImmutable(t *testing.T) {

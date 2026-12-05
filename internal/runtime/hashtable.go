@@ -147,9 +147,7 @@ func (t *mixedTable) insertWithRuntime(r *Runtime, k, v Value) {
 	// at the other) the key goes the ordinary way, which grows the array
 	// part by what the table holds, not by where it is written.
 	if sz := t.size(); ok && uint64(i) == uint64(sz)+1 && 2*t.itemCount() >= sz {
-		if t.growArrayWithRuntime(r, max(2*sz, minArraySize)) {
-			t.cleanupWithRuntime(r)
-		}
+		t.growArrayAndCleanup(r, max(2*sz, minArraySize))
 		t.setValue(i, v)
 		return
 	}
@@ -340,22 +338,26 @@ func (t *mixedTable) growWithRuntime(r *Runtime) {
 		return
 	}
 
-	t.growArrayWithRuntime(r, newSize)
-	t.cleanupWithRuntime(r)
+	t.growArrayAndCleanup(r, newSize)
 }
 
 // minArraySize is the size an array part starts at when it is appended to.
 const minArraySize = 4
 
-// growArrayWithRuntime makes the array part sz values long and moves into it
-// the values that the hash part holds for keys the array part now covers.  It
-// reports whether it moved any, which leaves the hash part to be cleaned up.
-func (t *mixedTable) growArrayWithRuntime(r *Runtime, sz uintptr) (moved bool) {
+func addSaturating(a, b uint64) uint64 {
+	if a > ^uint64(0)-b {
+		return ^uint64(0)
+	}
+	return a + b
+}
+
+// growArrayAndCleanup grows the array part to sz values and migrates matching
+// integer keys out of the hash part, rebuilding the hash slots if any keys
+// moved.  All CPU/memory checks and new hash-slot construction finish before
+// mutating t.array or t.hashTable so a quota termination leaves existing keys
+// and active iterators intact.
+func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr) {
 	if r != nil {
-		var hdr uintptr
-		if t.array == nil {
-			hdr = unsafe.Sizeof(array{})
-		}
 		var cpu uint64
 		if t.array != nil {
 			cpu += uint64(len(t.values))
@@ -366,25 +368,78 @@ func (t *mixedTable) growArrayWithRuntime(r *Runtime, sz uintptr) (moved bool) {
 		if cpu > 0 {
 			r.RequireCPU(cpu)
 		}
-		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(Value{}), sz, hdr))
 	}
-	array := t.growUnmetered(sz)
+
+	var willMove bool
 	if h := t.hashTable; h != nil {
+		for i := range h.slots {
+			it := &h.slots[i]
+			if !it.value.IsNil() {
+				if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+					willMove = true
+					break
+				}
+			}
+		}
+	}
+
+	if r != nil {
+		var hdr uintptr
+		if t.array == nil {
+			hdr = unsafe.Sizeof(array{})
+		}
+		mem := checkedSliceBytes(unsafe.Sizeof(Value{}), sz, hdr)
+		if willMove {
+			if len(t.slots) > 0 {
+				r.RequireCPU(uint64(len(t.slots)))
+			}
+			mem = addSaturating(mem, checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), uintptr(len(t.slots)), 0))
+		}
+		r.RequireMem(mem)
+	}
+
+	var (
+		newSlots    []hashTableSlot
+		newNextFree uintptr
+		newLive     uintptr
+	)
+	if willMove {
+		h := t.hashTable
+		mask := uintptr(len(h.slots) - 1)
+		newSlots = make([]hashTableSlot, len(h.slots))
+		newNextFree = mask
 		for i := range h.slots {
 			it := &h.slots[i]
 			if it.value.IsNil() {
 				continue
 			}
-			j, ok := it.key.TryInt()
-			if ok && array.setValue(j, it.value) {
-				it.value = NilValue
-				h.live--
-				moved = true
+			if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+				continue
 			}
+			if insertNewKeyValueWithRuntime(r, newSlots, mask, it.key, it.value, newNextFree) {
+				newNextFree = updateNextFree(newSlots, newNextFree)
+			}
+			newLive++
 		}
 	}
-	t.array = array
-	return moved
+
+	arr := t.growUnmetered(sz)
+	if willMove {
+		h := t.hashTable
+		for i := range h.slots {
+			it := &h.slots[i]
+			if it.value.IsNil() {
+				continue
+			}
+			if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+				arr.setValue(j, it.value)
+			}
+		}
+		h.slots = newSlots
+		h.nextFree = newNextFree
+		h.live = newLive
+	}
+	t.array = arr
 }
 
 //
@@ -643,22 +698,6 @@ func (t *hashTable) growWithRuntime(r *Runtime) *hashTable {
 	t.base = base
 	t.slots = items
 	return t
-}
-
-func (t *hashTable) cleanupWithRuntime(r *Runtime) {
-	if t == nil {
-		return
-	}
-	if r != nil {
-		if len(t.slots) > 0 {
-			r.RequireCPU(uint64(len(t.slots)))
-		}
-		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), uintptr(len(t.slots)), 0))
-	}
-	mask := uintptr(len(t.slots) - 1)
-	items := make([]hashTableSlot, len(t.slots))
-	t.nextFree = copyItemsWithRuntime(r, items, t.slots, mask, mask)
-	t.slots = items
 }
 
 func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, ok bool) {
