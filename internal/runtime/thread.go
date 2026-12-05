@@ -93,7 +93,7 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (err error) {
 		t.currentCont = c
 		next, err = c.RunInThread(t)
 		if err != nil {
-			next, err = t.contAfterError(c, err)
+			next, err = t.contAfterError(c, err, current)
 			if err != nil {
 				return err
 			}
@@ -103,7 +103,7 @@ func (t *Thread) runContinuation(c Cont, isCall bool) (err error) {
 	return nil
 }
 
-func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
+func (t *Thread) contAfterError(c Cont, err error, outer Cont) (Cont, error) {
 	rtErr := ToError(err)
 	if !rtErr.Handled() {
 		rtErr = rtErr.addNearestLuaContext(t.Runtime, c)
@@ -126,12 +126,83 @@ func (t *Thread) contAfterError(c Cont, err error) (Cont, error) {
 		return p.caught(t, rtErr), nil
 	}
 	rtErr.captureTraceback(c)
-	releaseUnwoundConts(t.Runtime, c, nil)
+	stop := firstSharedCont(c, outer)
+	releaseUnwoundConts(t.Runtime, c, stop)
 	return nil, rtErr
 }
 
+func stepUnwindCont(c Cont) Cont {
+	if mhc, ok := c.(*messageHandlerCont); ok {
+		return mhc.c
+	}
+	return c.Next()
+}
+
+func unwindChainLen(c Cont) int {
+	n := 0
+	for c != nil {
+		n++
+		c = stepUnwindCont(c)
+	}
+	return n
+}
+
+func sameCont(a, b Cont) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch x := a.(type) {
+	case *LuaCont:
+		y, ok := b.(*LuaCont)
+		return ok && x == y
+	case *GoCont:
+		y, ok := b.(*GoCont)
+		return ok && x == y
+	case *protectedCall:
+		y, ok := b.(*protectedCall)
+		return ok && x == y
+	case *Termination:
+		y, ok := b.(*Termination)
+		return ok && x == y
+	case *messageHandlerCont:
+		y, ok := b.(*messageHandlerCont)
+		return ok && x == y
+	default:
+		return false
+	}
+}
+
+// firstSharedCont returns the first continuation shared by the unwind chains of
+// from and outer, or nil if they are disjoint.  A nested runContinuation stops
+// releasing at this boundary so frames still referenced by an outer caller are
+// not recycled before the error propagates.
+func firstSharedCont(from, outer Cont) Cont {
+	if outer == nil {
+		return nil
+	}
+	lenFrom := unwindChainLen(from)
+	lenOuter := unwindChainLen(outer)
+	a, b := from, outer
+	for lenFrom > lenOuter {
+		a = stepUnwindCont(a)
+		lenFrom--
+	}
+	for lenOuter > lenFrom {
+		b = stepUnwindCont(b)
+		lenOuter--
+	}
+	for a != nil && b != nil {
+		if sameCont(a, b) {
+			return a
+		}
+		a = stepUnwindCont(a)
+		b = stepUnwindCont(b)
+	}
+	return nil
+}
+
 func releaseUnwoundConts(r *Runtime, from Cont, stop Cont) {
-	for cur := from; cur != nil && cur != stop; {
+	for cur := from; cur != nil && !sameCont(cur, stop); {
 		switch cont := cur.(type) {
 		case *messageHandlerCont:
 			cur = cont.c

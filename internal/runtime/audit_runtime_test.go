@@ -232,6 +232,25 @@ func TestPcallUnwindReleasesLuaAndGoContinuations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, observedStack, "in function boom")
 	assert.Less(t, ctx4.UsedResources().Memory, uint64(4*1024))
+
+	// A Go callback that invokes Call(..., c.Next()) and propagates the returned error
+	// must not have its suspended Lua caller recycled before the outer loop unwinds.
+	failingFn, err := r.CompileAndLoadLuaChunk("nested_fail", []byte(`error("nested_boom")`), TableValue(env))
+	require.NoError(t, err)
+	SolemnlyDeclareCompliance(
+		ComplyCpuSafe|ComplyMemSafe,
+		r.SetEnvGoFunc(env, "host_nested_call", func(t *Thread, c *GoCont) (Cont, error) {
+			return nil, Call(t, FunctionValue(failingFn), nil, c.Next())
+		}, 0, false, NoYieldAcross),
+	)
+	callerChunk, err := r.CompileAndLoadLuaChunk("nested_caller", []byte(`
+		local n = host_nested_call()
+		return n + 1
+	`), TableValue(env))
+	require.NoError(t, err)
+	nestedErr := Call(mt, FunctionValue(callerChunk), nil, NewTerminationWith(nil, 1, false))
+	require.Error(t, nestedErr)
+	assert.Contains(t, nestedErr.Error(), "nested_boom")
 }
 
 func TestPushEtcShortCircuitsAndMetersVarargs(t *testing.T) {
@@ -1005,19 +1024,27 @@ func TestShortStringValueZeroAllocAndSemantics(t *testing.T) {
 	})
 	assert.Zero(t, allocs, "short StringValue should allocate 0 times")
 
-	// Repeated AsString/TryString on hot short strings (including alternating pairs) must not allocate after warmup.
+	// Repeated AsString/TryString on a hot short string or any alternating pair
+	// (which always fits in the 2-way bucket regardless of hash seed) must not allocate.
 	hot := StringValue("hp_val")
-	hotAlt1 := StringValue("aau")
-	hotAlt2 := StringValue("afd")
 	_ = hot.AsString()
-	_ = hotAlt1.AsString()
-	_ = hotAlt2.AsString()
-	asStringAllocs := testing.AllocsPerRun(100, func() {
-		if hot.AsString() != "hp_val" || hotAlt1.AsString() != "aau" || hotAlt2.AsString() != "afd" {
+	hotAllocs := testing.AllocsPerRun(100, func() {
+		if hot.AsString() != "hp_val" {
 			t.Fatal("mismatch")
 		}
 	})
-	assert.Zero(t, asStringAllocs)
+	assert.Zero(t, hotAllocs)
+
+	hotAlt1 := StringValue("aau")
+	hotAlt2 := StringValue("afd")
+	_ = hotAlt1.AsString()
+	_ = hotAlt2.AsString()
+	pairAllocs := testing.AllocsPerRun(100, func() {
+		if hotAlt1.AsString() != "aau" || hotAlt2.AsString() != "afd" {
+			t.Fatal("mismatch")
+		}
+	})
+	assert.Zero(t, pairAllocs)
 
 	// OpStr2 must execute with 0 allocations and produce the exact 2-byte string.
 	r := New(io.Discard)
