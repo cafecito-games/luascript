@@ -334,4 +334,17 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	assert.False(t, replacedCloseResult.Cases[0].OK)
 	require.Len(t, replacedCloseResult.Cases[0].Diagnostics, 1)
 	assert.Equal(t, "unexpected_mock_call", replacedCloseResult.Cases[0].Diagnostics[0].Code)
+
+	// Exhausting execution quota inside a <close> handler after an invalid mock call must report the quota failure.
+	quotaCloseScript := `return function(bad)
+		local guard <close> = setmetatable({}, { __close = function() while true do end end })
+		bad(function() end)
+	end`
+	quotaCloseResult := invokeJSON(t, `{"cases":[{"name":"quota during close","args":[{"$mock":"bad"}],"limits":{"execution_units":500},"error":"unsupported_value"}]}`,
+		"test", "-e", quotaCloseScript, "--cases", "-")
+	require.Equal(t, 1, quotaCloseResult.code)
+	require.Len(t, quotaCloseResult.Cases, 1)
+	assert.False(t, quotaCloseResult.Cases[0].OK)
+	require.NotNil(t, quotaCloseResult.Cases[0].Error)
+	assert.Equal(t, "execution_limit_exceeded", quotaCloseResult.Cases[0].Error.Code)
 }

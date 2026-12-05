@@ -325,6 +325,7 @@ func (machine *Machine) executeGuarded(
 			machine.resultValues = machine.resultValues[:0]
 		}
 		if recovered := recover(); recovered != nil {
+			machine.lastUncaughtWasArgError = false
 			usage = machine.capturedUsage
 			err = translatePanic(recovered)
 		}
