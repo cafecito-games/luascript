@@ -45,20 +45,51 @@ func tostring(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return c.PushingNext1(t.Runtime, rt.StringValue(s)), nil
 }
 
+var (
+	tostringMetaName = rt.StringValue("__tostring")
+	nameMetaName     = rt.StringValue("__name")
+)
+
+func chargeStringConversionCPU(t *rt.Thread, value rt.Value) {
+	if s, ok := value.TryString(); ok {
+		t.RequireCPU(uint64(len(s)/64 + 1))
+	}
+}
+
+func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.IntArg(index)
+}
+
 // ToString converts a Lua value to a string, invoking __tostring if present.
 func ToString(t *rt.Thread, v rt.Value) (string, error) {
-	term := rt.NewTerminationWith(t.CurrentCont(), 1, false)
-	err, ok := rt.Metacall(t, v, "__tostring", []rt.Value{v}, term)
-	if ok {
-		if err != nil {
-			return "", err
+	if meta := t.RawMetatable(v); meta != nil {
+		if f := rt.RawGet(meta, tostringMetaName); !f.IsNil() {
+			term := rt.NewTerminationWith(t.CurrentCont(), 1, false)
+			if err := rt.Call(t, f, []rt.Value{v}, term); err != nil {
+				return "", err
+			}
+			res := term.Get(0)
+			s, ok := res.TryString()
+			if !ok {
+				return "", errors.New("'__tostring' must return a string")
+			}
+			return s, nil
 		}
-		res := term.Get(0)
-		s, ok := res.TryString()
-		if !ok {
-			return "", errors.New("'__tostring' must return a string")
+		if v.Type() == rt.TableType || v.Type() == rt.UserDataType {
+			if nameStr, ok := rt.RawGet(meta, nameMetaName).TryString(); ok {
+				t.RequireCPU(uint64(len(nameStr)/64 + 1))
+				estimated := t.RequireBytes(len(nameStr) + 24)
+				s, _ := v.ToString()
+				actual := uint64(len(s))
+				if estimated > actual {
+					t.ReleaseMem(estimated - actual)
+				} else if actual > estimated {
+					t.RequireMem(actual - estimated)
+				}
+				return s, nil
+			}
 		}
-		return s, nil
 	}
 	s, _ := v.ToString()
 	t.RequireBytes(len(s))

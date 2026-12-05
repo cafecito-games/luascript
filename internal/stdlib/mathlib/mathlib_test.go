@@ -227,3 +227,25 @@ func TestStringToNumberCPUQuota(t *testing.T) {
 		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
 	}
 }
+
+func TestDegRadOverflowAndAbsStringType(t *testing.T) {
+	result := evalLua(t, `
+		-- Large inputs must not prematurely overflow intermediate products.
+		local d = math.deg(1e306)
+		assert(d < math.huge and d > 5e307, "unexpected math.deg(1e306): " .. tostring(d))
+
+		local r = math.rad(1e308)
+		assert(r < math.huge and r > 1e306, "unexpected math.rad(1e308): " .. tostring(r))
+
+		-- math.abs preserves integer type only for integer inputs; numeric strings become float.
+		assert(math.abs(-5) == 5 and math.type(math.abs(-5)) == "integer")
+		assert(math.abs(math.mininteger) == math.mininteger and math.type(math.abs(math.mininteger)) == "integer")
+		assert(math.abs(-5.0) == 5.0 and math.type(math.abs(-5.0)) == "float")
+		assert(math.abs("-5") == 5.0 and math.type(math.abs("-5")) == "float")
+		assert(math.abs("-5.5") == 5.5 and math.type(math.abs("-5.5")) == "float")
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
+}

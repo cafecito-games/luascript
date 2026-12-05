@@ -1,6 +1,7 @@
 package stringlib_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -214,10 +215,10 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 		assert(string.format("%c", 65) == "A")
 		assert(string.format("%4c", 65) == "   A")
 		assert(string.format("%-4c", 65) == "A   ")
-		assert(string.format("%------4d", 7) == "7   ")
+		assert(string.format("%-+4d", 7) == "+7  ")
 		assert(string.format("%%") == "%")
 
-		-- Malformed format strings and Go-only verbs must error.
+		-- Malformed format strings, repeated flags, and Go-only verbs must error.
 		local bad = {
 			{"%1.2.3f", 1.5},
 			{"%1-5d", 1},
@@ -234,6 +235,12 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 			{"%#d", 1},
 			{"%0s", "a"},
 			{"%10q", "a"},
+			{"%--d", 1},
+			{"%++d", 1},
+			{"%  d", 1},
+			{"%##x", 1},
+			{"%00d", 1},
+			{"%------4d", 7},
 		}
 		for _, tc in ipairs(bad) do
 			local ok = pcall(string.format, tc[1], tc[2])
@@ -434,4 +441,206 @@ func TestPatternSoftCPULimitAccounting(t *testing.T) {
 	assert.True(t, term.Get(0).IsNil())
 	assert.Greater(t, r.UsedResources().Cpu, uint64(100))
 	assert.True(t, r.Due())
+}
+
+func TestStringArithMetamethodNoUseAfterFree(t *testing.T) {
+	script := `
+		local ops = {
+			{ "__add", 42 },
+			{ "__sub", 11 },
+			{ "__mul", 22 },
+			{ "__div", 33 },
+			{ "__idiv", 44 },
+			{ "__mod", 55 },
+			{ "__pow", 66 },
+		}
+		local sm = getmetatable("")
+		for _, pair in ipairs(ops) do
+			local name, expected = pair[1], pair[2]
+			local obj = setmetatable({}, {
+				[name] = function(a, b)
+					assert(a == "a")
+					return expected, "ignored-extra"
+				end,
+			})
+			for i = 1, 20 do
+				local got = sm[name]("a", obj)
+				assert(got == expected, name .. " returned " .. tostring(got))
+			end
+
+			-- Metamethod returning 0 values yields nil cleanly.
+			local emptyObj = setmetatable({}, {
+				[name] = function() end,
+			})
+			assert(sm[name]("a", emptyObj) == nil)
+
+			-- Metamethod raising an error propagates cleanly without pool corruption.
+			local errObj = setmetatable({}, {
+				[name] = function() error("meta-boom", 0) end,
+			})
+			local ok, err = pcall(sm[name], "a", errObj)
+			assert(not ok and err == "meta-boom")
+		end
+
+		-- Operator syntax also delegates cleanly.
+		local tAdd = setmetatable({}, { __add = function() return 42 end })
+		assert(("a" + tAdd) == 42)
+		local tMod = setmetatable({}, { __mod = function() return 99 end })
+		assert(("a" % tMod) == 99)
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+}
+
+func TestStringLibStringToNumberCPUQuota(t *testing.T) {
+	padded := strings.Repeat(" ", 64*500) + "1"
+	scripts := []string{
+		`return function(s) return string.format("%c", s) end`,
+		`return function(s) return string.format("%d", s) end`,
+		`return function(s) return string.format("%f", s) end`,
+		`return function(s) return string.byte("abc", s) end`,
+		`return function(s) return string.byte("abc", 1, s) end`,
+		`return function(s) return string.char(s) end`,
+		`return function(s) return string.rep("a", s) end`,
+		`return function(s) return string.sub("abc", s) end`,
+		`return function(s) return string.sub("abc", 1, s) end`,
+		`return function(s) return string.find("abc", "a", s) end`,
+		`return function(s) return string.match("abc", "a", s) end`,
+		`return function(s) return string.gmatch("abc", "a", s) end`,
+		`return function(s) return string.gsub("abc", "a", "b", s) end`,
+	}
+	for _, source := range scripts {
+		chunk, err := luascript.Compile("quota.lua", []byte(source), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		vm, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 200,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = vm.Call(chunk, luascript.CallOptions{}, luascript.String(padded))
+		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
+	}
+}
+
+func TestPatternCompilationIncrementalMemoryQuota(t *testing.T) {
+	limits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    16 * 1024,
+	}
+	_, err := evalLua(t, `return string.match("x", string.rep("a", 5000))`, limits)
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestStringFormatInfNaNNulFastPathAndPerfHelpers(t *testing.T) {
+	script := `
+		-- Inf and NaN formatting per Lua 5.5.
+		assert(string.format("%f", math.huge) == "inf")
+		assert(string.format("%F", math.huge) == "INF")
+		assert(string.format("%e", math.huge) == "inf")
+		assert(string.format("%E", math.huge) == "INF")
+		assert(string.format("%g", math.huge) == "inf")
+		assert(string.format("%G", math.huge) == "INF")
+		assert(string.format("%a", math.huge) == "inf")
+		assert(string.format("%A", math.huge) == "INF")
+		assert(string.format("%f", -math.huge) == "-inf")
+		assert(string.format("%F", -math.huge) == "-INF")
+		assert(string.format("%+f", math.huge) == "+inf")
+		assert(string.format("% f", math.huge) == " inf")
+		assert(string.format("%+f", -math.huge) == "-inf")
+		assert(string.format("% f", -math.huge) == "-inf")
+		assert(string.format("%6f", math.huge) == "   inf")
+		assert(string.format("%-6f", math.huge) == "inf   ")
+		assert(string.format("%06f", math.huge) == "   inf")
+		assert(string.format("%+06F", math.huge) == "  +INF")
+		assert(string.format("%.2f", math.huge) == "inf")
+
+		local nan = 0 / 0
+		assert(string.format("%f", nan) == "nan")
+		assert(string.format("%F", nan) == "NAN")
+		assert(string.format("%E", nan) == "NAN")
+		assert(string.format("%G", nan) == "NAN")
+		assert(string.format("%A", nan) == "NAN")
+		assert(string.format("%+f", nan) == "+nan")
+		assert(string.format("% f", nan) == " nan")
+		assert(string.format("%06f", nan) == "   nan")
+
+		-- Embedded NUL bytes allowed in plain %s, rejected with any modifier.
+		assert(string.format("%s", "a\0b") == "a\0b")
+		local ok1, err1 = pcall(string.format, "%5s", "a\0b")
+		assert(not ok1 and string.find(err1, "string contains zeros", 1, true), "got: " .. tostring(err1))
+		local ok2, err2 = pcall(string.format, "%.1s", "a\0b")
+		assert(not ok2 and string.find(err2, "string contains zeros", 1, true), "got: " .. tostring(err2))
+		local ok3, err3 = pcall(string.format, "%-s", "a\0b")
+		assert(not ok3 and string.find(err3, "string contains zeros", 1, true), "got: " .. tostring(err3))
+		local nulObj = setmetatable({}, { __tostring = function() return "x\0y" end })
+		local ok4, err4 = pcall(string.format, "%4s", nulObj)
+		assert(not ok4 and string.find(err4, "string contains zeros", 1, true), "got: " .. tostring(err4))
+
+		-- Leading ']' range in bracket class.
+		assert(string.match("_", "[]-a]") == "_")
+		assert(string.match("b", "[^]-a]") == "b")
+		assert(string.match("_", "[^]-a]") == nil)
+
+		-- string.gsub callback reusing Termination across matches (varying return counts).
+		local callIndex = 0
+		local replaced, count = string.gsub("a1b2c3d4", "%a", function(ch)
+			callIndex = callIndex + 1
+			if callIndex == 1 then
+				return ch:upper()
+			elseif callIndex == 2 then
+				return -- 0 values -> keep original
+			elseif callIndex == 3 then
+				return false -- keep original
+			else
+				return "Z", "ignored"
+			end
+		end)
+		assert(replaced == "A1b2c3Z4" and count == 4, "got: " .. tostring(replaced))
+
+		-- string.reverse edge cases.
+		assert(string.reverse("") == "")
+		assert(string.reverse("x") == "x")
+		assert(string.reverse("abcdef") == "fedcba")
+		assert(string.reverse(1234) == "4321")
+
+		-- string.rep doubling-copy growth with separator across sizes.
+		for _, n in ipairs({1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 63, 64, 65}) do
+			local got = string.rep("ab", n, ",")
+			local expectedParts = {}
+			for i = 1, n do expectedParts[i] = "ab" end
+			assert(got == table.concat(expectedParts, ","), "rep mismatch for n=" .. n)
+
+			local emptyGot = string.rep("", n, "::")
+			assert(emptyGot == string.rep("::", n - 1), "empty rep mismatch for n=" .. n)
+		end
+
+		return true
+	`
+	res, err := evalLua(t, script)
+	require.NoError(t, err)
+	val, ok := res.First().AsBool()
+	require.True(t, ok)
+	assert.True(t, val)
+
+	// Plain string %s fast path avoids double memory charging.
+	tightLimits := luascript.Limits{
+		MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+		MaxExecutionUnits: 500_000,
+		MaxMemoryBytes:    48 * 1024,
+	}
+	res, err = evalLua(t, `local s = string.rep("a", 18000); return #string.format("%s", s)`, tightLimits)
+	require.NoError(t, err)
+	formattedLen, ok := res.First().AsInt()
+	require.True(t, ok)
+	assert.Equal(t, int64(18000), formattedLen)
 }

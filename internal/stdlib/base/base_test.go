@@ -1,6 +1,7 @@
 package base_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -347,4 +348,196 @@ func TestTonumberOptionalNilAndASCIIWhitespace(t *testing.T) {
 	assert.Contains(t, err.Error(), "#2 out of range")
 	err = evalLuaError(t, `return tonumber(123, 10)`)
 	assert.Contains(t, err.Error(), "#1 must be a string")
+}
+
+func TestPairsNormalizerCannotBypassMemoryQuota(t *testing.T) {
+	chunk, err := luascript.Compile("pairs_bypass.lua", []byte(`
+		local emptyPairs = setmetatable({}, {
+			__pairs = function() end,
+		})
+		local chunks = {}
+		for round = 1, 30 do
+			for i = 1, 200 do
+				pairs(emptyPairs)
+			end
+			chunks[round] = string.rep("a", 2048)
+		end
+		return #chunks
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 2_000_000,
+			MaxMemoryBytes:    32 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = vm.Eval(chunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestNextSparseTableChargesCPU(t *testing.T) {
+	chunk, err := luascript.Compile("next_sparse.lua", []byte(`
+		local tbl = {}
+		for i = 1, 2000 do
+			tbl[i] = i
+		end
+		for i = 1, 1999 do
+			tbl[i] = nil
+		end
+		local count = 0
+		for i = 1, 200 do
+			local k = next(tbl)
+			if k == 2000 then
+				count = count + 1
+			end
+		end
+		return count
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 30_000,
+			MaxMemoryBytes:    1 << 20,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = vm.Eval(chunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded)
+}
+
+func TestBaseStringToNumberAndVarargCPUQuota(t *testing.T) {
+	padded := strings.Repeat(" ", 64*500) + "1"
+
+	conversionScripts := []string{
+		`return function(s) return select(s, "a", "b") end`,
+		`return function(s) return pcall(error, "boom", s) end`,
+		`return function(s) local iter, st = ipairs({"a", "b"}); return iter(st, s) end`,
+	}
+	for _, source := range conversionScripts {
+		chunk, err := luascript.Compile("conv.lua", []byte(source), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		vm, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 200,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = vm.Call(chunk, luascript.CallOptions{}, luascript.String(padded))
+		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
+	}
+
+	varargScripts := []string{
+		`local function forward(...)
+			for i = 1, 100 do
+				select(1, ...)
+			end
+		end
+		local items = {}
+		for i = 1, 200 do items[i] = i end
+		forward(table.unpack(items))`,
+		`local function forward(...)
+			for i = 1, 100 do
+				assert(true, ...)
+			end
+		end
+		local items = {}
+		for i = 1, 200 do items[i] = i end
+		forward(table.unpack(items))`,
+	}
+	for _, source := range varargScripts {
+		chunk, err := luascript.Compile("vararg.lua", []byte(source), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		vm, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 5_000,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = vm.Eval(chunk, luascript.CallOptions{})
+		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
+	}
+}
+
+func TestToStringLargeNameRespectsMemoryQuotaAndBaseEnvID(t *testing.T) {
+	// _G has a non-zero object ID (created via r.NewTable).
+	idResult := evalLua(t, `
+		local s = tostring(_G)
+		assert(string.find(s, "^table: 0x") ~= nil)
+		assert(s ~= "table: 0x0", "expected non-zero object ID, got " .. s)
+		return true
+	`)
+	okID, validID := idResult.First().AsBool()
+	require.True(t, validID)
+	assert.True(t, okID)
+
+	// Large __name must hit memory quota before allocating the formatted string.
+	chunk, err := luascript.Compile("large_name.lua", []byte(`
+		local name = string.rep("x", 18000)
+		local obj = setmetatable({}, { __name = name })
+		return tostring(obj)
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 500_000,
+			MaxMemoryBytes:    32 * 1024,
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = vm.Eval(chunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+}
+
+func TestAssertMessageContext(t *testing.T) {
+	result := evalLua(t, `
+		-- Default message attaches file:line context.
+		local ok, err = pcall(function() assert(false) end)
+		assert(ok == false)
+		assert(type(err) == "string")
+		assert(string.find(err, "base_test.lua:", 1, true) ~= nil)
+		assert(string.find(err, "assertion failed!", 1, true) ~= nil)
+
+		-- Explicit user-provided messages are raised verbatim without location prefix.
+		ok, err = pcall(function() assert(false, "boom") end)
+		assert(ok == false and err == "boom", "got: " .. tostring(err))
+
+		ok, err = pcall(assert, false, "direct-boom")
+		assert(ok == false and err == "direct-boom", "got: " .. tostring(err))
+
+		ok, err = pcall(function() assert(false, nil) end)
+		assert(ok == false and err == nil)
+
+		ok, err = pcall(function() assert(false, 42) end)
+		assert(ok == false and err == 42)
+
+		local sentinel = { reason = "custom" }
+		ok, err = pcall(function() assert(false, sentinel) end)
+		assert(ok == false and err == sentinel)
+
+		-- Truthy assert returns all arguments.
+		local a, b, c = assert("ok", 1, 2)
+		assert(a == "ok" and b == 1 and c == 2)
+		return true
+	`)
+	ok, valid := result.First().AsBool()
+	require.True(t, valid)
+	assert.True(t, ok)
 }

@@ -10,14 +10,15 @@ func selectF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	if err := c.Check1Arg(); err != nil {
 		return nil, err
 	}
+	if s, ok := c.Arg(0).TryString(); ok {
+		if s == "#" {
+			return c.PushingNext1(t.Runtime, rt.IntValue(int64(len(c.Etc())))), nil
+		}
+		chargeStringConversionCPU(t, c.Arg(0))
+	}
 	n, err := c.IntArg(0)
 	if err != nil {
-		var s string
-		s, err = c.StringArg(0)
-		if err != nil || s != "#" {
-			return nil, errors.New("#1 must be an integer or '#'")
-		}
-		return c.PushingNext1(t.Runtime, rt.IntValue(int64(len(c.Etc())))), nil
+		return nil, errors.New("#1 must be an integer or '#'")
 	}
 	etc := c.Etc()
 	if n < 0 {
@@ -28,7 +29,9 @@ func selectF(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	next := c.Next()
 	if n <= int64(len(etc)) {
-		t.Push(next, etc[n-1:]...)
+		forwarded := etc[n-1:]
+		t.RequireCPU(uint64(len(forwarded)))
+		t.Push(next, forwarded...)
 	}
 	return next, nil
 }

@@ -44,6 +44,17 @@ func Load(r *rt.Runtime) *rt.Table {
 	return pkg
 }
 
+func chargeStringConversionCPU(t *rt.Thread, value rt.Value) {
+	if s, ok := value.TryString(); ok {
+		t.RequireCPU(uint64(len(s)/64 + 1))
+	}
+}
+
+func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.IntArg(index)
+}
+
 func isContinuationByte(b byte) bool {
 	return b&0xC0 == 0x80
 }
@@ -57,6 +68,7 @@ func char(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	bufLen := 0
 	t.RequireCPU(uint64(len(runes)))
 	for i, r := range runes {
+		chargeStringConversionCPU(t, r)
 		n, ok := rt.ToInt(r)
 		if !ok {
 			t.ReleaseBytes(maxLen)
@@ -92,10 +104,7 @@ func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
 	}
 	var position int64
 	if !c.Arg(1).IsNil() {
-		if posStr, ok := c.Arg(1).TryString(); ok {
-			t.RequireCPU(uint64(len(posStr)/64 + 1))
-		}
-		position, err = c.IntArg(1)
+		position, err = intArg(t, c, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -105,22 +114,18 @@ func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
 	if position < 0 || position >= int64(len(s)) {
 		return next, nil
 	}
-	index := int(position)
-	if index > 0 {
-		for index < len(s) && isContinuationByte(s[index]) {
-			t.RequireCPU(1)
-			index++
-		}
+	decode := luastrings.GetDecodeRuneInString(lax)
+	index := 0
+	if position > 0 {
+		prev := int(position) - 1
+		_, prevSize := decode(s[prev:])
+		index = prev + prevSize
 	}
 	if index >= len(s) {
 		return next, nil
 	}
-	decode := luastrings.GetDecodeRuneInString(lax)
 	r, size := decode(s[index:])
 	if r == utf8.RuneError && size <= 1 {
-		return nil, errInvalidCode
-	}
-	if index+size < len(s) && isContinuationByte(s[index+size]) {
 		return nil, errInvalidCode
 	}
 	t.Push1(next, rt.IntValue(int64(index+1)))
@@ -159,11 +164,11 @@ func codepoint(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var startArg int64 = 1
 	s, err := c.StringArg(0)
 	if err == nil && c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		startArg, err = c.IntArg(1)
+		startArg, err = intArg(t, c, 1)
 	}
 	endArg := startArg
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		endArg, err = c.IntArg(2)
+		endArg, err = intArg(t, c, 2)
 	}
 	lax := c.NArgs() >= 4 && rt.Truth(c.Arg(3))
 	if err != nil {
@@ -198,11 +203,11 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var startArg int64 = 1
 	s, err := c.StringArg(0)
 	if err == nil && c.NArgs() >= 2 && !c.Arg(1).IsNil() {
-		startArg, err = c.IntArg(1)
+		startArg, err = intArg(t, c, 1)
 	}
 	var endArg int64 = -1
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		endArg, err = c.IntArg(2)
+		endArg, err = intArg(t, c, 2)
 	}
 	lax := c.NArgs() >= 4 && rt.Truth(c.Arg(3))
 	if err != nil {
@@ -220,7 +225,7 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
-		r, size := decode(s[k:])
+		r, size := decode(s[k:endIndex])
 		if r == utf8.RuneError && size <= 1 {
 			t.Push1(next, rt.NilValue)
 			t.Push1(next, rt.IntValue(int64(k+1)))
@@ -240,14 +245,14 @@ func offset(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var step int64
 	s, err := c.StringArg(0)
 	if err == nil {
-		step, err = c.IntArg(1)
+		step, err = intArg(t, c, 1)
 	}
 	var initialPosition int64 = 1
 	if step < 0 {
 		initialPosition = int64(len(s) + 1)
 	}
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		initialPosition, err = c.IntArg(2)
+		initialPosition, err = intArg(t, c, 2)
 	}
 	if err != nil {
 		return nil, err
@@ -294,7 +299,10 @@ func offset(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	startPosition := int64(index + 1)
 	endPosition := startPosition
-	if index < len(s) {
+	if index < len(s) && s[index]&0x80 != 0 {
+		if isContinuationByte(s[index]) {
+			return nil, errors.New("initial position is a continuation byte")
+		}
 		for index+1 < len(s) && isContinuationByte(s[index+1]) {
 			t.RequireCPU(1)
 			index++

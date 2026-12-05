@@ -19,6 +19,11 @@ func chargeStringConversionCPU(t *rt.Thread, v rt.Value) {
 	}
 }
 
+func intArg(t *rt.Thread, c *rt.GoCont, index int) (int64, error) {
+	chargeStringConversionCPU(t, c.Arg(index))
+	return c.IntArg(index)
+}
+
 func stringBinOp(f func(x, y rt.Value) (rt.Value, bool), op string) func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	return func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		if err := c.CheckNArgs(2); err != nil {
@@ -34,13 +39,13 @@ func stringBinOp(f func(x, y rt.Value) (rt.Value, bool), op string) func(t *rt.T
 			return c.PushingNext1(t.Runtime, z), nil
 		}
 		if y.Type() != rt.StringType {
-			next := c.Next()
-			err, ok := rt.Metacall(t, y, op, []rt.Value{x, y}, next)
+			term := rt.NewTerminationWith(c, 1, false)
+			err, ok := rt.Metacall(t, y, op, []rt.Value{x, y}, term)
 			if ok {
 				if err != nil {
 					return nil, err
 				}
-				return next, nil
+				return c.PushingNext1(t.Runtime, term.Get(0)), nil
 			}
 		}
 		return nil, rt.BinaryArithmeticError(op[2:], nx, ny)
@@ -65,13 +70,13 @@ func stringBinOpErr(f func(x, y rt.Value) (rt.Value, bool, error), op string) fu
 			return c.PushingNext1(t.Runtime, z), nil
 		}
 		if y.Type() != rt.StringType {
-			next := c.Next()
-			err, ok := rt.Metacall(t, y, op, []rt.Value{x, y}, next)
+			term := rt.NewTerminationWith(c, 1, false)
+			err, ok := rt.Metacall(t, y, op, []rt.Value{x, y}, term)
 			if ok {
 				if err != nil {
 					return nil, err
 				}
-				return next, nil
+				return c.PushingNext1(t.Runtime, term.Get(0)), nil
 			}
 		}
 		return nil, rt.BinaryArithmeticError(op[2:], nx, ny)

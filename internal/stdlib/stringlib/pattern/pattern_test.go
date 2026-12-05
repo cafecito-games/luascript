@@ -346,3 +346,111 @@ func TestUnanchoredCaretAndMemSize(t *testing.T) {
 		t.Fatalf("expected literal '^a' match at [2,4), got %v", captures)
 	}
 }
+
+func TestByteRangeExhaustive(t *testing.T) {
+	for a := 0; a <= 255; a++ {
+		for b := 0; b <= 255; b++ {
+			got := byteRange(byte(a), byte(b))
+			var want byteSet
+			if a <= b {
+				for v := a; v <= b; v++ {
+					want.add(byte(v))
+				}
+			}
+			if got != want {
+				t.Fatalf("byteRange(%d, %d) = %x, want %x", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestBracketClassRangeStartingWithClosingBracket(t *testing.T) {
+	pat, err := New("[]-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"]", "^", "_", "`", "a"} {
+		captures, _, matchErr := pat.MatchFromStart(ch, 0, 0)
+		if matchErr != nil {
+			t.Fatal(matchErr)
+		}
+		if !sameCaptures([]Capture{{0, 1}}, captures) {
+			t.Fatalf("[]-a] failed to match %q", ch)
+		}
+	}
+	if captures, _, _ := pat.MatchFromStart("b", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-a] unexpectedly matched 'b': %v", captures)
+	}
+	if captures, _, _ := pat.MatchFromStart("-", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-a] unexpectedly matched '-': %v", captures)
+	}
+
+	negPat, err := New("[^]-a]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captures, _, _ := negPat.MatchFromStart("_", 0, 0); len(captures) != 0 {
+		t.Fatalf("[^]-a] unexpectedly matched '_': %v", captures)
+	}
+	if captures, _, _ := negPat.MatchFromStart("b", 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+		t.Fatalf("[^]-a] failed to match 'b': %v", captures)
+	}
+
+	literalDash, err := New("[]-]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []string{"]", "-"} {
+		if captures, _, _ := literalDash.MatchFromStart(ch, 0, 0); !sameCaptures([]Capture{{0, 1}}, captures) {
+			t.Fatalf("[]-] failed to match %q", ch)
+		}
+	}
+	if captures, _, _ := literalDash.MatchFromStart("a", 0, 0); len(captures) != 0 {
+		t.Fatalf("[]-] unexpectedly matched 'a'")
+	}
+
+	if _, err := New("[^]"); err == nil {
+		t.Fatal("expected error for unclosed bracket class [^]")
+	}
+}
+
+func TestNewWithMemoryIncrementalChargeAndReleaseOnError(t *testing.T) {
+	var used uint64
+	const budget uint64 = 4096
+	exceeded := errors.New("budget exceeded")
+
+	requireBytes := func(n int) uint64 {
+		if used+uint64(n) > budget {
+			panic(exceeded)
+		}
+		used += uint64(n)
+		return uint64(n)
+	}
+	releaseMem := func(n uint64) {
+		used -= n
+	}
+
+	// Syntax error releases all incrementally charged bytes.
+	used = 0
+	_, charged, err := NewWithMemory(strings.Repeat("a", 40)+"(", requireBytes, releaseMem)
+	if err == nil {
+		t.Fatal("expected syntax error")
+	}
+	if charged != 0 || used != 0 {
+		t.Fatalf("expected all memory released on error, got charged=%d used=%d", charged, used)
+	}
+
+	// Oversized pattern stops before allocating past budget.
+	used = 0
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		_, _, _ = NewWithMemory(strings.Repeat("a", 1000), requireBytes, releaseMem)
+	}()
+	if panicked != exceeded {
+		t.Fatalf("expected incremental budget panic, got %v (used=%d)", panicked, used)
+	}
+	if used > budget {
+		t.Fatalf("used %d exceeded budget %d", used, budget)
+	}
+}

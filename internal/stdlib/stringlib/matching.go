@@ -13,6 +13,14 @@ import (
 
 var errInvalidReplPct = errors.New("invalid use of '%' in replacement string")
 
+func compilePattern(t *rt.Thread, patternStr string, anchored bool) (*pattern.Pattern, uint64, error) {
+	t.RequireCPU(uint64(len(patternStr) + 1))
+	if anchored {
+		return pattern.NewWithMemory(patternStr, t.RequireBytes, t.ReleaseMem)
+	}
+	return pattern.NewUnanchoredWithMemory(patternStr, t.RequireBytes, t.ReleaseMem)
+}
+
 func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	var (
 		s, patternStr string
@@ -27,7 +35,7 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		patternStr, err = c.StringArg(1)
 	}
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		init, err = c.IntArg(2)
+		init, err = intArg(t, c, 2)
 	}
 	if err == nil && c.NArgs() >= 4 {
 		plain = rt.Truth(c.Arg(3))
@@ -51,12 +59,10 @@ func find(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 			t.Push1(next, rt.IntValue(int64(si+i+len(patternStr))))
 		}
 	default:
-		t.RequireCPU(uint64(len(patternStr) + 1))
-		pat, err := pattern.New(patternStr)
+		pat, patternMem, err := compilePattern(t, patternStr, true)
 		if err != nil {
 			return nil, err
 		}
-		patternMem := t.RequireBytes(pat.MemSize())
 		defer t.ReleaseMem(patternMem)
 		captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 		t.RequireCPU(usedCPU)
@@ -88,7 +94,7 @@ func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		patternStr, err = c.StringArg(1)
 	}
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		init, err = c.IntArg(2)
+		init, err = intArg(t, c, 2)
 	}
 	if err != nil {
 		return nil, err
@@ -99,12 +105,10 @@ func match(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		t.Push1(next, rt.NilValue)
 		return next, nil
 	}
-	t.RequireCPU(uint64(len(patternStr) + 1))
-	pat, patternErr := pattern.New(patternStr)
+	pat, patternMem, patternErr := compilePattern(t, patternStr, true)
 	if patternErr != nil {
 		return nil, patternErr
 	}
-	patternMem := t.RequireBytes(pat.MemSize())
 	defer t.ReleaseMem(patternMem)
 	captures, usedCPU, matchErr := pat.MatchFromStart(s, si, t.UnusedCPU())
 	t.RequireCPU(usedCPU)
@@ -158,18 +162,16 @@ func gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		patternStr, err = c.StringArg(1)
 	}
 	if err == nil && c.NArgs() >= 3 && !c.Arg(2).IsNil() {
-		init, err = c.IntArg(2)
+		init, err = intArg(t, c, 2)
 	}
 	if err != nil {
 		return nil, err
 	}
-	t.RequireCPU(uint64(len(patternStr) + 1))
 	// In Lua 5.5, a leading '^' in string.gmatch is a literal character, not an anchor.
-	pat, patternErr := pattern.NewUnanchored(patternStr)
+	pat, _, patternErr := compilePattern(t, patternStr, false)
 	if patternErr != nil {
 		return nil, patternErr
 	}
-	t.RequireBytes(pat.MemSize())
 	si := max(luastrings.StringNormPos(s, rt.ClampToInt(init))-1, 0)
 	allowEmpty := true
 	var iterator = func(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
@@ -296,18 +298,16 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	if err == nil && c.NArgs() >= 4 && !c.Arg(3).IsNil() {
 		hasLimit = true
-		maxReplacements, err = c.IntArg(3)
+		maxReplacements, err = intArg(t, c, 3)
 	}
 	if err != nil {
 		return nil, err
 	}
 	replacement = c.Arg(2)
-	t.RequireCPU(uint64(len(patternStr) + 1))
-	pat, patternErr := pattern.New(patternStr)
+	pat, patternMem, patternErr := compilePattern(t, patternStr, true)
 	if patternErr != nil {
 		return nil, patternErr
 	}
-	patternMem := t.RequireBytes(pat.MemSize())
 	defer t.ReleaseMem(patternMem)
 
 	var (
@@ -336,8 +336,9 @@ func gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 			return subToString(t.Runtime, s[gc.Start():gc.End()], val)
 		}
 	} else if replacementCallable, ok := replacement.TryCallable(); ok {
+		term := rt.NewTerminationWith(c, 1, false)
 		replacementFunc = func(captures []pattern.Capture) (string, uint64, bool, error) {
-			term := rt.NewTerminationWith(c, 1, false)
+			term.Reset()
 			cont := replacementCallable.Continuation(t, term)
 			gc := captures[0]
 			i := 0

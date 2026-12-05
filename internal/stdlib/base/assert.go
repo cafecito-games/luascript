@@ -9,16 +9,15 @@ func assert(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	arg := c.Arg(0)
 	etc := c.Etc()
 	if !rt.Truth(arg) {
-		var msg rt.Value
 		if len(etc) == 0 {
-			msg = rt.StringValue("assertion failed!")
-		} else {
-			msg = etc[0]
+			return nil, rt.NewError(rt.StringValue("assertion failed!")).AddContext(c.Next(), 1)
 		}
-		err := rt.NewError(msg).AddContext(c.Next(), 1)
-		return nil, err
+		return nil, rt.NewError(etc[0]).AddContext(c.Next(), 0)
 	}
 	next := c.Next()
+	if len(etc) > 0 {
+		t.RequireCPU(uint64(len(etc)))
+	}
 	t.Push1(next, arg)
 	t.Push(next, etc...)
 	return next, nil

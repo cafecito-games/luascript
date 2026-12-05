@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unsafe"
 )
 
 const maxPatternSize = 10000
@@ -16,38 +17,49 @@ type patternBuilder struct {
 	i                       int
 	allowStartAnchor        bool
 	anchorLeft, anchorRight bool
+	requireBytes            func(int) uint64
+	releaseMem              func(uint64)
+	chargedMem              uint64
 }
 
-func (pb *patternBuilder) getPattern() (*Pattern, error) {
-	// var anchorLeft, anchorRight bool
-	// if len(pb.ptn) > 0 && pb.ptn[0] == '^' {
-	// 	anchorLeft = true
-	// 	pb.ptn = pb.ptn[1:]
-	// }
-	// if last := len(pb.ptn) - 1; last >= 0 && pb.ptn[last] == '$' {
-	// 	anchorRight = true
-	// 	pb.ptn = pb.ptn[:last]
-	// }
+func (pb *patternBuilder) charge(bytes int) {
+	if pb.requireBytes != nil && bytes > 0 {
+		pb.chargedMem += pb.requireBytes(bytes)
+	}
+}
+
+func (pb *patternBuilder) releaseAll() {
+	if pb.releaseMem != nil && pb.chargedMem > 0 {
+		pb.releaseMem(pb.chargedMem)
+		pb.chargedMem = 0
+	}
+}
+
+func (pb *patternBuilder) getPattern() (*Pattern, uint64, error) {
+	pb.charge(int(unsafe.Sizeof(Pattern{})))
 	sz := 0
 	for pb.i < len(pb.ptn) {
-		err := pb.getPatternItem()
-		if err != nil {
-			return nil, err
-		}
 		sz++
 		if sz > maxPatternSize {
-			return nil, errPatternTooComplex
+			pb.releaseAll()
+			return nil, 0, errPatternTooComplex
+		}
+		err := pb.getPatternItem()
+		if err != nil {
+			pb.releaseAll()
+			return nil, 0, err
 		}
 	}
 	if len(pb.cStack) != 0 {
-		return nil, errUnfinishedCapture
+		pb.releaseAll()
+		return nil, 0, errUnfinishedCapture
 	}
 	return &Pattern{
 		items:        pb.items,
 		captureCount: int(pb.ciMax),
 		startAnchor:  pb.anchorLeft,
 		endAnchor:    pb.anchorRight,
-	}, nil
+	}, pb.chargedMem, nil
 }
 
 func (pb *patternBuilder) next() (byte, error) {
@@ -64,6 +76,14 @@ func (pb *patternBuilder) back() {
 }
 
 func (pb *patternBuilder) emit(item patternItem) {
+	if len(pb.items) == cap(pb.items) {
+		newCap := min(max(cap(pb.items)*2, 8), maxPatternSize)
+		deltaBytes := (newCap - cap(pb.items)) * int(unsafe.Sizeof(patternItem{}))
+		pb.charge(deltaBytes)
+		grown := make([]patternItem, len(pb.items), newCap)
+		copy(grown, pb.items)
+		pb.items = grown
+	}
 	pb.items = append(pb.items, item)
 }
 
@@ -187,7 +207,7 @@ func (pb *patternBuilder) getPatternItem() error {
 }
 
 func (pb *patternBuilder) checkCapture(ci uint64) bool {
-	if ci > pb.ciMax {
+	if ci == 0 || ci > pb.ciMax {
 		return false
 	}
 	return !slices.Contains(pb.cStack, ci)
@@ -225,10 +245,6 @@ func (pb *patternBuilder) getUnion() (s byteSet, err error) {
 		neg = true
 		b, err = pb.next()
 	}
-	if b == ']' {
-		s.add(b)
-		b, err = pb.next()
-	}
 	var r byteSet
 	unionItems := 0
 Loop:
@@ -237,12 +253,13 @@ Loop:
 		if unionItems > maxPatternSize*2 {
 			return byteSet{}, errors.New("pattern too complex")
 		}
-		switch b {
-		case ']':
+		if b == ']' && unionItems > 1 {
 			if neg {
 				s.complement()
 			}
 			return
+		}
+		switch b {
 		case '%':
 			b, err = pb.next()
 			if err != nil {

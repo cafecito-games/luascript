@@ -1,6 +1,7 @@
 package utf8lib_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,12 +25,25 @@ func evalLua(t *testing.T, source string, limits ...luascript.Limits) (luascript
 
 func TestUTF8OffsetEdgeCases(t *testing.T) {
 	script := `
-		-- Leading continuation byte with n=0 must not panic.
-		local s1, e1 = utf8.offset("\x80", 0, 1)
-		assert(s1 == 1 and e1 == 1, "expected 1, 1 got " .. tostring(s1) .. "," .. tostring(e1))
+		-- Leading continuation byte with n=0 must reject initial continuation byte.
+		local ok1, err1 = pcall(utf8.offset, "\x80", 0, 1)
+		assert(not ok1 and string.find(err1, "initial position is a continuation byte", 1, true), "got: " .. tostring(err1))
 
-		local s2, e2 = utf8.offset("\x80\x80", 0, 2)
-		assert(s2 == 1 and e2 == 2)
+		local ok2, err2 = pcall(utf8.offset, "\x80\x80", 0, 2)
+		assert(not ok2 and string.find(err2, "initial position is a continuation byte", 1, true), "got: " .. tostring(err2))
+
+		local ok3, err3 = pcall(utf8.offset, "\x80a", -2)
+		assert(not ok3 and string.find(err3, "initial position is a continuation byte", 1, true), "got: " .. tostring(err3))
+
+		-- Valid n=0 lookup inside a multi-byte character returns its full byte span.
+		local se1, ee1 = utf8.offset("€", 0, 2)
+		assert(se1 == 1 and ee1 == 3)
+		local se2, ee2 = utf8.offset("€", 0, 3)
+		assert(se2 == 1 and ee2 == 3)
+
+		-- ASCII lead byte must not absorb trailing stray continuation bytes.
+		local sa1, ea1 = utf8.offset("a\x80\x80", 1)
+		assert(sa1 == 1 and ea1 == 1, "expected 1, 1 got " .. tostring(sa1) .. "," .. tostring(ea1))
 
 		-- Out-of-bounds positive advance returns a single nil.
 		assert(select("#", utf8.offset("", 2)) == 1)
@@ -110,11 +124,26 @@ func TestUTF8CodesStatelessAndLax(t *testing.T) {
 		-- Leading continuation byte errors immediately.
 		assert(not pcall(utf8.codes, "\x80"))
 
-		-- Stray continuation byte after valid character errors during iteration.
+		-- Stray continuation byte after valid character yields preceding characters before erroring.
+		local yieldedPos, yieldedCp = {}, {}
 		local ok = pcall(function()
-			for _, _ in utf8.codes("a\x80") do end
+			for pos, cp in utf8.codes("a\x80") do
+				yieldedPos[#yieldedPos + 1] = pos
+				yieldedCp[#yieldedCp + 1] = cp
+			end
 		end)
 		assert(not ok)
+		assert(#yieldedPos == 1 and yieldedPos[1] == 1 and yieldedCp[1] == 97)
+
+		local mbPos, mbCp = {}, {}
+		local okMb = pcall(function()
+			for pos, cp in utf8.codes("\xc3\xa9\x80") do
+				mbPos[#mbPos + 1] = pos
+				mbCp[#mbCp + 1] = cp
+			end
+		end)
+		assert(not okMb)
+		assert(#mbPos == 1 and mbPos[1] == 1 and mbCp[1] == 0xe9)
 
 		-- Any truthy value enables lax mode; nil/false keeps strict mode.
 		local laxCp
@@ -181,7 +210,15 @@ func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
 		assert(n1 == nil and p1 == 1)
 		local n2, p2 = utf8.len("\xf8\x80\x80\x80\x80", 1, -1, true)
 		assert(n2 == nil and p2 == 1)
-		assert(utf8.len("\xc3\xa9", 1, 1) == 1)
+		local n3, p3 = utf8.len("\xc3\xa9", 1, 1)
+		assert(n3 == nil and p3 == 1)
+		local n4, p4 = utf8.len("€", 1, 1)
+		assert(n4 == nil and p4 == 1)
+		local n5, p5 = utf8.len("€", 1, 2)
+		assert(n5 == nil and p5 == 1)
+		assert(utf8.len("€", 1, 3) == 1)
+		local n6, p6 = utf8.len("a€", 1, 3)
+		assert(n6 == nil and p6 == 2)
 
 		return true
 	`
@@ -190,4 +227,33 @@ func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
 	val, ok := res.First().AsBool()
 	require.True(t, ok)
 	assert.True(t, val)
+}
+
+func TestUTF8StringToNumberCPUQuota(t *testing.T) {
+	padded := strings.Repeat(" ", 64*500) + "1"
+	scripts := []string{
+		`return function(s) return utf8.char(s) end`,
+		`return function(s) return utf8.codepoint("abc", s) end`,
+		`return function(s) return utf8.codepoint("abc", 1, s) end`,
+		`return function(s) return utf8.len("abc", s) end`,
+		`return function(s) return utf8.len("abc", 1, s) end`,
+		`return function(s) return utf8.offset("abc", s) end`,
+		`return function(s) return utf8.offset("abc", 1, s) end`,
+	}
+	for _, source := range scripts {
+		chunk, err := luascript.Compile("quota.lua", []byte(source), luascript.CompileOptions{})
+		require.NoError(t, err)
+
+		vm, err := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+				MaxExecutionUnits: 200,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, err)
+
+		_, err = vm.Call(chunk, luascript.CallOptions{}, luascript.String(padded))
+		require.ErrorIs(t, err, luascript.ErrExecutionLimitExceeded, "expected CPU quota exceeded for %s", source)
+	}
 }
