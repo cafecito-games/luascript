@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"github.com/cafecito-games/luascript/internal/vm"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
+
+const defaultMaxCasesBytes int64 = 10 << 20
 
 type fixtureFile struct {
 	Cases []fixtureCase `json:"cases"`
@@ -74,6 +77,10 @@ func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report 
 }
 
 func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*preparedCase, error) {
+	return loadCasesWithLimit(input, path, defaults, defaultMaxCasesBytes)
+}
+
+func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits, limit int64) ([]*preparedCase, error) {
 	if path != "-" {
 		file, err := os.Open(path)
 		if err != nil {
@@ -82,7 +89,11 @@ func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*prep
 		defer func() { _ = file.Close() }()
 		input = file
 	}
-	decoder := json.NewDecoder(input)
+	data, err := readBoundedCases(input, limit)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	var fixture fixtureFile
@@ -116,6 +127,23 @@ func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*prep
 		cases = append(cases, prepared)
 	}
 	return cases, nil
+}
+
+func readBoundedCases(input io.Reader, limit int64) ([]byte, error) {
+	reader := &io.LimitedReader{R: input, N: limit}
+	data, err := io.ReadAll(reader)
+	if err != nil || reader.N > 0 {
+		return data, err
+	}
+	var probe [1]byte
+	n, err := io.ReadFull(input, probe[:])
+	if n != 0 {
+		return nil, fmt.Errorf("cases input exceeds maximum allowed size of %d bytes", limit)
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return data, err
 }
 
 type preparedCase struct {
@@ -186,7 +214,10 @@ func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error
 func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) caseReport {
 	result := caseReport{Name: test.name, Limits: limitsReport(test.limits)}
 	var execution luascript.EvalResult
-	err := instance.Reset(test.limits)
+	var err error
+	if instance.Limits() != test.limits {
+		err = instance.Reset(test.limits)
+	}
 	if err == nil {
 		execution, err = instance.Call(chunk, luascript.CallOptions{Globals: test.globals}, test.args...)
 	}
@@ -204,7 +235,8 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	}
 	var argumentError *luascript.HostArgumentError
 	invalidMockArg := errors.As(err, &argumentError)
-	expectedArgumentError := isStandaloneHostArgumentError(err) && !argumentError.Caught &&
+	standaloneArgumentError := isStandaloneHostArgumentError(err)
+	expectedArgumentError := standaloneArgumentError && !argumentError.Caught &&
 		test.errorCode != "" && result.Error != nil && result.Error.Code == test.errorCode &&
 		errorCode(argumentError, "") == test.errorCode
 
@@ -216,7 +248,7 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 			result.Diagnostics = append(result.Diagnostics, *result.Error)
 			result.fail("expected_error", fmt.Sprintf("expected %s, got %s", test.errorCode, result.Error.Code))
 		}
-	case result.Error != nil && !invalidMockArg:
+	case result.Error != nil && !standaloneArgumentError:
 		result.Diagnostics = append(result.Diagnostics, *result.Error)
 	case result.Returns != nil && !reflect.DeepEqual(test.returns, *result.Returns):
 		result.fail("return_mismatch", fmt.Sprintf("expected %s, got %s", describeValues(test.returns), describeValues(*result.Returns)))

@@ -81,9 +81,28 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 			return 0
 		}
 		report.fail("usage", "", err)
-		return renderReport(report, opts.json || jsonRequested, 2, output, stderr)
+		return renderReport(report, jsonRequested, 2, output, stderr)
 	}
 	if opts.version {
+		report.Command = "version"
+		hasOtherFlags := false
+		flags.Visit(func(option *flag.Flag) {
+			if option.Name != "version" && option.Name != "json" {
+				hasOtherFlags = true
+			}
+		})
+		if flags.NArg() != 0 || hasOtherFlags {
+			report.fail("usage", "", errors.New("version takes no script or other options"))
+			return renderReport(report, opts.json, 2, output, stderr)
+		}
+		if opts.json {
+			report.Version = &versionReport{
+				Version:   version,
+				Commit:    commit,
+				BuildDate: date,
+			}
+			return renderReport(report, true, 0, output, stderr)
+		}
 		printVersion(output)
 		return 0
 	}
@@ -145,7 +164,9 @@ func intersperseFlags(flags *flag.FlagSet, arguments []string) ([]string, bool) 
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 		if name == "json" {
 			if hasValue {
-				jsonRequested, _ = strconv.ParseBool(value)
+				if parsed, err := strconv.ParseBool(value); err == nil {
+					jsonRequested = parsed
+				}
 			} else {
 				jsonRequested = true
 			}
@@ -176,7 +197,9 @@ func hasJSONFlag(flags *flag.FlagSet, arguments []string) bool {
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(argument, "-"), "-"), "=")
 		if name == "json" {
 			if hasValue {
-				jsonRequested, _ = strconv.ParseBool(value)
+				if parsed, err := strconv.ParseBool(value); err == nil {
+					jsonRequested = parsed
+				}
 			} else {
 				jsonRequested = true
 			}

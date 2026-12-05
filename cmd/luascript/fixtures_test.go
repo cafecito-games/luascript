@@ -3,10 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
 func TestFixturesRunWithIsolatedInputsAndMeteredMocks(t *testing.T) {
@@ -387,4 +390,60 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.NotNil(t, nonCallableResult.Cases[0].Error)
 	assert.Equal(t, "runtime_error", nonCallableResult.Cases[0].Error.Code)
 	assert.Equal(t, "unexpected_mock_call", nonCallableResult.Cases[0].Diagnostics[len(nonCallableResult.Cases[0].Diagnostics)-1].Code)
+}
+
+func TestFixturesReportRealErrorAfterCaughtInvalidMockArg(t *testing.T) {
+	t.Run("execution limit exceeded after caught invalid mock arg", func(t *testing.T) {
+		script := `return function(mock)
+			pcall(mock, function() end)
+			while true do end
+		end`
+		fixtures := `{"cases":[{"name":"quota after invalid mock","args":[{"$mock":"m"}],
+			"limits":{"execution_units":100},"returns":[1]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "execution_limit_exceeded", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for i, item := range entry.Diagnostics {
+			codes[i] = item.Code
+		}
+		assert.Contains(t, codes, "execution_limit_exceeded")
+		assert.Contains(t, codes, "unexpected_mock_call")
+	})
+
+	t.Run("runtime error after caught invalid mock arg", func(t *testing.T) {
+		script := `return function(mock)
+			pcall(mock, function() end)
+			error("real crash")
+		end`
+		fixtures := `{"cases":[{"name":"crash after invalid mock","args":[{"$mock":"m"}],"returns":[1]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.NotNil(t, entry.Error)
+		assert.Equal(t, "runtime_error", entry.Error.Code)
+		codes := make([]string, len(entry.Diagnostics))
+		for i, item := range entry.Diagnostics {
+			codes[i] = item.Code
+		}
+		assert.Contains(t, codes, "runtime_error")
+		assert.Contains(t, codes, "unexpected_mock_call")
+	})
+}
+
+func TestFixturesRejectOversizedCasesInput(t *testing.T) {
+	payload := `{"cases":[{"name":"a","returns":[1]}]}`
+	cases, err := loadCasesWithLimit(strings.NewReader(payload), "-", luascript.DefaultLimits(), int64(len(payload)))
+	require.NoError(t, err)
+	require.Len(t, cases, 1)
+
+	_, err = loadCasesWithLimit(strings.NewReader(payload), "-", luascript.DefaultLimits(), int64(len(payload)-1))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
 }

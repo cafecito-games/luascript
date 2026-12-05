@@ -43,7 +43,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 			return nil, nil
 		})
 
-		usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
+		usage, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
 			machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
 			return nil
 		}, nil)
@@ -83,8 +83,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		_, err := machine.Call(
 			unit,
 			2,
-			false,
-			false,
+			nil,
 			func(env *rt.Table) error {
 				machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
 				return nil
@@ -108,7 +107,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
-		_, err := machine.Eval(unit, 1, false, false, nil, nil)
+		_, err := machine.Eval(unit, 1, nil, nil, nil)
 		require.Error(t, err)
 		var runtimeErr *RuntimeError
 		require.ErrorAs(t, err, &runtimeErr)
@@ -126,7 +125,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 500, MaxMemoryBytes: 128 * 1024})
-		usage, err := machine.Eval(unit, 1, false, false, nil, nil)
+		usage, err := machine.Eval(unit, 1, nil, nil, nil)
 		require.ErrorIs(t, err, ErrExecutionLimitExceeded)
 		assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(500))
 	})
@@ -141,7 +140,7 @@ func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
 		panic("host callback panic")
 	})
 
-	usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
+	usage, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -170,7 +169,7 @@ func TestMachineRecoveredHostPanicDuringCloseCleanupPreservesUsage(t *testing.T)
 		panic("close callback panic")
 	})
 
-	usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
+	usage, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -193,7 +192,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 		units[index] = unit
 
 		var got int64
-		_, err := machine.Eval(unit, 1, false, false, nil, func(results []rt.Value) error {
+		_, err := machine.Eval(unit, 1, nil, nil, func(results []rt.Value) error {
 			require.Len(t, results, 1)
 			got = results[0].AsInt()
 			return nil
@@ -209,7 +208,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	recentUnit := units[totalUnits-1]
 	cachedCode := machine.compiledCode[recentUnit]
 	require.NotNil(t, cachedCode)
-	_, err := machine.Eval(recentUnit, 1, false, false, nil, nil)
+	_, err := machine.Eval(recentUnit, 1, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Same(t, cachedCode, machine.compiledCode[recentUnit])
 
@@ -219,7 +218,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	assert.False(t, stillPresent)
 
 	var reloaded int64
-	_, err = machine.Eval(evictedUnit, 1, false, false, nil, func(results []rt.Value) error {
+	_, err = machine.Eval(evictedUnit, 1, nil, nil, func(results []rt.Value) error {
 		require.Len(t, results, 1)
 		reloaded = results[0].AsInt()
 		return nil
@@ -227,4 +226,82 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), reloaded)
 	assert.Len(t, machine.compiledCode, maxCompiledCodeCacheEntries)
+}
+
+func TestMachineNilUnitReturnsErrorWithoutPanic(t *testing.T) {
+	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+
+	_, err := machine.Eval(nil, 1, nil, nil, nil)
+	require.ErrorIs(t, err, ErrNilUnit)
+
+	_, err = machine.Call(nil, 1, nil, nil, nil, nil)
+	require.ErrorIs(t, err, ErrNilUnit)
+}
+
+func TestHostCallNilGuardsAndDetachedArguments(t *testing.T) {
+	var nilCall *HostCall
+	assert.Nil(t, nilCall.Arguments())
+	assert.NotPanics(t, func() {
+		nilCall.ChargeExecution(100)
+		nilCall.ChargeMemory(100)
+	})
+
+	zeroCall := HostCall{}
+	assert.Nil(t, zeroCall.Arguments())
+	assert.NotPanics(t, func() {
+		zeroCall.ChargeExecution(100)
+		zeroCall.ChargeMemory(100)
+	})
+
+	unit := compileTestUnit(t, "detached_args.lua", `
+		capture("first", 10)
+		capture("second", 20)
+	`)
+	machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
+	var captured [][]rt.Value
+	captureFn := machine.NewHostFunction("capture", func(call *HostCall) ([]rt.Value, error) {
+		args := call.Arguments()
+		captured = append(captured, args)
+		return nil, nil
+	})
+
+	_, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
+		machine.Runtime().SetTable(env, rt.StringValue("capture"), rt.FunctionValue(captureFn))
+		return nil
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, captured, 2)
+	require.Len(t, captured[0], 2)
+	assert.Equal(t, "first", captured[0][0].AsString())
+	assert.Equal(t, int64(10), captured[0][1].AsInt())
+	require.Len(t, captured[1], 2)
+	assert.Equal(t, "second", captured[1][0].AsString())
+	assert.Equal(t, int64(20), captured[1][1].AsInt())
+}
+
+func TestErrorObserverDoesNotConsumeGuestQuota(t *testing.T) {
+	unit := compileTestUnit(t, "boundary_err.lua", `failAtBoundary()`)
+	machine := New(Limits{MaxExecutionUnits: 1_000, MaxMemoryBytes: 128 * 1024})
+	failFn := machine.NewHostFunction("failAtBoundary", func(call *HostCall) ([]rt.Value, error) {
+		unusedCPU := machine.Runtime().UnusedCPU()
+		if unusedCPU > 1 {
+			call.ChargeExecution(unusedCPU - 1)
+		}
+		unusedMem := machine.Runtime().UnusedMem()
+		if unusedMem > 1 {
+			call.ChargeMemory(unusedMem - 1)
+		}
+		return nil, fmt.Errorf("boundary error")
+	})
+
+	_, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
+		machine.Runtime().SetTable(env, rt.StringValue("failAtBoundary"), rt.FunctionValue(failFn))
+		return nil
+	}, nil)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrExecutionLimitExceeded)
+	require.NotErrorIs(t, err, ErrMemoryLimitExceeded)
+	var runtimeErr *RuntimeError
+	require.ErrorAs(t, err, &runtimeErr)
+	assert.Contains(t, runtimeErr.Message, "boundary error")
 }
