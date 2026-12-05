@@ -576,6 +576,17 @@ func (t *hashTable) findStringWithRuntime(r *Runtime, k Value) Value {
 	return it.value
 }
 
+func (t *hashTable) findStringCheckCollision(r *Runtime, k Value) (Value, bool) {
+	if t == nil {
+		return NilValue, false
+	}
+	it, _, collided := findSlotWithProbes(r, t.slots, (1<<t.base)-1, k, stringKey)
+	if it == nil {
+		return NilValue, collided
+	}
+	return it.value, collided
+}
+
 func (t *hashTable) removeKey(k Value) (wasSet bool) {
 	return t.removeKeyWithRuntime(nil, k)
 }
@@ -807,6 +818,13 @@ func updateNextFree(slots []hashTableSlot, nextFree uintptr) uintptr {
 // the keys are compared with equalsString, which needs no call; both
 // comparisons are written out so that they inline.
 func findSlotWithRuntime(r *Runtime, slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *hashTableSlot, i uintptr) {
+	it, i, _ = findSlotWithProbes(r, slots, mask, k, kind)
+	return
+}
+
+// findSlotWithProbes is like findSlotWithRuntime and also reports whether the
+// lookup followed at least one collision link past the primary slot.
+func findSlotWithProbes(r *Runtime, slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *hashTableSlot, i uintptr, collided bool) {
 	// For a small table, it's cheaper not to calculate the hash
 	if mask < smallHashTableSize {
 		for j := int(mask); j >= 0; j-- {
@@ -816,17 +834,18 @@ func findSlotWithRuntime(r *Runtime, slots []hashTableSlot, mask uintptr, k Valu
 				return
 			}
 		}
-		return nil, 0
+		return nil, 0, false
 	}
 	i = k.Hash() & mask
 	it = &slots[i]
 	if it.isChained() {
-		return nil, 0
+		return nil, 0, false
 	}
 	for (kind != stringKey || !it.key.equalsString(k)) && (kind != anyKey || !it.key.Equals(k)) {
 		if !it.hasNext() {
-			return nil, 0
+			return nil, 0, collided
 		}
+		collided = true
 		if r != nil {
 			r.RequireCPU(1)
 		}

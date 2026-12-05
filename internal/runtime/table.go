@@ -117,8 +117,8 @@ func (t *Table) metaField(id metaID) Value {
 	if h == nil || h.metaAbsent&(1<<id) != 0 {
 		return NilValue
 	}
-	v := h.findString(metaNames[id])
-	if v.IsNil() {
+	v, collided := h.findStringCheckCollision(nil, metaNames[id])
+	if v.IsNil() && !collided {
 		h.metaAbsent |= 1 << id
 	}
 	return v

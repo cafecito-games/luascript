@@ -9,6 +9,7 @@ import (
 const QuotasAvailable = true
 
 type contextFrame struct {
+	id            uint64
 	hardLimits    RuntimeResources
 	softLimits    RuntimeResources
 	usedResources RuntimeResources
@@ -33,8 +34,9 @@ type contextFrame struct {
 
 type runtimeContextManager struct {
 	contextFrame
-	parents   []contextFrame
-	parentBuf [4]contextFrame
+	nextFrameID uint64
+	parents     []contextFrame
+	parentBuf   [4]contextFrame
 }
 
 type contextSnapshot struct {
@@ -88,33 +90,101 @@ func (s *contextSnapshot) SetStopLevel(stopLevel StopLevel) {
 }
 
 type parentContextView struct {
-	manager *runtimeContextManager
-	index   int
+	manager  *runtimeContextManager
+	index    int
+	frameID  uint64
+	snapshot contextSnapshot
 }
 
 var _ RuntimeContext = (*parentContextView)(nil)
 
-func (v *parentContextView) frame() *contextFrame {
-	return &v.manager.parents[v.index]
+func newParentContextView(m *runtimeContextManager, index int) *parentContextView {
+	var parentSnap *contextSnapshot
+	for i := range index {
+		snap := snapshotFromFrame(&m.parents[i], parentSnap)
+		parentSnap = &snap
+	}
+	f := &m.parents[index]
+	return &parentContextView{
+		manager:  m,
+		index:    index,
+		frameID:  f.id,
+		snapshot: snapshotFromFrame(f, parentSnap),
+	}
 }
 
-func (v *parentContextView) HardLimits() RuntimeResources    { return v.frame().hardLimits }
-func (v *parentContextView) SoftLimits() RuntimeResources    { return v.frame().softLimits }
-func (v *parentContextView) UsedResources() RuntimeResources { return v.frame().usedResources }
-func (v *parentContextView) Status() RuntimeContextStatus    { return v.frame().status }
-func (v *parentContextView) RequiredFlags() ComplianceFlags  { return v.frame().requiredFlags }
-func (v *parentContextView) Due() bool {
-	f := v.frame()
-	return f.stopLevel&SoftStop != 0 || !f.softLimits.Dominates(f.usedResources)
-}
-func (v *parentContextView) Parent() RuntimeContext {
-	if v.index <= 0 {
-		return nil
+func (v *parentContextView) liveFrame() (*contextFrame, bool) {
+	if v.index < len(v.manager.parents) && v.manager.parents[v.index].id == v.frameID {
+		return &v.manager.parents[v.index], false
 	}
-	return &parentContextView{manager: v.manager, index: v.index - 1}
+	if v.index == len(v.manager.parents) && v.manager.id == v.frameID {
+		return &v.manager.contextFrame, true
+	}
+	return nil, false
 }
+
+func (v *parentContextView) HardLimits() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.hardLimits
+	}
+	return v.snapshot.hardLimits
+}
+
+func (v *parentContextView) SoftLimits() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.softLimits
+	}
+	return v.snapshot.softLimits
+}
+
+func (v *parentContextView) UsedResources() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.usedResources
+	}
+	return v.snapshot.usedResources
+}
+
+func (v *parentContextView) Status() RuntimeContextStatus {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.status
+	}
+	return v.snapshot.status
+}
+
+func (v *parentContextView) RequiredFlags() ComplianceFlags {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.requiredFlags
+	}
+	return v.snapshot.requiredFlags
+}
+
+func (v *parentContextView) Due() bool {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.stopLevel&SoftStop != 0 || !f.softLimits.Dominates(f.usedResources)
+	}
+	return v.snapshot.Due()
+}
+
+func (v *parentContextView) Parent() RuntimeContext {
+	if f, _ := v.liveFrame(); f != nil {
+		if v.index <= 0 {
+			return nil
+		}
+		return newParentContextView(v.manager, v.index-1)
+	}
+	return v.snapshot.Parent()
+}
+
 func (v *parentContextView) SetStopLevel(stopLevel StopLevel) {
-	f := v.frame()
+	f, isActive := v.liveFrame()
+	if f == nil {
+		v.snapshot.SetStopLevel(stopLevel)
+		return
+	}
+	if isActive {
+		v.manager.SetStopLevel(stopLevel)
+		return
+	}
 	f.stopLevel |= stopLevel
 	if stopLevel&HardStop == 0 {
 		return
@@ -174,7 +244,9 @@ func fastLimit(hardLimit uint64, stopLevel StopLevel) uint64 {
 func (m *runtimeContextManager) initRoot() {
 	clear(m.parents)
 	m.parents = m.parentBuf[:0]
+	m.nextFrameID++
 	m.contextFrame = contextFrame{
+		id:           m.nextFrameID,
 		status:       StatusLive,
 		cpuFastLimit: ^uint64(0),
 		memFastLimit: ^uint64(0),
@@ -196,7 +268,9 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	} else {
 		m.parents = m.parentBuf[:0]
 	}
+	m.nextFrameID++
 	m.contextFrame = contextFrame{
+		id:            m.nextFrameID,
 		hardLimits:    hardLimits,
 		requiredFlags: flags,
 		status:        StatusLive,
@@ -243,7 +317,7 @@ func (m *runtimeContextManager) Parent() RuntimeContext {
 	if len(m.parents) == 0 {
 		return nil
 	}
-	return &parentContextView{manager: m, index: len(m.parents) - 1}
+	return newParentContextView(m, len(m.parents)-1)
 }
 
 func (m *runtimeContextManager) SetStopLevel(stopLevel StopLevel) {
@@ -272,6 +346,8 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 		m.parents = m.parentBuf[:0]
 	}
 	m.parents = append(m.parents, m.contextFrame)
+	m.nextFrameID++
+	m.id = m.nextFrameID
 	if !m.softLimits.Dominates(m.usedResources) {
 		m.stopLevel |= SoftStop
 	}

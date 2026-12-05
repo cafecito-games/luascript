@@ -65,6 +65,22 @@ func hintMiss(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 	return it
 }
 
+func hintedStringWithCollision(r *Runtime, h *hashTable, k Value, hint *uint16) (Value, bool) {
+	if g := uintptr(*hint); g < uintptr(1)<<h.base {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() && !it.isChained() {
+			return it.value, false
+		}
+	}
+	it, i, collided := findSlotWithProbes(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
+	if it == nil || it.value.IsNil() {
+		return NilValue, collided
+	}
+	if !it.isChained() {
+		*hint = uint16(i)
+	}
+	return it.value, collided
+}
+
 // indexStringAt is IndexString with a site's hint.
 func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, error) {
 	t.RequireCPU(1)
@@ -82,8 +98,9 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	if isTable && tbl.meta != nil && tbl.meta.hashTable != nil {
 		mh := tbl.meta.hashTable
 		if mh.metaAbsent&(1<<metaIndex) == 0 {
-			idxVal = hintedString(t.Runtime, mh, metaNames[metaIndex], &hint.metaSlot)
-			if idxVal.IsNil() {
+			var collided bool
+			idxVal, collided = hintedStringWithCollision(t.Runtime, mh, metaNames[metaIndex], &hint.metaSlot)
+			if idxVal.IsNil() && !collided {
 				mh.metaAbsent |= 1 << metaIndex
 			}
 		}

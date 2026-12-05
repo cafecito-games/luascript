@@ -1262,3 +1262,91 @@ func TestHardStoppingParentTerminatesChildImmediately(t *testing.T) {
 	require.ErrorAs(t, outerErr2, &termErr)
 	assert.Equal(t, TerminationForceKill, termErr.Kind())
 }
+
+func TestMetatableMissDeterminismAcrossCalls(t *testing.T) {
+	r := New(io.Discard)
+	installBaseTestHelpers(r)
+	mt := r.MainThread()
+	env := r.GlobalEnv()
+
+	// Build a shared 16-slot library-like table where "__index" is absent and hashes into a chain.
+	sharedMeta := r.NewTable()
+	for i, name := range []string{
+		"byte", "char", "find", "format", "gmatch", "gsub", "len", "lower",
+		"match", "pack", "packsize", "rep", "reverse", "sub", "unpack", "upper",
+	} {
+		r.SetTable(sharedMeta, StringValue(name), IntValue(int64(i+1)))
+	}
+	r.SetTable(env, StringValue("sharedMeta"), TableValue(sharedMeta))
+
+	chunk, err := r.CompileAndLoadLuaChunk("meta_miss_det", []byte(`
+		local t = setmetatable({}, sharedMeta)
+		return t.missing
+	`), TableValue(env))
+	require.NoError(t, err)
+
+	bracketChunk, err := r.CompileAndLoadLuaChunk("meta_miss_bracket", []byte(`
+		local t = setmetatable({}, sharedMeta)
+		return t[1]
+	`), TableValue(env))
+	require.NoError(t, err)
+
+	evalCPU := func(clos *Closure) uint64 {
+		res := NewTerminationWith(nil, 1, false)
+		ctx, callErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 1000},
+		}, func() error {
+			return Call(mt, FunctionValue(clos), nil, res)
+		})
+		require.NoError(t, callErr)
+		assert.True(t, res.Get(0).IsNil())
+		return ctx.UsedResources().Cpu
+	}
+
+	firstCPU := evalCPU(chunk)
+	secondCPU := evalCPU(chunk)
+	assert.Equal(t, firstCPU, secondCPU, "repeated metatable misses must charge identical CPU")
+
+	// Interleaving a non-constant-key lookup (which goes through Table.metaField)
+	// must not alter the CPU cost of subsequent constant-key lookups either.
+	_ = evalCPU(bracketChunk)
+	thirdCPU := evalCPU(chunk)
+	assert.Equal(t, firstCPU, thirdCPU, "Table.metaField must not change subsequent indexStringAt CPU")
+}
+
+func TestSavedParentReferenceValidAfterChildAndOuterExit(t *testing.T) {
+	r := New(io.Discard)
+	mt := r.MainThread()
+
+	var savedParent RuntimeContext
+	_, outerErr := mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 100},
+	}, func() error {
+		_, innerErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 50},
+		}, func() error {
+			savedParent = mt.Parent()
+			require.NotNil(t, savedParent)
+			assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
+			mt.RequireCPU(7)
+			return nil
+		})
+		require.NoError(t, innerErr)
+
+		// After the inner CallContext returns while outer is still live, savedParent
+		// must remain valid and reflect the live outer context without panicking.
+		assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
+		assert.Equal(t, uint64(7), savedParent.UsedResources().Cpu)
+		require.NotNil(t, savedParent.Parent())
+		assert.Equal(t, uint64(0), savedParent.Parent().HardLimits().Cpu)
+		return nil
+	})
+	require.NoError(t, outerErr)
+
+	// After outer also exits and a sibling context pushes, savedParent must remain safe
+	// and continue reporting the original outer context limits rather than the sibling's.
+	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 777}})
+	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
+	r.PopContext()
+}
