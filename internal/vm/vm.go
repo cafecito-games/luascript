@@ -207,9 +207,10 @@ type HostFunc func(call *HostCall) ([]rt.Value, error)
 type ModuleLoader func(name string) (*compiler.Unit, error)
 
 type machineConfig struct {
-	moduleLoader    ModuleLoader
-	maxModules      int
-	maxRequireDepth int
+	moduleLoader      ModuleLoader
+	maxModules        int
+	maxRequireDepth   int
+	uncheckedBytecode bool
 }
 
 // Option configures optional Machine capabilities.
@@ -321,13 +322,6 @@ type Machine struct {
 	callGeneration             uint64
 	running                    bool
 }
-
-type machineConfig struct {
-	uncheckedBytecode bool
-}
-
-// Option configures a Machine.
-type Option func(*machineConfig)
 
 // WithUncheckedBytecode enables the unchecked run loop for verified,
 // in-process compiled chunks. Binary-loaded chunks always stay bounds-checked.

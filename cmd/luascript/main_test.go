@@ -113,7 +113,7 @@ func TestSubcommandFlagsAndLegacyOutput(t *testing.T) {
 
 	result = invokeCLI("", "--help")
 	require.Zero(t, result.code)
-	assert.Contains(t, result.stdout, "check | test | describe")
+	assert.Contains(t, result.stdout, "check | compile | test | describe")
 
 	bad := invokeJSON(t, "", "test", "example.lua")
 	require.Equal(t, 2, bad.code)

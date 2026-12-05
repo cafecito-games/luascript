@@ -13,6 +13,14 @@ const (
 	DefaultMaxModules = 64
 	// DefaultMaxRequireDepth is the default cap on nested require() recursion depth.
 	DefaultMaxRequireDepth = 16
+	// DefaultMaxChunkBytes is the default maximum byte size for a serialized binary chunk (256 KiB).
+	DefaultMaxChunkBytes = 256 * 1024
+	// DefaultMaxChunkOpcodes is the default maximum opcode count allowed when loading a binary chunk.
+	DefaultMaxChunkOpcodes = 32_768
+	// DefaultMaxChunkConstants is the default maximum constant pool size allowed when loading a binary chunk.
+	DefaultMaxChunkConstants = 4_096
+	// DefaultMaxChunkStringBytes is the default maximum cumulative string bytes allowed when loading a binary chunk (128 KiB).
+	DefaultMaxChunkStringBytes = 128 * 1024
 )
 
 // Limits defines resource bounds enforced during compilation and execution.

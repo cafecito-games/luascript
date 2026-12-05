@@ -28,6 +28,10 @@ var (
 	// context.Context was canceled or exceeded its deadline.
 	// The returned error wraps both ErrCanceled and context.Cause(ctx).
 	ErrCanceled = errors.New("luascript: execution canceled")
+	// ErrInvalidChunk is returned when serialized chunk bytes are malformed, corrupt, exceed caps, or fail bytecode verification.
+	ErrInvalidChunk = errors.New("luascript: invalid serialized chunk")
+	// ErrUnsupportedChunkVersion is returned when serialized chunk bytes were produced by an incompatible format or compiler version.
+	ErrUnsupportedChunkVersion = errors.New("luascript: unsupported serialized chunk version")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.

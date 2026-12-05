@@ -19,6 +19,7 @@ type commandReport struct {
 	Help          string          `json:"help,omitempty"`
 	Version       *versionReport  `json:"version,omitempty"`
 	Source        *sourceReport   `json:"source,omitempty"`
+	Output        *sourceReport   `json:"output,omitempty"`
 	Limits        *limitReport    `json:"limits,omitempty"`
 	Seed          *uint64         `json:"seed,omitempty"`
 	Usage         *resourceUsage  `json:"usage,omitempty"`
@@ -128,6 +129,10 @@ func errorCode(err error, fallback string) string {
 		return "nesting_too_deep"
 	case errors.Is(err, luascript.ErrUnsupportedValue):
 		return "unsupported_value"
+	case errors.Is(err, luascript.ErrInvalidChunk):
+		return "invalid_chunk"
+	case errors.Is(err, luascript.ErrUnsupportedChunkVersion):
+		return "unsupported_chunk_version"
 	default:
 		return fallback
 	}
