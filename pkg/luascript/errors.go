@@ -32,6 +32,12 @@ var (
 	ErrInvalidChunk = errors.New("luascript: invalid serialized chunk")
 	// ErrUnsupportedChunkVersion is returned when serialized chunk bytes were produced by an incompatible format or compiler version.
 	ErrUnsupportedChunkVersion = errors.New("luascript: unsupported serialized chunk version")
+	// ErrVMSuspended is returned when Eval, Call, StartEval, or StartCall is invoked
+	// on a VM that currently owns an active Suspended computation.
+	ErrVMSuspended = errors.New("luascript: VM has an active suspended call")
+	// ErrSuspendedClosed is returned when Resume is called on a Suspended handle that
+	// has already completed, failed, been discarded, or been invalidated by VM.Reset.
+	ErrSuspendedClosed = errors.New("luascript: suspended call is no longer active")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.

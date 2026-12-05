@@ -113,6 +113,26 @@ type CallOptions struct {
 	RandomSeed uint64
 }
 
+// ResumeOptions configures a single resumption slice of a Suspended call.
+type ResumeOptions struct {
+	// Context optionally bounds this resumption slice by time or cancellation.
+	Context context.Context
+	// ExecutionUnits sets the execution-unit budget for this slice.
+	// Zero uses the VM's current Limits.MaxExecutionUnits.
+	ExecutionUnits uint64
+}
+
+// Suspended represents a Lua execution paused at an execution-unit budget boundary.
+// While active, a Suspended handle pins its parent VM; the VM must not be returned
+// to a pool or used for another call until Resume finishes/errors, Discard() is
+// called, or VM.Reset() is called.
+type Suspended struct {
+	vm         *VM
+	generation uint64
+	randomSeed uint64
+	lastUsage  Usage
+}
+
 // EvalResult holds the converted return values, effective PRNG seed, and metered resource usage of a VM call.
 type EvalResult struct {
 	// Values holds the decoded return values from the executed Lua chunk or function.
@@ -247,6 +267,7 @@ func (instance *VM) Reset(limits Limits) error {
 		return err
 	}
 	instance.limits = limits
+	instance.bridge.clear()
 	instance.machine.Reset(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
@@ -263,6 +284,9 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	}
 	if instance.machine.IsRunning() {
 		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, ErrVMSuspended
 	}
 
 	instance.bridge.prepare(options.Globals, nil)
@@ -299,6 +323,9 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	if instance.machine.IsRunning() {
 		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
 	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, ErrVMSuspended
+	}
 
 	instance.bridge.prepare(options.Globals, arguments)
 	buildArguments := emptyArgumentsBuilder
@@ -323,6 +350,198 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		instance.bridge.decodeResultsFn,
 	)
 	return instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+}
+
+// StartEval starts executing chunk in resumable mode.
+//   - If execution finishes within the budget: suspended == nil, err == nil,
+//     result.Values holds return values, result.Usage holds total usage.
+//   - If the execution-unit budget is exhausted at a safe point: suspended != nil,
+//     err == nil, result.Usage holds cumulative usage consumed so far.
+//   - If an error occurs: suspended == nil, err != nil, result.Usage holds usage.
+func (instance *VM) StartEval(chunk *Chunk, options CallOptions) (EvalResult, *Suspended, error) {
+	if chunk == nil || chunk.unit == nil {
+		return EvalResult{}, nil, ErrNilChunk
+	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, nil, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, nil, ErrVMSuspended
+	}
+
+	instance.bridge.prepare(options.Globals, nil)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
+	usage, generation, suspended, err := instance.machine.StartEval(
+		options.Context,
+		chunk.unit,
+		options.RandomSeed,
+		envCapacity,
+		skipBase,
+		buildGlobals,
+		instance.bridge.decodeResultsFn,
+	)
+	if suspended {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		handle := &Suspended{
+			vm:         instance,
+			generation: generation,
+			randomSeed: options.RandomSeed,
+			lastUsage:  publicUsage,
+		}
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: options.RandomSeed,
+		}, handle, nil
+	}
+	result, finalErr := instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	return result, nil, finalErr
+}
+
+// StartCall starts executing a chunk-returned function in resumable mode.
+func (instance *VM) StartCall(chunk *Chunk, options CallOptions, arguments ...Value) (EvalResult, *Suspended, error) {
+	if chunk == nil || chunk.unit == nil {
+		return EvalResult{}, nil, ErrNilChunk
+	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, nil, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, nil, ErrVMSuspended
+	}
+
+	instance.bridge.prepare(options.Globals, arguments)
+	buildArguments := emptyArgumentsBuilder
+	if len(arguments) > 0 {
+		buildArguments = instance.bridge.buildArgumentsFn
+	}
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
+	usage, generation, suspended, err := instance.machine.StartCall(
+		options.Context,
+		chunk.unit,
+		options.RandomSeed,
+		envCapacity,
+		skipBase,
+		buildGlobals,
+		buildArguments,
+		instance.bridge.decodeResultsFn,
+	)
+	if suspended {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		handle := &Suspended{
+			vm:         instance,
+			generation: generation,
+			randomSeed: options.RandomSeed,
+			lastUsage:  publicUsage,
+		}
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: options.RandomSeed,
+		}, handle, nil
+	}
+	result, finalErr := instance.bridge.finalizeResult(usage, options.RandomSeed, err)
+	return result, nil, finalErr
+}
+
+// Resume continues a suspended computation with a fresh execution-unit budget.
+//   - done == true, err == nil: completed; result.Values has decoded returns,
+//     result.Usage has cumulative usage across all slices.
+//   - done == false, err == nil: suspended again; result.Usage has cumulative usage
+//     so far. Call Resume again or Discard.
+//   - done == true, err != nil: terminated with error; VM is unpinned.
+func (suspended *Suspended) Resume(options ResumeOptions) (result EvalResult, done bool, err error) {
+	if suspended == nil || suspended.vm == nil {
+		return EvalResult{}, true, ErrSuspendedClosed
+	}
+	if suspended.vm.machine.IsRunning() {
+		return EvalResult{}, false, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if !suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		return EvalResult{}, true, ErrSuspendedClosed
+	}
+
+	sliceBudget := options.ExecutionUnits
+	if sliceBudget == 0 {
+		sliceBudget = suspended.vm.limits.MaxExecutionUnits
+	}
+	usage, finished, resumeErr := suspended.vm.machine.Resume(
+		options.Context,
+		suspended.generation,
+		sliceBudget,
+	)
+	if !finished {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		suspended.lastUsage = publicUsage
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: suspended.randomSeed,
+		}, false, nil
+	}
+	finalResult, finalErr := suspended.vm.bridge.finalizeResult(usage, suspended.randomSeed, resumeErr)
+	suspended.lastUsage = finalResult.Usage
+	return finalResult, true, finalErr
+}
+
+// Discard abandons the suspended computation, releases all suspended frames and
+// close-stack entries (without running __close metamethods), and unpins the VM.
+// Safe to call multiple times or after completion.
+func (suspended *Suspended) Discard() {
+	if suspended == nil || suspended.vm == nil {
+		return
+	}
+	if suspended.vm.machine.IsRunning() || !suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		return
+	}
+	liveUsage := suspended.vm.machine.SuspendedUsage(suspended.generation)
+	suspended.lastUsage = Usage{
+		ExecutionUnits: liveUsage.ExecutionUnits,
+		MemoryBytes:    liveUsage.MemoryBytes,
+	}
+	suspended.vm.machine.DiscardSuspended(suspended.generation)
+	suspended.vm.bridge.clear()
+}
+
+// Active reports whether this Suspended handle can still be resumed.
+func (suspended *Suspended) Active() bool {
+	if suspended == nil || suspended.vm == nil {
+		return false
+	}
+	return suspended.vm.machine.IsSuspendedGeneration(suspended.generation)
+}
+
+// Usage returns the cumulative metered usage consumed by this computation so far.
+func (suspended *Suspended) Usage() Usage {
+	if suspended == nil {
+		return Usage{}
+	}
+	if suspended.vm != nil && suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		liveUsage := suspended.vm.machine.SuspendedUsage(suspended.generation)
+		return Usage{
+			ExecutionUnits: liveUsage.ExecutionUnits,
+			MemoryBytes:    liveUsage.MemoryBytes,
+		}
+	}
+	return suspended.lastUsage
 }
 
 func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
@@ -437,11 +656,7 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	return nil
 }
 
-func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err error) (EvalResult, error) {
-	argumentError := bridge.argumentError
-	secondArgumentError := bridge.secondArgumentError
-	callbackErrors := bridge.callbackErrors
-	results := bridge.results
+func (bridge *valueBridge) clear() {
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
@@ -452,6 +667,14 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err
 	bridge.handleByValue = nil
 	bridge.handleByData = nil
 	bridge.readOnlyNewIndex = nil
+}
+
+func (bridge *valueBridge) finalizeResult(usage vm.Usage, randomSeed uint64, err error) (EvalResult, error) {
+	argumentError := bridge.argumentError
+	secondArgumentError := bridge.secondArgumentError
+	callbackErrors := bridge.callbackErrors
+	results := bridge.results
+	bridge.clear()
 
 	result := EvalResult{
 		Usage: Usage{
@@ -520,6 +743,10 @@ func translateVMError(err error) error {
 		return ErrNestingTooDeep
 	case errors.Is(err, vm.ErrReentrantCall):
 		return &RuntimeError{Message: err.Error()}
+	case errors.Is(err, vm.ErrVMSuspended):
+		return ErrVMSuspended
+	case errors.Is(err, vm.ErrSuspendedClosed):
+		return ErrSuspendedClosed
 	}
 	var vmCanceled *vm.CanceledError
 	if errors.As(err, &vmCanceled) {

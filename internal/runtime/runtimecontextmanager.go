@@ -32,13 +32,15 @@ type contextFrame struct {
 	// the frame's final state.
 	view *parentContextView
 
-	inCallContext bool
-	trackCpu      bool
-	trackMem      bool
-	stopLevel     StopLevel
-	cpuFastLimit  uint64
-	memFastLimit  uint64
-	termErr       ContextTerminationError
+	inCallContext    bool
+	resumable        bool
+	suspendCPUBudget uint64
+	trackCpu         bool
+	trackMem         bool
+	stopLevel        StopLevel
+	cpuFastLimit     uint64
+	memFastLimit     uint64
+	termErr          ContextTerminationError
 }
 
 type runtimeContextManager struct {
@@ -441,6 +443,30 @@ func (m *runtimeContextManager) TotalUsedResources() RuntimeResources {
 	return totalUsed(m.renewedResources, m.usedResources, m.hardLimits, m.status, m.termErr.kind)
 }
 
+// ShouldSuspend reports whether execution has reached the slice CPU budget
+// in resumable mode.
+func (m *runtimeContextManager) ShouldSuspend() bool {
+	return m.resumable && m.suspendCPUBudget > 0 && m.usedResources.Cpu >= m.suspendCPUBudget
+}
+
+// ShouldSuspendWith reports whether adding pending execution units reaches the
+// slice CPU budget in resumable mode.
+func (m *runtimeContextManager) ShouldSuspendWith(pending uint64) bool {
+	return m.resumable && m.suspendCPUBudget > 0 && saturatingAdd(m.usedResources.Cpu, pending) >= m.suspendCPUBudget
+}
+
+// RefreshCPUForResume rolls active CPU usage into renewedResources.Cpu, resets
+// active CPU to 0, and installs the new slice budget. Memory usage is preserved.
+func (m *runtimeContextManager) RefreshCPUForResume(sliceBudget uint64) {
+	m.renewedResources.Cpu = saturatingAdd(m.renewedResources.Cpu, m.usedResources.Cpu)
+	m.usedResources.Cpu = 0
+	m.suspendCPUBudget = sliceBudget
+	hardCPU := saturatingAdd(sliceBudget, sliceBudget)
+	m.hardLimits.Cpu = hardCPU
+	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0 || (m.resumable && m.suspendCPUBudget > 0)
+	m.cpuFastLimit = fastLimit(hardCPU, m.stopLevel)
+}
+
 // RenewResources rolls the active window's used CPU and memory into
 // renewedResources and resets active usedResources to zero so the active
 // hard/soft limits apply to work performed after the renewal.
@@ -523,6 +549,8 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.id = m.nextFrameID
 	m.view = nil
 	m.inCallContext = false
+	m.resumable = ctx.Resumable
+	m.suspendCPUBudget = ctx.SuspendCPUBudget
 	if !m.softLimits.Dominates(m.usedResources) {
 		m.stopLevel |= SoftStop
 	}
@@ -541,7 +569,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	if ctx.HardLimits.Memory > 0 {
 		m.requiredFlags |= ComplyMemSafe
 	}
-	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0
+	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0 || (m.resumable && m.suspendCPUBudget > 0)
 	m.trackMem = m.hardLimits.Memory > 0 || m.softLimits.Memory > 0 || m.stopLevel&HardStop != 0
 	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
 	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)

@@ -38,6 +38,10 @@ var (
 	ErrNilUnit = errors.New("compiled unit must not be nil")
 	// ErrCanceled indicates execution was stopped because the call context was canceled.
 	ErrCanceled = errors.New("execution canceled")
+	// ErrVMSuspended indicates a call was attempted while a suspended execution is active.
+	ErrVMSuspended = errors.New("VM has an active suspended call")
+	// ErrSuspendedClosed indicates Resume was called on an inactive suspended handle.
+	ErrSuspendedClosed = errors.New("suspended call is no longer active")
 
 	globalEnvKey = rt.StringValue("_G")
 )
@@ -278,6 +282,64 @@ func (cont *errorObserverCont) Next() rt.Cont            { return cont.next }
 func (cont *errorObserverCont) Parent() rt.Cont          { return cont.next }
 func (cont *errorObserverCont) DebugInfo() *rt.DebugInfo { return nil }
 
+type callPhaseCont struct {
+	machine        *Machine
+	next           rt.Cont
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error)
+	fnVal          rt.Value
+	gotFn          bool
+}
+
+var _ rt.Cont = (*callPhaseCont)(nil)
+
+func (cont *callPhaseCont) Push(_ *rt.Runtime, val rt.Value) {
+	if !cont.gotFn {
+		cont.gotFn = true
+		cont.fnVal = val
+	}
+}
+
+func (cont *callPhaseCont) PushEtc(runtimeInstance *rt.Runtime, etc []rt.Value) {
+	if !cont.gotFn && len(etc) > 0 {
+		cont.Push(runtimeInstance, etc[0])
+	}
+}
+
+func (cont *callPhaseCont) RunInThread(thread *rt.Thread) (rt.Cont, error) {
+	if _, ok := cont.fnVal.TryCallable(); !ok {
+		cont.machine.activeHostError = ErrNotCallable
+		return nil, nil
+	}
+	arguments, argErr := cont.buildArguments(cont.machine.argumentBuffer[:0])
+	if argErr != nil {
+		cont.machine.activeHostError = argErr
+		return nil, nil
+	}
+	cont.machine.resultValues = cont.machine.resultValues[:0]
+	calleeCont, err := rt.Continue(thread, cont.fnVal, cont.next)
+	if err != nil {
+		return nil, err
+	}
+	thread.Push(calleeCont, arguments...)
+	return calleeCont, nil
+}
+
+func (cont *callPhaseCont) Next() rt.Cont            { return cont.next }
+func (cont *callPhaseCont) Parent() rt.Cont          { return cont.next }
+func (cont *callPhaseCont) DebugInfo() *rt.DebugInfo { return nil }
+
+type suspendedState struct {
+	cont           rt.Cont
+	consumeResults func(results []rt.Value) error
+}
+
+func saturatingAddUint64(left, right uint64) uint64 {
+	if sum := left + right; sum >= left {
+		return sum
+	}
+	return ^uint64(0)
+}
+
 // Machine is a reusable, single-threaded, deterministic, quota-enforced Lua VM.
 type Machine struct {
 	runtime                    *rt.Runtime
@@ -321,6 +383,9 @@ type Machine struct {
 	capturedUsage              Usage
 	callGeneration             uint64
 	running                    bool
+	callPhase                  callPhaseCont
+	suspended                  *suspendedState
+	suspendGeneration          uint64
 }
 
 // WithUncheckedBytecode enables the unchecked run loop for verified,
@@ -558,11 +623,88 @@ func (machine *Machine) IsRunning() bool {
 	return machine.running
 }
 
-// Reset clears transient VM state, resets deterministic IDs, and applies new resource limits.
+// IsSuspended reports whether the machine currently owns an active suspended call.
+func (machine *Machine) IsSuspended() bool {
+	return machine.suspended != nil
+}
+
+// IsSuspendedGeneration reports whether generation matches the currently active suspended call.
+func (machine *Machine) IsSuspendedGeneration(generation uint64) bool {
+	return machine.suspended != nil && machine.suspendGeneration == generation
+}
+
+// SuspendedUsage returns the cumulative metered usage for the active suspended call
+// matching generation, or zero if not active.
+func (machine *Machine) SuspendedUsage(generation uint64) Usage {
+	if machine.suspended == nil || machine.suspendGeneration != generation {
+		return Usage{}
+	}
+	used := machine.runtime.TotalUsedResources()
+	return Usage{
+		ExecutionUnits: used.Cpu,
+		MemoryBytes:    used.Memory,
+	}
+}
+
+// DiscardSuspended abandons the active suspended call matching generation and
+// resets per-call runtime state. It is a no-op if the handle is no longer active
+// or the machine is currently executing.
+func (machine *Machine) DiscardSuspended(generation uint64) {
+	if machine.running || machine.suspended == nil || machine.suspendGeneration != generation {
+		return
+	}
+	machine.discardSuspended()
+}
+
+func (machine *Machine) discardSuspended() {
+	if machine.suspended != nil {
+		if machine.suspended.cont != nil {
+			machine.runtime.ReleaseContChain(machine.suspended.cont)
+		}
+		machine.suspended = nil
+	}
+	machine.suspendGeneration++
+	machine.clearPerCallState()
+	machine.runtime.ResetThread()
+	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
+	machine.runtime.SeedRandom(0, 0)
+	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
+}
+
+func (machine *Machine) clearPerCallState() {
+	machine.pendingArgError = false
+	machine.pendingReturnError = nil
+	machine.observedReturnCont = nil
+	machine.activeCodeBlock = nil
+	machine.activeEnv = nil
+	clear(machine.activeModules)
+	machine.requireStack = machine.requireStack[:0]
+	machine.activeEnvCapacity = 0
+	machine.activeSkipBase = nil
+	machine.activeBuildGlobals = nil
+	machine.activeBuildArguments = nil
+	machine.activeConsumeResults = nil
+	machine.activeHostError = nil
+	machine.callPhase = callPhaseCont{}
+	clear(machine.chunkResultBuffer[:])
+	clear(machine.argumentBuffer[:])
+	clear(machine.resultValues)
+	if cap(machine.resultValues) > maxResultSliceCacheCap {
+		machine.resultValues = nil
+	} else {
+		machine.resultValues = machine.resultValues[:0]
+	}
+}
+
+// Reset clears transient VM state, discards any active suspended call, resets
+// deterministic IDs, and applies new resource limits.
 // It is a no-op if the machine is currently executing.
 func (machine *Machine) Reset(limits Limits) {
 	if machine.running {
 		return
+	}
+	if machine.suspended != nil {
+		machine.discardSuspended()
 	}
 	machine.limits = limits
 	machine.activeEnv = nil
@@ -686,6 +828,9 @@ func (machine *Machine) executeGuarded(
 ) (usage Usage, err error) {
 	if machine.running {
 		return Usage{}, ErrReentrantCall
+	}
+	if machine.suspended != nil {
+		return Usage{}, ErrVMSuspended
 	}
 	if unit == nil {
 		return Usage{}, ErrNilUnit
@@ -814,6 +959,345 @@ func (machine *Machine) executeGuarded(
 		return usage, hostError
 	}
 	return usage, nil
+}
+
+// StartEval starts executing a compiled chunk in resumable mode.
+func (machine *Machine) StartEval(
+	ctx context.Context,
+	unit *compiler.Unit,
+	randomSeed uint64,
+	envCapacity int,
+	skipBase func(name string) bool,
+	buildGlobals func(env *rt.Table) error,
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, generation uint64, suspended bool, err error) {
+	return machine.startResumable(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, nil, consumeResults)
+}
+
+// StartCall starts executing a chunk-returned function in resumable mode.
+func (machine *Machine) StartCall(
+	ctx context.Context,
+	unit *compiler.Unit,
+	randomSeed uint64,
+	envCapacity int,
+	skipBase func(name string) bool,
+	buildGlobals func(env *rt.Table) error,
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, generation uint64, suspended bool, err error) {
+	return machine.startResumable(ctx, unit, randomSeed, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
+}
+
+func (machine *Machine) startResumable(
+	ctx context.Context,
+	unit *compiler.Unit,
+	randomSeed uint64,
+	envCapacity int,
+	skipBase func(name string) bool,
+	buildGlobals func(env *rt.Table) error,
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
+	consumeResults func(results []rt.Value) error,
+) (usage Usage, generation uint64, suspended bool, err error) {
+	if machine.running {
+		return Usage{}, 0, false, ErrReentrantCall
+	}
+	if machine.suspended != nil {
+		return Usage{}, 0, false, ErrVMSuspended
+	}
+	if unit == nil {
+		return Usage{}, 0, false, ErrNilUnit
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return Usage{}, 0, false, &CanceledError{Cause: context.Cause(ctx)}
+	}
+
+	codeBlock, err := machine.loadOrGetCode(unit)
+	if err != nil {
+		return Usage{}, 0, false, err
+	}
+
+	machine.Reset(machine.limits)
+	if randomSeed != 0 {
+		machine.runtime.SeedRandom(randomSeed, 0)
+	}
+	var stopAfter func() bool
+	if ctx != nil && ctx.Done() != nil {
+		flag := new(atomic.Bool)
+		machine.runtime.SetCancelContext(ctx, flag)
+		stopAfter = context.AfterFunc(ctx, func() { flag.Store(true) })
+	}
+	machine.activeCtx = ctx
+	machine.capturedUsage = Usage{}
+	machine.pendingArgError = false
+	machine.lastUncaughtWasArgError = false
+	machine.observedArgErrorMessage = ""
+	machine.pendingReturnError = nil
+	machine.lastUncaughtReturnError = nil
+	machine.observedReturnErrorMessage = ""
+	machine.observedReturnCont = nil
+	machine.observedReturnTraceback = ""
+	machine.activeCodeBlock = codeBlock
+	machine.activeEnv = nil
+	clear(machine.activeModules)
+	machine.requireStack = machine.requireStack[:0]
+	machine.activeSkipBase = skipBase
+	machine.activeBuildGlobals = buildGlobals
+	machine.activeBuildArguments = buildArguments
+	machine.activeConsumeResults = consumeResults
+	machine.activeHostError = nil
+	machine.callGeneration++
+	machine.running = true
+
+	if codeBlock.UpvalueCount > 0 || buildGlobals != nil {
+		capacity := envCapacity
+		if skipBase == nil {
+			capacity = max(capacity, len(machine.baseEnvEntries)+1)
+		} else if capacity < 0 {
+			capacity = 0
+		}
+		machine.activeEnvCapacity = capacity
+	} else {
+		machine.activeEnvCapacity = 0
+	}
+
+	isSuspended := false
+	defer func() {
+		if stopAfter != nil {
+			stopAfter()
+		}
+		machine.runtime.ClearCancelContext()
+		machine.activeCtx = nil
+		machine.running = false
+		machine.callGeneration++
+		if recovered := recover(); recovered != nil {
+			isSuspended = false
+			machine.lastUncaughtWasArgError = false
+			machine.lastUncaughtReturnError = nil
+			machine.observedReturnTraceback = ""
+			usage = machine.capturedUsage
+			generation = 0
+			suspended = false
+			err = translatePanic(recovered)
+		}
+		if !isSuspended {
+			machine.clearPerCallState()
+		}
+		machine.capturedUsage = Usage{}
+	}()
+
+	sliceBudget := machine.limits.MaxExecutionUnits
+	hardCPU := saturatingAddUint64(sliceBudget, sliceBudget)
+	contextDefinition := rt.RuntimeContextDef{
+		HardLimits: rt.RuntimeResources{
+			Cpu:    hardCPU,
+			Memory: machine.limits.MaxMemoryBytes,
+		},
+		RequiredFlags:    rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
+		MessageHandler:   &machine.observer,
+		Resumable:        true,
+		SuspendCPUBudget: sliceBudget,
+	}
+
+	suspendedCont, callContext, callErr := machine.runtime.MainThread().StartCallContext(contextDefinition, machine.startInContext)
+	hostError := machine.activeHostError
+
+	if errors.Is(callErr, rt.ErrBudgetSuspended) {
+		isSuspended = true
+		machine.suspendGeneration++
+		machine.suspended = &suspendedState{
+			cont:           suspendedCont,
+			consumeResults: consumeResults,
+		}
+		used := machine.runtime.TotalUsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
+		}
+		return usage, machine.suspendGeneration, true, nil
+	}
+
+	if callContext != nil {
+		used := callContext.TotalUsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
+		}
+	}
+	if callErr != nil {
+		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
+			machine.observedReturnTraceback = captureInnerTrace(machine.observedReturnCont)
+			machine.observedReturnCont = nil
+		}
+		return usage, 0, false, translateRuntimeError(callErr)
+	}
+	if hostError != nil {
+		return usage, 0, false, hostError
+	}
+	return usage, 0, false, nil
+}
+
+func (machine *Machine) startInContext() (rt.Cont, error) {
+	defer machine.CaptureUsage()
+
+	var env *rt.Table
+	if machine.activeCodeBlock.UpvalueCount > 0 || machine.activeBuildGlobals != nil {
+		env = machine.buildCallEnv(machine.activeEnvCapacity, machine.activeSkipBase)
+		machine.activeEnv = env
+		if machine.activeBuildGlobals != nil {
+			if err := machine.activeBuildGlobals(env); err != nil {
+				machine.activeHostError = err
+				return nil, nil
+			}
+		}
+	}
+
+	chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
+	if machine.activeCodeBlock.UpvalueCount > 0 {
+		chunkClosure.AddUpvalue(rt.NewCell(rt.TableValue(env)))
+	}
+
+	thread := machine.runtime.MainThread()
+	var nextCont rt.Cont
+	if machine.activeBuildArguments == nil {
+		machine.resultValues = machine.resultValues[:0]
+		nextCont = machine.resultTermination
+	} else {
+		machine.callPhase = callPhaseCont{
+			machine:        machine,
+			next:           machine.resultTermination,
+			buildArguments: machine.activeBuildArguments,
+		}
+		nextCont = &machine.callPhase
+	}
+
+	entryCont, err := rt.Continue(thread, rt.FunctionValue(chunkClosure), nextCont)
+	if err != nil {
+		return nil, err
+	}
+	suspendedCont, err := thread.RunContinuationResumable(entryCont, true)
+	if err != nil {
+		return suspendedCont, err
+	}
+	if machine.activeHostError != nil {
+		return nil, nil
+	}
+	if machine.activeConsumeResults != nil {
+		if err := machine.activeConsumeResults(machine.resultValues); err != nil {
+			machine.activeHostError = err
+			return nil, nil
+		}
+	}
+	return nil, nil
+}
+
+// Resume continues an active suspended execution with a fresh CPU slice budget.
+// When done is false and err is nil, execution suspended again.
+func (machine *Machine) Resume(
+	ctx context.Context,
+	generation uint64,
+	sliceBudget uint64,
+) (usage Usage, done bool, err error) {
+	if machine.running {
+		return Usage{}, false, ErrReentrantCall
+	}
+	if machine.suspended == nil || machine.suspendGeneration != generation {
+		return Usage{}, true, ErrSuspendedClosed
+	}
+	if ctx != nil && ctx.Err() != nil {
+		used := machine.runtime.TotalUsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
+		}
+		machine.discardSuspended()
+		return usage, true, &CanceledError{Cause: context.Cause(ctx)}
+	}
+	if sliceBudget == 0 {
+		sliceBudget = machine.limits.MaxExecutionUnits
+	}
+
+	var stopAfter func() bool
+	if ctx != nil && ctx.Done() != nil {
+		flag := new(atomic.Bool)
+		machine.runtime.SetCancelContext(ctx, flag)
+		stopAfter = context.AfterFunc(ctx, func() { flag.Store(true) })
+	}
+	machine.activeCtx = ctx
+	machine.capturedUsage = Usage{}
+	machine.activeHostError = nil
+	machine.callGeneration++
+	machine.running = true
+
+	stillSuspended := false
+	defer func() {
+		if stopAfter != nil {
+			stopAfter()
+		}
+		machine.runtime.ClearCancelContext()
+		machine.activeCtx = nil
+		machine.running = false
+		machine.callGeneration++
+		if recovered := recover(); recovered != nil {
+			stillSuspended = false
+			machine.lastUncaughtWasArgError = false
+			machine.lastUncaughtReturnError = nil
+			machine.observedReturnTraceback = ""
+			usage = machine.capturedUsage
+			done = true
+			err = translatePanic(recovered)
+		}
+		if !stillSuspended {
+			machine.suspended = nil
+			machine.suspendGeneration++
+			machine.clearPerCallState()
+		}
+		machine.capturedUsage = Usage{}
+	}()
+
+	state := machine.suspended
+	nextCont, callContext, callErr := machine.runtime.MainThread().ResumeCallContext(
+		sliceBudget,
+		state.cont,
+		func() error {
+			if state.consumeResults != nil && machine.activeHostError == nil {
+				if consumeErr := state.consumeResults(machine.resultValues); consumeErr != nil {
+					machine.activeHostError = consumeErr
+				}
+			}
+			return nil
+		},
+	)
+	hostError := machine.activeHostError
+
+	if errors.Is(callErr, rt.ErrBudgetSuspended) {
+		stillSuspended = true
+		state.cont = nextCont
+		used := machine.runtime.TotalUsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
+		}
+		return usage, false, nil
+	}
+
+	if callContext != nil {
+		used := callContext.TotalUsedResources()
+		usage = Usage{
+			ExecutionUnits: used.Cpu,
+			MemoryBytes:    used.Memory,
+		}
+	}
+	if callErr != nil {
+		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
+			machine.observedReturnTraceback = captureInnerTrace(machine.observedReturnCont)
+			machine.observedReturnCont = nil
+		}
+		return usage, true, translateRuntimeError(callErr)
+	}
+	if hostError != nil {
+		return usage, true, hostError
+	}
+	return usage, true, nil
 }
 
 func (machine *Machine) executeInContext() error {

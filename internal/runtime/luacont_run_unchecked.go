@@ -19,6 +19,14 @@ func (c *LuaCont) runLoopUnchecked(t *Thread) (Cont, error) {
 	var steps uint64
 RunLoop:
 	for {
+		if t.resumable && t.ShouldSuspendWith(steps) && t.CanSuspend() {
+			if steps > 0 {
+				t.RequireCPU(steps)
+			}
+			c.pc = pc
+			c.running = false
+			return c, ErrBudgetSuspended
+		}
 		steps++
 		opcode := opcodeAtUnchecked(opcodes, pc)
 		if opcode.HasType1() {
@@ -157,6 +165,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				return nil, err
 			}
@@ -438,6 +447,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				return nil, err
 			}
@@ -457,11 +467,13 @@ RunLoop:
 			case code.OpJump:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				pc += int32(opcode.GetOffset())
 				continue RunLoop
 			case code.OpJumpIf:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				test := Truth(getRegUnchecked(regs, opcode.GetA()))
 				if test == opcode.GetF() {
 					pc += int32(opcode.GetOffset())
@@ -542,6 +554,7 @@ RunLoop:
 				if steps > 0 {
 					t.RequireCPU(steps)
 				}
+				t.CheckCanceled()
 				c.pc = pc
 				if len(c.acc) > 0 {
 					t.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.acc))
@@ -661,11 +674,13 @@ RunLoop:
 				}
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				pc = jumpAfterUnchecked(opcodes, pc, !done)
 				continue RunLoop
 			case code.OpPrepFor:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				startReg, stopReg, stepReg := opcode.GetA(), opcode.GetB(), opcode.GetC()
 				rawStart, rawStep := getRegUnchecked(regs, startReg), getRegUnchecked(regs, stepReg)
 				start, tstart := toNumberValueMetered(t.Runtime, rawStart)
@@ -729,6 +744,7 @@ RunLoop:
 			case code.OpIfEq:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getRegUnchecked(regs, opcode.GetB())
 				y := getRegUnchecked(regs, opcode.GetC())
 				var r bool
@@ -749,6 +765,7 @@ RunLoop:
 			case code.OpIfLt:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getRegUnchecked(regs, opcode.GetB())
 				y := getRegUnchecked(regs, opcode.GetC())
 				var r bool
@@ -769,6 +786,7 @@ RunLoop:
 			case code.OpIfLeq:
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getRegUnchecked(regs, opcode.GetB())
 				y := getRegUnchecked(regs, opcode.GetC())
 				var r bool

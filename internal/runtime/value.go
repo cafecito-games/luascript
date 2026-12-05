@@ -572,6 +572,8 @@ func (v Value) AsCont() Cont {
 		return cont
 	case *protectedCall:
 		return cont
+	case Cont:
+		return cont
 	default:
 		panic("value is not a continuation")
 	}
@@ -707,6 +709,8 @@ func (v Value) TryCont() (c Cont, ok bool) {
 	case *messageHandlerCont:
 		return cont, true
 	case *protectedCall:
+		return cont, true
+	case Cont:
 		return cont, true
 	default:
 		return nil, false

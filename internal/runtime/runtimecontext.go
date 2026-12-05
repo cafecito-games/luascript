@@ -2,10 +2,12 @@ package runtime
 
 // RuntimeContextDef contains the configuration for a nested runtime quota context.
 type RuntimeContextDef struct {
-	HardLimits     RuntimeResources
-	SoftLimits     RuntimeResources
-	RequiredFlags  ComplianceFlags
-	MessageHandler Callable
+	HardLimits       RuntimeResources
+	SoftLimits       RuntimeResources
+	RequiredFlags    ComplianceFlags
+	MessageHandler   Callable
+	Resumable        bool
+	SuspendCPUBudget uint64
 }
 
 // RuntimeContext exposes the state and limits of a runtime quota context.

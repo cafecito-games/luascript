@@ -21,6 +21,11 @@ func (c *LuaCont) runLoopInstrumented(t *Thread) (Cont, error) {
 	regs := c.registers
 RunLoop:
 	for {
+		if t.ShouldSuspend() && t.CanSuspend() {
+			c.pc = pc
+			c.running = false
+			return c, ErrBudgetSuspended
+		}
 		t.RequireCPU(1)
 		t.CheckCanceled()
 

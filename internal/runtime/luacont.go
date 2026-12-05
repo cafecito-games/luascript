@@ -204,6 +204,14 @@ func (c *LuaCont) runLoopChecked(t *Thread) (Cont, error) {
 	var steps uint64
 RunLoop:
 	for {
+		if t.resumable && t.ShouldSuspendWith(steps) && t.CanSuspend() {
+			if steps > 0 {
+				t.RequireCPU(steps)
+			}
+			c.pc = pc
+			c.running = false
+			return c, ErrBudgetSuspended
+		}
 		steps++
 		opcode := opcodeAt(opcodes, pc)
 		if opcode.HasType1() {
