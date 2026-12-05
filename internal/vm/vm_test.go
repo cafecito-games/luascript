@@ -291,7 +291,9 @@ func TestErrorObserverDoesNotConsumeGuestQuota(t *testing.T) {
 		if unusedMem > 1 {
 			call.ChargeMemory(unusedMem - 1)
 		}
-		return nil, fmt.Errorf("boundary error")
+		// Pre-attach empty context so addNearestLuaContext does not format/meter
+		// a new error string; this isolates errorObserverCont itself at 1 CPU / 1 byte remaining.
+		return nil, rt.NewError(rt.StringValue("boundary error")).AddContext(nil, 0)
 	})
 
 	_, err := machine.Eval(unit, 2, nil, func(env *rt.Table) error {
