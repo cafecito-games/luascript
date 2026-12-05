@@ -9,6 +9,10 @@ const (
 	DefaultMaxExecutionUnits uint64 = 10_000
 	// DefaultMaxMemoryBytes is the default upper bound for metered guest allocation (128 KiB).
 	DefaultMaxMemoryBytes uint64 = 128 * 1024
+	// DefaultMaxModules is the default cap on distinct modules loaded per call via require.
+	DefaultMaxModules = 64
+	// DefaultMaxRequireDepth is the default cap on nested require() recursion depth.
+	DefaultMaxRequireDepth = 16
 )
 
 // Limits defines resource bounds enforced during compilation and execution.

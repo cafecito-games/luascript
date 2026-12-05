@@ -42,6 +42,16 @@ func (c *Code) objectID() uint64 {
 	return c.id
 }
 
+// CodeLen returns the number of bytecode opcodes in this function.
+func (c *Code) CodeLen() int {
+	return len(c.code)
+}
+
+// ConstCount returns the number of constants in this function's constant pool.
+func (c *Code) ConstCount() int {
+	return len(c.consts)
+}
+
 func (c *Code) hashKey() uint64 {
 	if c == nil {
 		return 0

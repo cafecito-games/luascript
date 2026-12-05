@@ -17,18 +17,20 @@ import (
 const defaultMaxCasesBytes int64 = 10 << 20
 
 type fixtureFile struct {
-	Cases []fixtureCase `json:"cases"`
+	Modules map[string]string `json:"modules"`
+	Cases   []fixtureCase     `json:"cases"`
 }
 
 type fixtureCase struct {
-	Name    string         `json:"name"`
-	Args    []any          `json:"args"`
-	Globals map[string]any `json:"globals"`
-	Limits  fixtureLimits  `json:"limits"`
-	Seed    *uint64        `json:"seed"`
-	Calls   []fixtureCall  `json:"calls"`
-	Returns *[]any         `json:"returns"`
-	Error   string         `json:"error"`
+	Name    string            `json:"name"`
+	Modules map[string]string `json:"modules"`
+	Args    []any             `json:"args"`
+	Globals map[string]any    `json:"globals"`
+	Limits  fixtureLimits     `json:"limits"`
+	Seed    *uint64           `json:"seed"`
+	Calls   []fixtureCall     `json:"calls"`
+	Returns *[]any            `json:"returns"`
+	Error   string            `json:"error"`
 }
 
 type fixtureLimits struct {
@@ -55,33 +57,85 @@ type caseReport struct {
 	Diagnostics []diagnostic    `json:"diagnostics,omitempty"`
 }
 
+type preparedSuite struct {
+	modules map[string]*luascript.Chunk
+	cases   []*preparedCase
+}
+
 func executeTests(input io.Reader, opts options, chunk *luascript.Chunk, report *commandReport) int {
-	cases, err := loadCases(input, opts.casesPath, opts.limits)
+	compileOptions := luascript.CompileOptions{
+		MaxSourceBytes: opts.limits.MaxSourceBytes,
+		ReservedGlobal: opts.reservedGlobal,
+	}
+	var dirResolver *dirModuleResolver
+	if opts.moduleRoot != "" {
+		var err error
+		dirResolver, err = newDirModuleResolver(opts.moduleRoot, compileOptions)
+		if err != nil {
+			report.fail("read_source", opts.moduleRoot, err)
+			return 1
+		}
+	}
+	suite, err := loadCasesWithOptions(input, opts.casesPath, opts.limits, compileOptions, defaultMaxCasesBytes)
 	if err != nil {
 		report.fail("invalid_cases", opts.casesPath, err)
 		return 1
 	}
-	instance, err := luascript.NewStrictVM(luascript.VMOptions{Limits: opts.limits})
+
+	hasModules := dirResolver != nil || len(suite.modules) > 0
+	if !hasModules {
+		for _, test := range suite.cases {
+			if len(test.modules) > 0 {
+				hasModules = true
+				break
+			}
+		}
+	}
+
+	vmOptions := luascript.VMOptions{Limits: opts.limits}
+	var activeCaseModules map[string]*luascript.Chunk
+	if hasModules {
+		vmOptions.ModuleLoader = func(name string) (*luascript.Chunk, error) {
+			if moduleChunk, ok := activeCaseModules[name]; ok {
+				return moduleChunk, nil
+			}
+			if moduleChunk, ok := suite.modules[name]; ok {
+				return moduleChunk, nil
+			}
+			if dirResolver != nil {
+				return dirResolver.load(name)
+			}
+			return nil, nil
+		}
+	}
+
+	instance, err := luascript.NewStrictVM(vmOptions)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1
 	}
-	for _, test := range cases {
+	for _, test := range suite.cases {
+		activeCaseModules = test.modules
 		result := test.run(instance, chunk, opts.seed)
 		report.Cases = append(report.Cases, result)
 		report.OK = report.OK && result.OK
 	}
+	activeCaseModules = nil
 	if !report.OK {
 		return 1
 	}
 	return 0
 }
 
-func loadCases(input io.Reader, path string, defaults luascript.Limits) ([]*preparedCase, error) {
-	return loadCasesWithLimit(input, path, defaults, defaultMaxCasesBytes)
+func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits, limit int64) ([]*preparedCase, error) {
+	suite, err := loadCasesWithOptions(input, path, defaults, defaults.CompileOptions(), limit)
+	if err != nil {
+		return nil, err
+	}
+	return suite.cases, nil
 }
 
-func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits, limit int64) ([]*preparedCase, error) {
+func loadCasesWithOptions(input io.Reader, path string, defaults luascript.Limits, compileOptions luascript.CompileOptions, limit int64) (*preparedSuite, error) {
 	if path != "-" {
 		file, err := os.Open(path)
 		if err != nil {
@@ -112,6 +166,10 @@ func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits,
 	if len(fixture.Cases) == 0 {
 		return nil, errors.New("provide at least one test case")
 	}
+	fileModules, err := compileFixtureModules(fixture.Modules, compileOptions)
+	if err != nil {
+		return nil, fmt.Errorf("modules: %w", err)
+	}
 	cases := make([]*preparedCase, 0, len(fixture.Cases))
 	names := make(map[string]bool)
 	for i, test := range fixture.Cases {
@@ -122,13 +180,34 @@ func loadCasesWithLimit(input io.Reader, path string, defaults luascript.Limits,
 			return nil, fmt.Errorf("duplicate case name %q", test.Name)
 		}
 		names[test.Name] = true
-		prepared, err := test.prepare(defaults)
+		prepared, err := test.prepare(defaults, compileOptions)
 		if err != nil {
 			return nil, fmt.Errorf("case %q: %w", test.Name, err)
 		}
 		cases = append(cases, prepared)
 	}
-	return cases, nil
+	return &preparedSuite{
+		modules: fileModules,
+		cases:   cases,
+	}, nil
+}
+
+func compileFixtureModules(sources map[string]string, compileOptions luascript.CompileOptions) (map[string]*luascript.Chunk, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	compiled := make(map[string]*luascript.Chunk, len(sources))
+	for _, name := range sortedKeys(sources) {
+		if strings.TrimSpace(name) == "" {
+			return nil, errors.New("module name must not be empty")
+		}
+		chunk, err := luascript.Compile(name, []byte(sources[name]), compileOptions)
+		if err != nil {
+			return nil, fmt.Errorf("module %q: %w", name, err)
+		}
+		compiled[name] = chunk
+	}
+	return compiled, nil
 }
 
 type boundedReader struct {
@@ -166,6 +245,7 @@ type preparedCase struct {
 	name      string
 	limits    luascript.Limits
 	seed      *uint64
+	modules   map[string]*luascript.Chunk
 	args      []luascript.Value
 	globals   map[string]luascript.Value
 	returns   []encodedValue
@@ -173,7 +253,7 @@ type preparedCase struct {
 	mocks     mockCalls
 }
 
-func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error) {
+func (test fixtureCase) prepare(defaults luascript.Limits, compileOptions luascript.CompileOptions) (*preparedCase, error) {
 	if (test.Returns == nil) == (test.Error == "") {
 		return nil, errors.New("set exactly one of returns (an array) or error (a diagnostic code)")
 	}
@@ -187,9 +267,12 @@ func (test fixtureCase) prepare(defaults luascript.Limits) (*preparedCase, error
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	prepared := &preparedCase{name: test.Name, limits: limits, seed: test.Seed, errorCode: test.Error}
+	modules, err := compileFixtureModules(test.Modules, compileOptions)
+	if err != nil {
+		return nil, fmt.Errorf("modules: %w", err)
+	}
+	prepared := &preparedCase{name: test.Name, limits: limits, seed: test.Seed, modules: modules, errorCode: test.Error}
 	builder := fixtureValues{mocks: make(map[string]luascript.Value), callback: prepared.mocks.call}
-	var err error
 	prepared.args, err = builder.list(test.Args, 0)
 	if err != nil {
 		return nil, fmt.Errorf("args: %w", err)

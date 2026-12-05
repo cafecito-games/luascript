@@ -78,10 +78,21 @@ func Compile(name string, source []byte, options CompileOptions) (*Chunk, error)
 	return &Chunk{unit: unit}, nil
 }
 
+// ModuleLoader resolves a module name passed to Lua's require(name) into a
+// precompiled Chunk. Returning an error raises a catchable Lua error.
+type ModuleLoader func(name string) (*Chunk, error)
+
 // VMOptions configures a sandboxed VM instance.
 type VMOptions struct {
 	// Limits specifies the resource limits enforced on execution. Zero uses DefaultLimits.
 	Limits Limits
+	// ModuleLoader enables Lua's require(name) global backed by host-resolved chunks.
+	// When nil, require is not present in the sandbox environment.
+	ModuleLoader ModuleLoader
+	// MaxModules caps distinct modules loaded per call. Zero uses DefaultMaxModules.
+	MaxModules int
+	// MaxRequireDepth caps nested require() recursion depth. Zero uses DefaultMaxRequireDepth.
+	MaxRequireDepth int
 }
 
 // CallOptions configures optional per-call environment globals and PRNG seed.
@@ -146,12 +157,45 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
+	if options.MaxModules < 0 {
+		return nil, fmt.Errorf("%w: MaxModules must not be negative", ErrInvalidLimits)
+	}
+	if options.MaxRequireDepth < 0 {
+		return nil, fmt.Errorf("%w: MaxRequireDepth must not be negative", ErrInvalidLimits)
+	}
+	maxModules := options.MaxModules
+	if maxModules == 0 {
+		maxModules = DefaultMaxModules
+	}
+	maxRequireDepth := options.MaxRequireDepth
+	if maxRequireDepth == 0 {
+		maxRequireDepth = DefaultMaxRequireDepth
+	}
 
-	machine := vm.New(vm.Limits{
+	var machineOptions []vm.Option
+	if options.ModuleLoader != nil {
+		loader := options.ModuleLoader
+		machineOptions = append(machineOptions, vm.WithModuleLoader(
+			func(name string) (*compiler.Unit, error) {
+				chunk, err := loader(name)
+				if err != nil {
+					return nil, err
+				}
+				if chunk == nil || chunk.unit == nil {
+					return nil, nil
+				}
+				return chunk.unit, nil
+			},
+			maxModules,
+			maxRequireDepth,
+		))
+	}
+
+	machine := vm.NewWithOptions(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
-	})
+	}, machineOptions...)
 
 	bridge := &valueBridge{
 		machine: machine,

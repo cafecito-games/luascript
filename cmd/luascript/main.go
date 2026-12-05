@@ -39,6 +39,7 @@ type options struct {
 	json           bool
 	version        bool
 	casesPath      string
+	moduleRoot     string
 }
 
 var knownCommands = []string{"run", "check", "test", "describe", "help"}
@@ -124,6 +125,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
 		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
 		flags.BoolVar(&opts.reservedGlobal, "reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
+		flags.StringVar(&opts.moduleRoot, "module-root", "", "Directory root for resolving require() modules")
 	}
 	if command == "run" {
 		flags.BoolVar(&opts.strict, "strict", false, "Reject lossy or unsupported Lua return values")
@@ -409,6 +411,16 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, raw
 	}
 	switch command {
 	case "check":
+		if opts.moduleRoot != "" {
+			compileOptions := luascript.CompileOptions{
+				MaxSourceBytes: opts.limits.MaxSourceBytes,
+				ReservedGlobal: opts.reservedGlobal,
+			}
+			if failCode, failFile, checkErr := checkModuleRoot(opts.moduleRoot, compileOptions); checkErr != nil {
+				report.fail(failCode, failFile, checkErr)
+				return 1
+			}
+		}
 		return 0
 	case "test":
 		return executeTests(input, opts, chunk, report)
@@ -418,11 +430,23 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, raw
 }
 
 func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int {
+	vmOptions := luascript.VMOptions{Limits: opts.limits}
+	if opts.moduleRoot != "" {
+		resolver, err := newDirModuleResolver(opts.moduleRoot, luascript.CompileOptions{
+			MaxSourceBytes: opts.limits.MaxSourceBytes,
+			ReservedGlobal: opts.reservedGlobal,
+		})
+		if err != nil {
+			report.fail("read_source", opts.moduleRoot, err)
+			return 1
+		}
+		vmOptions.ModuleLoader = resolver.load
+	}
 	newVM := luascript.NewVM
 	if opts.strict {
 		newVM = luascript.NewStrictVM
 	}
-	instance, err := newVM(luascript.VMOptions{Limits: opts.limits})
+	instance, err := newVM(vmOptions)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1

@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -151,6 +152,34 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 // HostFunc is an internal callback signature bridged into Lua GoFunctions.
 type HostFunc func(call *HostCall) ([]rt.Value, error)
 
+// ModuleLoader resolves a module name passed to Lua's require(name) into a
+// precompiled compiler.Unit.
+type ModuleLoader func(name string) (*compiler.Unit, error)
+
+type machineConfig struct {
+	moduleLoader    ModuleLoader
+	maxModules      int
+	maxRequireDepth int
+}
+
+// Option configures optional Machine capabilities.
+type Option func(*machineConfig)
+
+// WithModuleLoader enables Lua's require(name) global backed by loader,
+// bounded by maxModules distinct modules per call and maxRequireDepth nested calls.
+func WithModuleLoader(loader ModuleLoader, maxModules, maxRequireDepth int) Option {
+	return func(config *machineConfig) {
+		config.moduleLoader = loader
+		config.maxModules = maxModules
+		config.maxRequireDepth = maxRequireDepth
+	}
+}
+
+type moduleCacheEntry struct {
+	loading bool
+	value   rt.Value
+}
+
 type baseEnvEntry struct {
 	name  string
 	key   rt.Value
@@ -201,10 +230,17 @@ func (cont *errorObserverCont) DebugInfo() *rt.DebugInfo { return nil }
 // Machine is a reusable, single-threaded, deterministic, quota-enforced Lua VM.
 type Machine struct {
 	runtime                    *rt.Runtime
+	codeLoader                 *rt.Runtime
 	stdlib                     *stdlib.Bundle
 	baseEnvEntries             []baseEnvEntry
 	baseEnvKeySet              map[string]struct{}
 	limits                     Limits
+	moduleLoader               ModuleLoader
+	maxModules                 int
+	maxRequireDepth            int
+	activeEnv                  *rt.Table
+	activeModules              map[string]moduleCacheEntry
+	requireStack               []string
 	compiledCode               map[*compiler.Unit]*rt.Code
 	compiledCodeOrder          []*compiler.Unit
 	compiledCodeNext           int
@@ -237,11 +273,24 @@ type Machine struct {
 
 // New creates a new Machine with frozen standard libraries and validated limits.
 func New(limits Limits) *Machine {
+	return NewWithOptions(limits)
+}
+
+// NewWithOptions creates a new Machine with frozen standard libraries, validated limits,
+// and optional capabilities such as module loading.
+func NewWithOptions(limits Limits, options ...Option) *Machine {
+	var config machineConfig
+	for _, option := range options {
+		if option != nil {
+			option(&config)
+		}
+	}
+
 	runtimeInstance := rt.New(io.Discard)
 	bundle := stdlib.NewBundle(runtimeInstance)
 
-	baseEnvEntries := make([]baseEnvEntry, 0, 24)
-	baseEnvKeySet := make(map[string]struct{}, 24)
+	baseEnvEntries := make([]baseEnvEntry, 0, 25)
+	baseEnvKeySet := make(map[string]struct{}, 25)
 	for key, value, ok := bundle.BaseEnv.Next(rt.NilValue); ok && !key.IsNil(); key, value, ok = bundle.BaseEnv.Next(key) {
 		keyName, isString := key.TryString()
 		if isString && keyName == "_G" {
@@ -256,18 +305,40 @@ func New(limits Limits) *Machine {
 			baseEnvKeySet[keyName] = struct{}{}
 		}
 	}
+
+	machine := &Machine{
+		runtime:         runtimeInstance,
+		stdlib:          bundle,
+		limits:          limits,
+		moduleLoader:    config.moduleLoader,
+		maxModules:      config.maxModules,
+		maxRequireDepth: config.maxRequireDepth,
+		compiledCode:    make(map[*compiler.Unit]*rt.Code),
+	}
+	if config.moduleLoader != nil {
+		requireFunc := runtimeInstance.NewGoFunction(
+			machine.requireImpl,
+			"require",
+			1,
+			false,
+			rt.NoYieldAcross,
+		)
+		requireFunc.SolemnlyDeclareCompliance(
+			rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
+		)
+		baseEnvEntries = append(baseEnvEntries, baseEnvEntry{
+			name:  "require",
+			key:   rt.StringValue("require"),
+			value: rt.FunctionValue(requireFunc),
+		})
+		baseEnvKeySet["require"] = struct{}{}
+		machine.activeModules = make(map[string]moduleCacheEntry)
+	}
 	slices.SortFunc(baseEnvEntries, func(left, right baseEnvEntry) int {
 		return strings.Compare(left.name, right.name)
 	})
-
-	machine := &Machine{
-		runtime:        runtimeInstance,
-		stdlib:         bundle,
-		baseEnvEntries: baseEnvEntries,
-		baseEnvKeySet:  baseEnvKeySet,
-		limits:         limits,
-		compiledCode:   make(map[*compiler.Unit]*rt.Code),
-	}
+	machine.baseEnvEntries = baseEnvEntries
+	machine.baseEnvKeySet = baseEnvKeySet
 	machine.observer.machine = machine
 	machine.runInContext = machine.executeInContext
 	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
@@ -430,6 +501,9 @@ func (machine *Machine) Reset(limits Limits) {
 		return
 	}
 	machine.limits = limits
+	machine.activeEnv = nil
+	clear(machine.activeModules)
+	machine.requireStack = machine.requireStack[:0]
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
 	machine.runtime.SeedRandom(0, 0)
@@ -565,6 +639,9 @@ func (machine *Machine) executeGuarded(
 	machine.observedReturnCont = nil
 	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
+	machine.activeEnv = nil
+	clear(machine.activeModules)
+	machine.requireStack = machine.requireStack[:0]
 	machine.activeSkipBase = skipBase
 	machine.activeBuildGlobals = buildGlobals
 	machine.activeBuildArguments = buildArguments
@@ -592,6 +669,9 @@ func (machine *Machine) executeGuarded(
 		machine.pendingReturnError = nil
 		machine.observedReturnCont = nil
 		machine.activeCodeBlock = nil
+		machine.activeEnv = nil
+		clear(machine.activeModules)
+		machine.requireStack = machine.requireStack[:0]
 		machine.activeEnvCapacity = 0
 		machine.activeSkipBase = nil
 		machine.activeBuildGlobals = nil
@@ -666,6 +746,7 @@ func (machine *Machine) executeInContext() error {
 	var env *rt.Table
 	if machine.activeCodeBlock.UpvalueCount > 0 || machine.activeBuildGlobals != nil {
 		env = machine.buildCallEnv(machine.activeEnvCapacity, machine.activeSkipBase)
+		machine.activeEnv = env
 		if machine.activeBuildGlobals != nil {
 			if err := machine.activeBuildGlobals(env); err != nil {
 				machine.activeHostError = err
@@ -751,21 +832,124 @@ func (machine *Machine) loadOrGetCode(unit *compiler.Unit) (codeBlock *rt.Code, 
 		return cached, nil
 	}
 
-	// Load and verify the immutable bytecode unit once without consuming per-call quota
-	// or polluting per-call deterministic object IDs.
-	savedCounter := machine.runtime.ObjectIDCounter()
-	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
+	// Load and verify the immutable bytecode unit once in an isolated loader runtime
+	// so it never consumes per-call quota or perturbs per-call deterministic object IDs.
+	if machine.codeLoader == nil {
+		machine.codeLoader = rt.New(io.Discard)
+	}
+	machine.codeLoader.ResetRoot(rt.RuntimeResources{}, 0)
+	machine.codeLoader.ResetObjectIDs(1)
 	defer func() {
-		machine.runtime.ResetObjectIDs(savedCounter)
 		if recovered := recover(); recovered != nil {
 			codeBlock = nil
 			err = fmt.Errorf("failed to load compiled unit %q: %v", unit.Name, recovered)
 		}
 	}()
 
-	closure := machine.runtime.LoadLuaUnit(unit.Code, rt.NilValue)
+	closure := machine.codeLoader.LoadLuaUnit(unit.Code, rt.NilValue)
 	machine.cacheCompiledCode(unit, closure.Code)
 	return closure.Code, nil
+}
+
+func (machine *Machine) resolveModule(name string) (unit *compiler.Unit, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			machine.CaptureUsage()
+			if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+				panic(recovered)
+			}
+			if _, isHostPanic := recovered.(*PanicError); isHostPanic {
+				panic(recovered)
+			}
+			panic(&PanicError{
+				Value: recovered,
+				Stack: debug.Stack(),
+			})
+		}
+	}()
+	return machine.moduleLoader(name)
+}
+
+func (machine *Machine) requireImpl(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+	if err := continuation.Check1Arg(); err != nil {
+		return nil, err
+	}
+	name, err := continuation.StringArg(0)
+	if err != nil {
+		return nil, err
+	}
+	thread.RequireCPU(1 + uint64(len(name)/64))
+
+	if entry, exists := machine.activeModules[name]; exists {
+		if entry.loading {
+			start := max(slices.Index(machine.requireStack, name), 0)
+			var chain strings.Builder
+			for _, moduleName := range machine.requireStack[start:] {
+				chain.WriteString(moduleName)
+				chain.WriteString(" -> ")
+			}
+			chain.WriteString(name)
+			return nil, fmt.Errorf("circular require detected: %s", chain.String())
+		}
+		return continuation.PushingNext1(thread.Runtime, entry.value), nil
+	}
+
+	if machine.maxModules > 0 && len(machine.activeModules) >= machine.maxModules {
+		return nil, fmt.Errorf("module limit exceeded (max %d)", machine.maxModules)
+	}
+	if machine.maxRequireDepth > 0 && len(machine.requireStack) >= machine.maxRequireDepth {
+		return nil, fmt.Errorf("require depth limit exceeded (max %d)", machine.maxRequireDepth)
+	}
+
+	unit, err := machine.resolveModule(name)
+	if err != nil {
+		return nil, fmt.Errorf("module '%s' not found: %s", name, err.Error())
+	}
+	if unit == nil {
+		return nil, fmt.Errorf("module '%s' not found", name)
+	}
+
+	codeBlock, err := machine.loadOrGetCode(unit)
+	if err != nil {
+		return nil, fmt.Errorf("module '%s' failed to load: %s", name, err.Error())
+	}
+
+	thread.RequireCPU(uint64(codeBlock.CodeLen()) + uint64(codeBlock.ConstCount()) + 1)
+	thread.RequireBytes(len(name))
+	thread.RequireSize(unsafe.Sizeof(moduleCacheEntry{}))
+
+	moduleClosure := rt.NewClosure(thread.Runtime, codeBlock)
+	if codeBlock.UpvalueCount > 0 {
+		if machine.activeEnv == nil {
+			machine.activeEnv = machine.buildCallEnv(machine.activeEnvCapacity, machine.activeSkipBase)
+		}
+		moduleClosure.AddUpvalue(rt.NewCell(rt.TableValue(machine.activeEnv)))
+	}
+
+	if machine.activeModules == nil {
+		machine.activeModules = make(map[string]moduleCacheEntry)
+	}
+	machine.activeModules[name] = moduleCacheEntry{loading: true}
+	machine.requireStack = append(machine.requireStack, name)
+	defer func() {
+		machine.requireStack = machine.requireStack[:len(machine.requireStack)-1]
+	}()
+
+	term := rt.NewTerminationWith(continuation, 1, false)
+	if err := rt.Call(thread, rt.FunctionValue(moduleClosure), []rt.Value{rt.StringValue(name)}, term); err != nil {
+		delete(machine.activeModules, name)
+		return nil, err
+	}
+
+	resultValue := term.Get(0)
+	if resultValue.IsNil() {
+		resultValue = rt.BoolValue(true)
+	}
+	machine.activeModules[name] = moduleCacheEntry{
+		loading: false,
+		value:   resultValue,
+	}
+	return continuation.PushingNext1(thread.Runtime, resultValue), nil
 }
 
 func (machine *Machine) cacheCompiledCode(unit *compiler.Unit, codeBlock *rt.Code) {
