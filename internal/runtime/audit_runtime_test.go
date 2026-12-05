@@ -376,6 +376,25 @@ func TestRecoveredQuotaPanicRemainsKilled(t *testing.T) {
 	})
 	require.ErrorAs(t, err, &termErr)
 	assert.Equal(t, TerminationMemoryLimit, termErr.Kind())
+
+	// Even an allocation-free infinite loop after a recovered memory panic in a
+	// memory-only context must terminate immediately on the next opcode.
+	memLoopChunk, err := r.CompileAndLoadLuaChunk("recover_mem_loop", []byte(`
+		swallow_quota_mem()
+		local x = 0
+		while true do
+			x = x + 1
+		end
+	`), TableValue(env))
+	require.NoError(t, err)
+
+	_, err = mt.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Memory: 2048},
+	}, func() error {
+		return Call(mt, FunctionValue(memLoopChunk), nil, NewTerminationWith(nil, 1, false))
+	})
+	require.ErrorAs(t, err, &termErr)
+	assert.Equal(t, TerminationMemoryLimit, termErr.Kind())
 }
 
 func TestPushContextPreservesExceededSoftLimitDue(t *testing.T) {
@@ -1006,6 +1025,19 @@ func TestShortStringValueZeroAllocAndSemantics(t *testing.T) {
 	})
 	assert.Zero(t, concatAllocs)
 
+	// Cold mixed-length short/long string comparisons (Lt and le) must not allocate.
+	shortA, shortZ, longM := StringValue("ab"), StringValue("zz"), StringValue("abcdefgh")
+	cmpAllocs := testing.AllocsPerRun(100, func() {
+		lt1, err1 := Lt(mt, shortA, longM)
+		lt2, err2 := Lt(mt, longM, shortZ)
+		le1, err3 := le(mt, shortA, longM)
+		le2, err4 := le(mt, longM, shortA)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || !lt1 || !lt2 || !le1 || le2 {
+			t.Fatal("unexpected mixed string comparison result")
+		}
+	})
+	assert.Zero(t, cmpAllocs)
+
 	// Concurrent decodeShortString across many distinct short strings must be race-free.
 	var wg sync.WaitGroup
 	for g := range 8 {
@@ -1363,8 +1395,11 @@ func TestSavedParentReferenceValidAfterChildAndOuterExit(t *testing.T) {
 	})
 	require.NoError(t, outerErr)
 
-	// After outer also exits and a sibling context pushes, savedParent must remain safe
-	// and continue reporting the original outer context limits rather than the sibling's.
+	// After outer also exits and a sibling context pushes, savedParent must remain safe,
+	// detach its manager pointer (so it does not retain Runtime), and keep original limits.
+	view, ok := savedParent.(*parentContextView)
+	require.True(t, ok)
+	assert.Nil(t, view.manager, "detached parent handle must clear manager pointer to avoid retaining Runtime")
 	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)
 	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 777}})
 	assert.Equal(t, uint64(100), savedParent.HardLimits().Cpu)

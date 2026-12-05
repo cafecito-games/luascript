@@ -2,9 +2,11 @@ package runtime
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strings"
 )
 
 func compareShortStrings(a, b uint64) int {
@@ -13,6 +15,42 @@ func compareShortStrings(a, b uint64) int {
 	binary.LittleEndian.PutUint64(ba[:], a)
 	binary.LittleEndian.PutUint64(bb[:], b)
 	return bytes.Compare(ba[:na], bb[:nb])
+}
+
+func compareBytesToString(b []byte, s string) int {
+	n := min(len(b), len(s))
+	for i := range n {
+		if b[i] != s[i] {
+			if b[i] < s[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(len(b), len(s))
+}
+
+func compareStringValues(t *Thread, x, y Value) int {
+	xShort := x.scalar < hashedStringTag
+	yShort := y.scalar < hashedStringTag
+	if xShort && yShort {
+		return compareShortStrings(x.scalar, y.scalar)
+	}
+	if xShort {
+		var bx [8]byte
+		binary.LittleEndian.PutUint64(bx[:], x.scalar)
+		return compareBytesToString(bx[:x.scalar>>56], y.iface.(string))
+	}
+	if yShort {
+		var by [8]byte
+		binary.LittleEndian.PutUint64(by[:], y.scalar)
+		return -compareBytesToString(by[:y.scalar>>56], x.iface.(string))
+	}
+	sx, sy := x.iface.(string), y.iface.(string)
+	if n := min(len(sx), len(sy)); n > 64 {
+		t.RequireCPU(uint64(n / 64))
+	}
+	return strings.Compare(sx, sy)
 }
 
 // RawEqual returns two values.  The second one is true if raw equality makes
@@ -163,14 +201,7 @@ func Lt(t *Thread, x, y Value) (bool, error) {
 	}
 	if _, ok := x.iface.(string); ok {
 		if _, ok := y.iface.(string); ok {
-			if x.scalar < hashedStringTag && y.scalar < hashedStringTag {
-				return compareShortStrings(x.scalar, y.scalar) < 0, nil
-			}
-			sx, sy := x.AsString(), y.AsString()
-			if n := min(len(sx), len(sy)); n > 64 {
-				t.RequireCPU(uint64(n / 64))
-			}
-			return sx < sy, nil
+			return compareStringValues(t, x, y) < 0, nil
 		}
 	}
 	res, err, ok := metabin(t, metaLt, x, y)
@@ -275,14 +306,7 @@ func le(t *Thread, x, y Value) (bool, error) {
 	}
 	if _, ok := x.iface.(string); ok {
 		if _, ok := y.iface.(string); ok {
-			if x.scalar < hashedStringTag && y.scalar < hashedStringTag {
-				return compareShortStrings(x.scalar, y.scalar) <= 0, nil
-			}
-			sx, sy := x.AsString(), y.AsString()
-			if n := min(len(sx), len(sy)); n > 64 {
-				t.RequireCPU(uint64(n / 64))
-			}
-			return sx <= sy, nil
+			return compareStringValues(t, x, y) <= 0, nil
 		}
 	}
 	res, err, ok := metabin(t, metaLe, x, y)

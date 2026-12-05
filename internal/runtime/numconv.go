@@ -1,10 +1,21 @@
 package runtime
 
 import (
+	"encoding/binary"
 	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 )
+
+func stringValueToNumber(v Value) (int64, float64, NumberType) {
+	if v.scalar < hashedStringTag {
+		var bs [8]byte
+		binary.LittleEndian.PutUint64(bs[:], v.scalar)
+		return StringToNumber(unsafe.String(&bs[0], int(v.scalar>>56)))
+	}
+	return StringToNumber(v.iface.(string))
+}
 
 // NumberType represents a type of number
 type NumberType uint16
@@ -39,7 +50,7 @@ func ToNumber(v Value) (int64, float64, NumberType) {
 	case float64:
 		return 0, v.AsFloat(), IsFloat
 	case string:
-		return StringToNumber(v.AsString())
+		return stringValueToNumber(v)
 	}
 	return 0, 0, NaN
 }
@@ -53,8 +64,8 @@ func ToNumberValue(v Value) (Value, NumberType) {
 	case FloatType:
 		return v, IsFloat
 	}
-	if s, ok := v.TryString(); ok {
-		n, f, tp := StringToNumber(s)
+	if _, ok := v.iface.(string); ok {
+		n, f, tp := stringValueToNumber(v)
 		switch tp {
 		case IsInt:
 			return IntValue(n), IsInt
@@ -74,9 +85,15 @@ func ToInt(v Value) (int64, bool) {
 		n, tp := FloatToInt(f)
 		return n, tp == IsInt
 	}
-	if s, ok := v.TryString(); ok {
-		n, tp := stringToInt(s)
-		return n, tp == IsInt
+	if _, ok := v.iface.(string); ok {
+		n, f, tp := stringValueToNumber(v)
+		switch tp {
+		case IsInt:
+			return n, true
+		case IsFloat:
+			ni, ntp := FloatToInt(f)
+			return ni, ntp == IsInt
+		}
 	}
 	return 0, false
 }
@@ -117,7 +134,7 @@ func ToFloat(v Value) (float64, bool) {
 	case float64:
 		return v.AsFloat(), true
 	case string:
-		n, f, tp := StringToNumber(v.AsString())
+		n, f, tp := stringValueToNumber(v)
 		switch tp {
 		case IsInt:
 			return float64(n), true
@@ -142,18 +159,6 @@ func FloatToInt(f float64) (int64, NumberType) {
 //
 // String
 //
-
-// stringToInt turns a string into and int64 if possible.
-func stringToInt(s string) (int64, NumberType) {
-	n, f, tp := StringToNumber(s)
-	switch tp {
-	case IsInt:
-		return n, IsInt
-	case IsFloat:
-		return FloatToInt(f)
-	}
-	return 0, NaN
-}
 
 func isLuaSpace(b byte) bool {
 	return b == ' ' || b == '\f' || b == '\n' || b == '\r' || b == '\t' || b == '\v'

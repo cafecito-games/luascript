@@ -141,17 +141,22 @@ func (m *runtimeContextManager) detachAllViews() {
 		snap := snapshotFromFrame(&m.parents[i], parentSnap)
 		if m.parents[i].view != nil {
 			m.parents[i].view.snapshot = snap
+			m.parents[i].view.manager = nil
 			m.parents[i].view = nil
 		}
 		parentSnap = &snap
 	}
 	if m.view != nil {
 		m.view.snapshot = snapshotFromFrame(&m.contextFrame, parentSnap)
+		m.view.manager = nil
 		m.view = nil
 	}
 }
 
 func (v *parentContextView) liveFrame() (*contextFrame, bool) {
+	if v.manager == nil {
+		return nil, false
+	}
 	if v.index < len(v.manager.parents) && v.manager.parents[v.index].id == v.frameID {
 		return &v.manager.parents[v.index], false
 	}
@@ -440,6 +445,7 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	}
 	if m.view != nil {
 		m.view.snapshot = *popped
+		m.view.manager = nil
 	}
 	m.contextFrame = m.parents[last]
 	m.parents[last] = contextFrame{}
@@ -667,6 +673,8 @@ func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format s
 		return
 	}
 	m.status = StatusKilled
+	m.trackCpu = true
+	m.trackMem = true
 	m.cpuFastLimit = m.usedResources.Cpu
 	m.memFastLimit = m.usedResources.Memory
 	m.termErr = ContextTerminationError{

@@ -302,14 +302,12 @@ func isConcatScalar(v Value) bool {
 
 // Concat returns x .. y, possibly calling the '__concat' metamethod.
 func Concat(t *Thread, x, y Value) (Value, error) {
-	if _, isStrX := x.iface.(string); isStrX && x.scalar < hashedStringTag {
-		if _, isStrY := y.iface.(string); isStrY && y.scalar < hashedStringTag {
-			nx := int(x.scalar >> 56)
-			ny := int(y.scalar >> 56)
+	if nx, isStrX := x.stringLen(); isStrX {
+		if ny, isStrY := y.stringLen(); isStrY {
 			totalLen := nx + ny
+			t.RequireCPU(uint64(totalLen/64) + 1)
+			t.RequireBytes(totalLen)
 			if totalLen <= 7 {
-				t.RequireCPU(1)
-				t.RequireBytes(totalLen)
 				var bx, by [8]byte
 				binary.LittleEndian.PutUint64(bx[:], x.scalar)
 				binary.LittleEndian.PutUint64(by[:], y.scalar)
@@ -317,6 +315,7 @@ func Concat(t *Thread, x, y Value) (Value, error) {
 				bx[7] = byte(totalLen)
 				return Value{scalar: binary.LittleEndian.Uint64(bx[:]), iface: dummyShortString}, nil
 			}
+			return StringValue(x.AsString() + y.AsString()), nil
 		}
 	}
 	okx := isConcatScalar(x)

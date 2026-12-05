@@ -224,7 +224,7 @@ func (c *Code) verifyOpcode(pc int, op code.Opcode) error {
 		if err := c.verifyConstant(k); err != nil {
 			return err
 		}
-		if _, ok := c.consts[k].TryString(); !ok {
+		if c.consts[k].Type() != StringType {
 			return fmt.Errorf("constant K%d is not a string", k)
 		}
 		if !op.GetF() {
