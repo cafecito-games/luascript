@@ -172,6 +172,7 @@ type Machine struct {
 	pendingReturnError         error
 	lastUncaughtReturnError    error
 	observedReturnErrorMessage string
+	observedReturnCont         rt.Cont
 	observedReturnTraceback    string
 	activeCodeBlock            *rt.Code
 	activeEnvCapacity          int
@@ -238,10 +239,12 @@ func (machine *Machine) observeUncaughtError(errVal rt.Value, continuation rt.Co
 	if machine.pendingReturnError != nil {
 		machine.lastUncaughtReturnError = machine.pendingReturnError
 		machine.observedReturnErrorMessage, _ = errVal.ToString()
-		machine.observedReturnTraceback = captureInnerTrace(continuation)
+		machine.observedReturnCont = continuation
+		machine.observedReturnTraceback = ""
 	} else {
 		machine.lastUncaughtReturnError = nil
 		machine.observedReturnErrorMessage = ""
+		machine.observedReturnCont = nil
 		machine.observedReturnTraceback = ""
 	}
 	machine.pendingReturnError = nil
@@ -492,6 +495,7 @@ func (machine *Machine) executeGuarded(
 	machine.pendingReturnError = nil
 	machine.lastUncaughtReturnError = nil
 	machine.observedReturnErrorMessage = ""
+	machine.observedReturnCont = nil
 	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
 	machine.activeSkipBase = skipBase
@@ -517,6 +521,7 @@ func (machine *Machine) executeGuarded(
 		machine.running = false
 		machine.pendingArgError = false
 		machine.pendingReturnError = nil
+		machine.observedReturnCont = nil
 		machine.activeCodeBlock = nil
 		machine.activeEnvCapacity = 0
 		machine.activeSkipBase = nil
@@ -562,6 +567,10 @@ func (machine *Machine) executeGuarded(
 		}
 	}
 	if callErr != nil {
+		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
+			machine.observedReturnTraceback = captureInnerTrace(machine.observedReturnCont)
+			machine.observedReturnCont = nil
+		}
 		return usage, translateRuntimeError(callErr)
 	}
 	if hostError != nil {
