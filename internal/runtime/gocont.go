@@ -201,14 +201,7 @@ func (c *GoCont) CheckNArgs(n int) error {
 // non-nil error.  A number is converted to a string, as described in §3.4.3
 // of the Lua manual.  No range check!
 func (c *GoCont) StringArg(n int) (string, error) {
-	arg := c.Arg(n)
-	if c.rt != nil {
-		if slen, ok := arg.stringLen(); ok && slen >= 2 && arg.scalar < hashedStringTag {
-			c.rt.RequireBytes(slen)
-			c.rt.ReleaseBytes(slen)
-		}
-	}
-	s, ok := arg.ToString()
+	s, ok := c.Arg(n).ToString()
 	if !ok {
 		return "", fmt.Errorf("#%d must be a string", n+1)
 	}
