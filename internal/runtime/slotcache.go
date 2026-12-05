@@ -85,8 +85,8 @@ func hintedStringWithCollision(r *Runtime, h *hashTable, k Value, hint *uint16) 
 func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, error) {
 	t.RequireCPU(1)
 	tbl, isTable := coll.TryTable()
-	if isTable && tbl.hashTable != nil {
-		if val := hintedString(t.Runtime, tbl.hashTable, k, &hint.slot); !val.IsNil() {
+	if isTable && len(tbl.slots) > 0 {
+		if val := hintedString(t.Runtime, &tbl.hashTable, k, &hint.slot); !val.IsNil() {
 			return val, nil
 		}
 	}
@@ -95,8 +95,8 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	// keeps the chain's length limit where it was.  A table's metatable is
 	// one table per site, like the class, so __index is hinted in it too.
 	var idxVal Value
-	if isTable && tbl.meta != nil && tbl.meta.hashTable != nil {
-		mh := tbl.meta.hashTable
+	if isTable && tbl.meta != nil && len(tbl.meta.slots) > 0 {
+		mh := &tbl.meta.hashTable
 		if mh.metaAbsent&(1<<metaIndex) == 0 {
 			var collided bool
 			idxVal, collided = hintedStringWithCollision(t.Runtime, mh, metaNames[metaIndex], &hint.metaSlot)
@@ -115,8 +115,8 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	}
 	if idx, ok := idxVal.TryTable(); ok {
 		t.RequireCPU(1)
-		if idx.hashTable != nil {
-			if val := hintedString(t.Runtime, idx.hashTable, k, &hint.indexSlot); !val.IsNil() {
+		if len(idx.slots) > 0 {
+			if val := hintedString(t.Runtime, &idx.hashTable, k, &hint.indexSlot); !val.IsNil() {
 				return val, nil
 			}
 		}
@@ -163,8 +163,8 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 	if isTable && tbl.frozen {
 		return errTableIsReadOnly
 	}
-	if isTable && tbl.hashTable != nil {
-		if it := keySlot(t.Runtime, tbl.hashTable, k, &hint.slot); it != nil {
+	if isTable && len(tbl.slots) > 0 {
+		if it := keySlot(t.Runtime, &tbl.hashTable, k, &hint.slot); it != nil {
 			if it.value.IsNil() && tbl.meta != nil && !tbl.meta.metaField(t.Runtime, metaNewindex).IsNil() {
 				return setIndexChain(t, coll, k, v, tbl, stringKey)
 			}

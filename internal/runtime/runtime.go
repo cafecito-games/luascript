@@ -80,8 +80,8 @@ func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 		regPool:        mkValuePool(rtOpts.regPoolSize),
 		argsPool:       mkValuePool(rtOpts.regPoolSize),
 	}
-	r.globalEnv = &Table{id: r.nextID(), mixedTable: &mixedTable{}}
-	r.registry = &Table{id: r.nextID(), mixedTable: &mixedTable{}}
+	r.globalEnv = &Table{id: r.nextID()}
+	r.registry = &Table{id: r.nextID()}
 
 	mainThread := NewThread(r)
 	mainThread.status = ThreadOK

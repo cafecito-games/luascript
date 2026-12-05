@@ -20,15 +20,14 @@ const uintptrLen = 8 * unsafe.Sizeof(uintptr(0))
 // }
 
 type mixedTable struct {
-	*hashTable
+	hashTable
 	*array
 }
 
 // tableStorage identifies the memory a mixedTable currently holds: its
-// hash and array parts and their backing slices.  Comparing two snapshots
+// hash slots and array part and their backing slices.  Comparing two snapshots
 // tells what was allocated in between.
 type tableStorage struct {
-	hash   *hashTable
 	slots  *hashTableSlot
 	nSlots int
 	arr    *array
@@ -37,8 +36,8 @@ type tableStorage struct {
 }
 
 func (t *mixedTable) storage() (s tableStorage) {
-	if s.hash = t.hashTable; s.hash != nil && len(s.hash.slots) > 0 {
-		s.slots, s.nSlots = &s.hash.slots[0], len(s.hash.slots)
+	if len(t.slots) > 0 {
+		s.slots, s.nSlots = &t.slots[0], len(t.slots)
 	}
 	if s.arr = t.array; s.arr != nil && len(s.arr.values) > 0 {
 		s.values, s.nVals = &s.arr.values[0], len(s.arr.values)
@@ -47,12 +46,9 @@ func (t *mixedTable) storage() (s tableStorage) {
 }
 
 // allocatedSince returns the bytes allocated to go from storage before to
-// storage s: new hash or array parts, and every new backing slice (growing
+// storage s: new array part and every new backing slice (growing
 // copies the old slice into a new one, so the whole new slice is counted).
 func (s tableStorage) allocatedSince(before tableStorage) (n uint64) {
-	if s.hash != before.hash {
-		n += uint64(unsafe.Sizeof(hashTable{}))
-	}
 	if s.slots != before.slots {
 		n += uint64(s.nSlots) * uint64(unsafe.Sizeof(hashTableSlot{}))
 	}
@@ -68,33 +64,29 @@ func (s tableStorage) allocatedSince(before tableStorage) (n uint64) {
 // newMixedTableWithCapacity creates a mixedTable with preallocated capacity.
 // nseq: capacity hint for array part (sequence elements)
 // nrec: capacity hint for hash part (record/key-value pairs)
-func newMixedTableWithCapacity(nseq, nrec int) *mixedTable {
-	var arr *array
+func newMixedTableWithCapacity(nseq, nrec int) mixedTable {
+	var mt mixedTable
 	if nseq > 0 {
 		// Array can have arbitrary size. The grow() logic handles non-power-of-2
 		// sizes by checking if items can actually be moved from hashtable to array.
-		arr = &array{
+		mt.array = &array{
 			values: make([]Value, nseq),
 			len:    0, // Table is empty, just preallocated
 		}
 	}
 
-	var hash *hashTable
 	if nrec > 0 {
 		// Hash table size must be power of 2
 		base := uint8(bits.Len(uint(nrec - 1)))
 		sz := 1 << base
-		hash = &hashTable{
+		mt.hashTable = hashTable{
 			slots:    make([]hashTableSlot, sz),
 			nextFree: uintptr(sz - 1),
 			base:     base,
 		}
 	}
 
-	return &mixedTable{
-		array:     arr,
-		hashTable: hash,
-	}
+	return mt
 }
 
 // Return v such that k => v, else return nil.
@@ -126,7 +118,7 @@ func (t *mixedTable) insertWithRuntime(r *Runtime, k, v Value) {
 		}
 		k = IntValue(i)
 	}
-	if t.hashTable != nil {
+	if len(t.slots) > 0 {
 		if it, _ := findSlotWithRuntime(r, t.slots, (uintptr(1)<<t.base)-1, k, anyKey); it != nil {
 			wasNil := it.value.IsNil()
 			it.value = v
@@ -215,11 +207,11 @@ func (t *mixedTable) lenWithRuntime(r *Runtime) int64 {
 			return int64(lo)
 		}
 		l = a.len
-		if l < uintptr(len(a.values)) || t.hashTable == nil {
+		if l < uintptr(len(a.values)) || len(t.slots) == 0 {
 			return int64(l)
 		}
 	}
-	if t.hashTable == nil || t.live == 0 {
+	if t.live == 0 {
 		return int64(l)
 	}
 	// Fast check: if l+1 is absent in the hash part, l is a valid border.
@@ -323,7 +315,7 @@ func (t *mixedTable) growAndInsertWithRuntime(r *Runtime, k, v Value, intKey int
 
 	// If there are no possible index values, just grow the hash table and insert k=>v atomically.
 	if idxCount == 0 {
-		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
+		t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
@@ -332,7 +324,7 @@ func (t *mixedTable) growAndInsertWithRuntime(r *Runtime, k, v Value, intKey int
 	newSize := calculateNewArraySize(&idxCountByBucket, arrSize, arrayItems)
 
 	if newSize == 0 {
-		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
+		t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
@@ -366,23 +358,19 @@ func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr, insertHash bool
 		if t.array != nil {
 			cpu += uint64(len(t.values))
 		}
-		if t.hashTable != nil {
-			cpu += uint64(len(t.slots))
-		}
+		cpu += uint64(len(t.slots))
 		if cpu > 0 {
 			r.RequireCPU(cpu)
 		}
 	}
 
 	var willMove bool
-	if h := t.hashTable; h != nil {
-		for i := range h.slots {
-			it := &h.slots[i]
-			if !it.value.IsNil() {
-				if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
-					willMove = true
-					break
-				}
+	for i := range t.slots {
+		it := &t.slots[i]
+		if !it.value.IsNil() {
+			if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+				willMove = true
+				break
 			}
 		}
 	}
@@ -408,7 +396,7 @@ func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr, insertHash bool
 		newLive     uintptr
 	)
 	if willMove {
-		h := t.hashTable
+		h := &t.hashTable
 		mask := uintptr(len(h.slots) - 1)
 		newSlots = make([]hashTableSlot, len(h.slots))
 		newNextFree = mask
@@ -437,7 +425,7 @@ func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr, insertHash bool
 
 	arr := t.growUnmetered(sz)
 	if willMove {
-		h := t.hashTable
+		h := &t.hashTable
 		for i := range h.slots {
 			it := &h.slots[i]
 			if it.value.IsNil() {
@@ -599,7 +587,7 @@ const (
 )
 
 func (t *hashTable) resetWithRuntime(r *Runtime, k, v Value) bool {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return false
 	}
 	wasSet := resetKeyValue(r, t.slots, (1<<t.base)-1, k, v, anyKey)
@@ -611,7 +599,7 @@ func (t *hashTable) resetWithRuntime(r *Runtime, k, v Value) bool {
 
 // resetStringWithRuntime is reset for a key known to be a string.
 func (t *hashTable) resetStringWithRuntime(r *Runtime, k, v Value) bool {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return false
 	}
 	wasSet := resetKeyValue(r, t.slots, (1<<t.base)-1, k, v, stringKey)
@@ -626,7 +614,7 @@ func (t *hashTable) find(k Value) Value {
 }
 
 func (t *hashTable) findWithRuntime(r *Runtime, k Value) Value {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return NilValue
 	}
 	it, _ := findSlotWithRuntime(r, t.slots, (1<<t.base)-1, k, anyKey)
@@ -642,7 +630,7 @@ func (t *hashTable) findString(k Value) Value {
 }
 
 func (t *hashTable) findStringWithRuntime(r *Runtime, k Value) Value {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return NilValue
 	}
 	it, _ := findSlotWithRuntime(r, t.slots, (1<<t.base)-1, k, stringKey)
@@ -653,7 +641,7 @@ func (t *hashTable) findStringWithRuntime(r *Runtime, k Value) Value {
 }
 
 func (t *hashTable) findStringCheckCollision(r *Runtime, k Value) (Value, bool) {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return NilValue, false
 	}
 	it, _, collided := findSlotWithProbes(r, t.slots, (1<<t.base)-1, k, stringKey)
@@ -668,7 +656,7 @@ func (t *hashTable) removeKey(k Value) (wasSet bool) {
 }
 
 func (t *hashTable) removeKeyWithRuntime(r *Runtime, k Value) (wasSet bool) {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return false
 	}
 	wasSet = removeKeyWithRuntime(r, t.slots, (1<<t.base)-1, k)
@@ -679,14 +667,16 @@ func (t *hashTable) removeKeyWithRuntime(r *Runtime, k Value) (wasSet bool) {
 }
 
 func (t *hashTable) full() bool {
-	return t == nil || t.nextFree == noNextFree
+	return len(t.slots) == 0 || t.nextFree == noNextFree
 }
 
-func (t *hashTable) grow() *hashTable {
-	if t == nil {
-		return &hashTable{
-			slots: make([]hashTableSlot, 1),
-		}
+func (t *hashTable) grow() {
+	if len(t.slots) == 0 {
+		t.slots = make([]hashTableSlot, 1)
+		t.nextFree = 0
+		t.base = 0
+		t.metaAbsent = 0
+		return
 	}
 	var base uint8
 	if t.live > 0 {
@@ -699,22 +689,21 @@ func (t *hashTable) grow() *hashTable {
 	t.base = base
 	t.slots = items
 	t.metaAbsent = 0
-	return t
 }
 
-func (t *hashTable) growAndInsertWithRuntime(r *Runtime, k, v Value) *hashTable {
-	if t == nil {
+func (t *hashTable) growAndInsertWithRuntime(r *Runtime, k, v Value) {
+	if len(t.slots) == 0 {
 		if r != nil {
-			r.RequireMem(uint64(unsafe.Sizeof(hashTable{})) + uint64(unsafe.Sizeof(hashTableSlot{})))
+			r.RequireMem(uint64(unsafe.Sizeof(hashTableSlot{})))
 		}
-		h := &hashTable{
-			slots:    []hashTableSlot{{key: k, value: v}},
-			nextFree: noNextFree,
-		}
+		t.slots = []hashTableSlot{{key: k, value: v}}
+		t.nextFree = noNextFree
+		t.base = 0
+		t.metaAbsent = 0
 		if !v.IsNil() {
-			h.live = 1
+			t.live = 1
 		}
-		return h
+		return
 	}
 	// Size the table to the smallest power of two >= 2*live (or 1 when empty)
 	// so key churn compacts tombstones instead of doubling unboundedly while
@@ -748,11 +737,10 @@ func (t *hashTable) growAndInsertWithRuntime(r *Runtime, k, v Value) *hashTable 
 	if !v.IsNil() {
 		t.live++
 	}
-	return t
 }
 
 func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, ok bool) {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return NilValue, NilValue, k.IsNil()
 	}
 
@@ -808,7 +796,7 @@ const maxArrayIndex = 1 << 40
 //
 // Indices beyond maxArrayIndex are ignored (kept in hashtable).
 func (t *hashTable) classifyIndicesWithRuntime(r *Runtime, idxCountByBucket *[uintptrLen]uintptr, arrSize uintptr) (idxCount uintptr) {
-	if t == nil {
+	if len(t.slots) == 0 {
 		return
 	}
 	if r != nil && len(t.slots) > 0 {

@@ -779,7 +779,6 @@ const maxTablePreallocSlots = 64
 var (
 	arrayHeaderBytes = uint64(unsafe.Sizeof([]rt.Value{}) + unsafe.Sizeof(uintptr(0)))
 	valueSlotBytes   = uint64(unsafe.Sizeof(rt.Value{}))
-	hashHeaderBytes  = uint64(5 * unsafe.Sizeof(uintptr(0)))
 	hashSlotBytes    = uint64(2*unsafe.Sizeof(rt.Value{}) + unsafe.Sizeof(uintptr(0)))
 )
 
@@ -797,7 +796,7 @@ func estimateTableCreateMemory(sequenceCapacity, recordCapacity int64) (estimate
 		if hashSlots > uint64(math.MaxInt) {
 			return 0, 0, true
 		}
-		estimatedBytes += hashHeaderBytes + hashSlots*hashSlotBytes
+		estimatedBytes += hashSlots * hashSlotBytes
 	}
 	return estimatedBytes, hashSlots, false
 }

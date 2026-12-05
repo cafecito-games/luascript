@@ -32,7 +32,7 @@ func (r *Runtime) newVarargTable(values []Value) *Table {
 	}
 	t := &Table{
 		id: r.nextID(),
-		mixedTable: &mixedTable{
+		mixedTable: mixedTable{
 			array: &array{
 				values: values,
 				len:    uintptr(length),

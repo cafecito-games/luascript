@@ -10,11 +10,11 @@ func v(i any) Value {
 }
 
 func TestHashTable(t *testing.T) {
-	var ht *hashTable
+	var ht hashTable
 	if !ht.full() {
-		t.Error("Expected nil hashTable to be full")
+		t.Error("Expected empty hashTable to be full")
 	}
-	ht = ht.grow()
+	ht.grow()
 	if ht.full() {
 		t.Error("Expected growed hashTable not to be full")
 	}
@@ -322,7 +322,7 @@ func TestAppendFillsArrayPart(t *testing.T) {
 	if sz := tbl.size(); sz != 1024 {
 		t.Errorf("array part of %d values, want 1024", sz)
 	}
-	if tbl.hashTable != nil {
+	if len(tbl.slots) != 0 {
 		t.Errorf("appending made a hash part of %d slots", len(tbl.slots))
 	}
 	if l := tbl.Len(); l != 1000 {
@@ -406,7 +406,7 @@ func TestHashTableChurnCompaction(t *testing.T) {
 		tbl.Set(key, IntValue(i))
 		tbl.Set(key, NilValue)
 	}
-	if tbl.hashTable != nil && len(tbl.slots) > 8 {
+	if len(tbl.slots) > 8 {
 		t.Fatalf("hash table grew to %d slots under 1-key churn, expected compaction", len(tbl.slots))
 	}
 }
@@ -472,7 +472,7 @@ func TestMixedTableLenBinarySearchHashPart(t *testing.T) {
 	mt := &mixedTable{}
 	for i := int64(1); i <= 10000; i++ {
 		if mt.full() {
-			mt.hashTable = mt.grow()
+			mt.grow()
 		}
 		mt.set(IntValue(i), IntValue(i))
 	}
