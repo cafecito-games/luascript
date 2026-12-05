@@ -35,4 +35,4 @@ Use this repository's CLI to verify Lua targeting the sandbox. Run it from a che
 
 ## Commits and Pull Requests
 
-Git history is empty, so use short, imperative commit subjects such as “Preserve VM limits after reset.” In pull requests, explain the behavior change, link any related issue, and record the checks you ran.
+Use short, imperative commit subjects such as “Preserve VM limits after reset,” matching the existing history. In pull requests, explain the behavior change, link any related issue, and record the checks you ran.
