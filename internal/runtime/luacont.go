@@ -780,9 +780,10 @@ RunLoop:
 				continue RunLoop
 			case code.OpPrepFor:
 				startReg, stopReg, stepReg := opcode.GetA(), opcode.GetB(), opcode.GetC()
-				start, tstart := toNumberValueMetered(t.Runtime, getReg(regs, startReg))
+				rawStart, rawStep := getReg(regs, startReg), getReg(regs, stepReg)
+				start, tstart := toNumberValueMetered(t.Runtime, rawStart)
 				stop, tstop := toNumberValueMetered(t.Runtime, getReg(regs, stopReg))
-				step, tstep := toNumberValueMetered(t.Runtime, getReg(regs, stepReg))
+				step, tstep := toNumberValueMetered(t.Runtime, rawStep)
 				if tstart == NaN || tstop == NaN || tstep == NaN {
 					c.pc = pc
 					var (
@@ -798,6 +799,12 @@ RunLoop:
 						role, val = "step", step
 					}
 					return nil, fmt.Errorf("'for' %s: expected number, got %s", role, val.CustomTypeName())
+				}
+				if tstart == IsInt && rawStart.NumberType() != IntType {
+					start, tstart = FloatValue(float64(start.AsInt())), IsFloat
+				}
+				if tstep == IsInt && rawStep.NumberType() != IntType {
+					step, tstep = FloatValue(float64(step.AsInt())), IsFloat
 				}
 				// The loop is done with integers if start and step are
 				// both integers, whatever the limit.

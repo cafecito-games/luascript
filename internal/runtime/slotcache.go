@@ -122,11 +122,14 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 		}
 		return indexChainFrom(t, TableValue(idx), k, idx, stringKey, 2)
 	}
-	res := NewTerminationWith(t.CurrentCont(), 1, false)
-	if err := Call(t, idxVal, []Value{coll, k}, res); err != nil {
+	res := t.getTermination1(t.CurrentCont())
+	err := Call(t, idxVal, []Value{coll, k}, res)
+	val := res.Get(0)
+	t.releaseTermination1(res)
+	if err != nil {
 		return NilValue, err
 	}
-	return res.Get(0), nil
+	return val, nil
 }
 
 // keySlot returns the slot holding key k in h, nil if k has none, trying the

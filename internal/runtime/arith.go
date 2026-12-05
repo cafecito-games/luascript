@@ -225,12 +225,10 @@ func binaryArithFallback(t *Thread, op metaID, x, y Value) (Value, error) {
 	if ok {
 		return res, err
 	}
-	return NilValue, BinaryArithmeticError(metaNames[op].AsString()[2:], x, y)
+	return NilValue, binaryArithmeticError(metaNames[op].AsString()[2:], x, y)
 }
 
-// BinaryArithmeticError returns an error describing the problem with trying to
-// perform x op y.
-func BinaryArithmeticError(op string, x, y Value) error {
+func binaryArithmeticError(op string, x, y Value) error {
 	var wrongVal Value
 	switch {
 	case numberType(y) != NaN:
@@ -241,6 +239,12 @@ func BinaryArithmeticError(op string, x, y Value) error {
 		return fmt.Errorf("attempt to %s a '%s' with a '%s'", op, x.CustomTypeName(), y.CustomTypeName())
 	}
 	return fmt.Errorf("attempt to perform arithmetic on a %s value", wrongVal.CustomTypeName())
+}
+
+// BinaryArithmeticError returns an error describing the problem with trying to
+// perform x op y via a metamethod fallback.
+func BinaryArithmeticError(op string, x, y Value) error {
+	return fmt.Errorf("attempt to %s a '%s' with a '%s'", op, x.CustomTypeName(), y.CustomTypeName())
 }
 
 func unaryArithFallback(t *Thread, op metaID, x Value) (Value, error) {
@@ -254,5 +258,6 @@ func unaryArithFallback(t *Thread, op metaID, x Value) (Value, error) {
 // UnaryArithmeticError returns an error describing the problem with trying to
 // perform the unary operation op(x).
 func UnaryArithmeticError(op string, x Value) error {
-	return fmt.Errorf("attempt to %s a '%s'", op, x.CustomTypeName())
+	tx := x.CustomTypeName()
+	return fmt.Errorf("attempt to %s a '%s' with a '%s'", op, tx, tx)
 }
