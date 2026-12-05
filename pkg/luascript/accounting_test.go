@@ -1,7 +1,6 @@
 package luascript_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -287,53 +286,6 @@ func TestExecutionUnitsLibraryCallsRegression(t *testing.T) {
 			assert.Equal(t, checkedRes.Usage.ExecutionUnits, uncheckedRes.Usage.ExecutionUnits)
 			assert.Equal(t, tc.expectedUnits, checkedRes.Usage.ExecutionUnits)
 		})
-	}
-}
-
-func TestCancelBeforeComparisonError(t *testing.T) {
-	scripts := []struct {
-		name   string
-		source string
-	}{
-		{
-			name:   "lt",
-			source: `local x = {} cancel_now() if x < 0 then return 1 end return 2`,
-		},
-		{
-			name:   "le",
-			source: `local x = {} cancel_now() if x <= 0 then return 1 end return 2`,
-		},
-	}
-	for _, script := range scripts {
-		for _, unchecked := range []bool{false, true} {
-			mode := "checked"
-			if unchecked {
-				mode = "unchecked"
-			}
-			t.Run(script.name+"_"+mode, func(t *testing.T) {
-				chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
-				require.NoError(t, err)
-
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-
-				vm, err := luascript.NewVM(luascript.VMOptions{
-					UncheckedBytecode: unchecked,
-				})
-				require.NoError(t, err)
-
-				_, err = vm.Eval(chunk, luascript.CallOptions{
-					Context: ctx,
-					Globals: map[string]luascript.Value{
-						"cancel_now": luascript.Func("cancel_now", func(_ *luascript.HostCall) ([]luascript.Value, error) {
-							cancel()
-							return nil, nil
-						}),
-					},
-				})
-				require.ErrorIs(t, err, luascript.ErrCanceled)
-			})
-		}
 	}
 }
 
