@@ -1070,6 +1070,27 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 			assert.Contains(t, metaRuntimeErr.Traceback, "deepSingle")
 			assert.Contains(t, metaRuntimeErr.Traceback, "meta.lua:3")
 
+			// Deeply recursive (>32 frames) nested callback still preserves the failing callback and caller frames.
+			deepGsubChunk, err := luascript.Compile("deep_gsub.lua", []byte(`
+				local function descend(n)
+					if n == 0 then
+						return deepSingle() + 0
+					end
+					return descend(n - 1) + 0
+				end
+				return string.gsub("x", "x", function() return descend(40) end)
+			`), luascript.CompileOptions{})
+			require.NoError(t, err)
+			_, err = instance.Eval(deepGsubChunk, luascript.CallOptions{
+				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
+			})
+			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var deepGsubRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &deepGsubRuntimeErr)
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "descend")
+			assert.Contains(t, deepGsubRuntimeErr.Traceback, "gsub")
+
 			// Caught via pcall succeeds with false.
 			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})
 			require.NoError(t, err)
