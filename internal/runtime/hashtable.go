@@ -147,17 +147,15 @@ func (t *mixedTable) insertWithRuntime(r *Runtime, k, v Value) {
 	// at the other) the key goes the ordinary way, which grows the array
 	// part by what the table holds, not by where it is written.
 	if sz := t.size(); ok && uint64(i) == uint64(sz)+1 && 2*t.itemCount() >= sz {
-		t.growArrayAndCleanup(r, max(2*sz, minArraySize))
+		t.growArrayAndCleanup(r, max(2*sz, minArraySize), false, NilValue, NilValue)
 		t.setValue(i, v)
 		return
 	}
 	if t.full() {
-		t.growWithRuntime(r)
-		if ok && t.setValue(i, v) {
-			return
-		}
+		t.growAndInsertWithRuntime(r, k, v, i, ok)
+		return
 	}
-	t.setWithRuntime(r, k, v)
+	t.insertNewWithRuntime(r, k, v)
 }
 
 // Set k => v only if there is already v1 such that k => v1.  Returns true if
@@ -316,16 +314,16 @@ func (t *mixedTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, 
 //
 // After growing the array it is guaranteed that there is at least one free slot
 // in the hash table part.
-func (t *mixedTable) growWithRuntime(r *Runtime) {
+func (t *mixedTable) growAndInsertWithRuntime(r *Runtime, k, v Value, intKey int64, isInt bool) {
 	var idxCountByBucket [uintptrLen]uintptr
 	arrSize := t.size() // 0 if nil
 
 	// Classify the keys in the hashtable
 	idxCount := t.classifyIndicesWithRuntime(r, &idxCountByBucket, arrSize)
 
-	// If there are no possible index values, just grow the hash table
+	// If there are no possible index values, just grow the hash table and insert k=>v atomically.
 	if idxCount == 0 {
-		t.hashTable = t.hashTable.growWithRuntime(r)
+		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
@@ -334,11 +332,16 @@ func (t *mixedTable) growWithRuntime(r *Runtime) {
 	newSize := calculateNewArraySize(&idxCountByBucket, arrSize, arrayItems)
 
 	if newSize == 0 {
-		t.hashTable = t.hashTable.growWithRuntime(r)
+		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
-	t.growArrayAndCleanup(r, newSize)
+	if isInt && 1 <= intKey && uint64(intKey) <= uint64(newSize) {
+		t.growArrayAndCleanup(r, newSize, false, NilValue, NilValue)
+		t.setValue(intKey, v)
+		return
+	}
+	t.growArrayAndCleanup(r, newSize, true, k, v)
 }
 
 // minArraySize is the size an array part starts at when it is appended to.
@@ -353,10 +356,11 @@ func addSaturating(a, b uint64) uint64 {
 
 // growArrayAndCleanup grows the array part to sz values and migrates matching
 // integer keys out of the hash part, rebuilding the hash slots if any keys
-// moved.  All CPU/memory checks and new hash-slot construction finish before
-// mutating t.array or t.hashTable so a quota termination leaves existing keys
-// and active iterators intact.
-func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr) {
+// moved.  When insertHash is true, it also inserts (insertK, insertV) into the
+// rebuilt hash slots before committing.  All CPU/memory checks and new
+// hash-slot construction finish before mutating t.array or t.hashTable so a
+// quota termination leaves existing keys and active iterators intact.
+func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr, insertHash bool, insertK, insertV Value) {
 	if r != nil {
 		var cpu uint64
 		if t.array != nil {
@@ -421,6 +425,14 @@ func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr) {
 			}
 			newLive++
 		}
+		if insertHash {
+			if insertNewKeyValueWithRuntime(r, newSlots, mask, insertK, insertV, newNextFree) {
+				newNextFree = updateNextFree(newSlots, newNextFree)
+			}
+			if !insertV.IsNil() {
+				newLive++
+			}
+		}
 	}
 
 	arr := t.growUnmetered(sz)
@@ -438,6 +450,7 @@ func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr) {
 		h.slots = newSlots
 		h.nextFree = newNextFree
 		h.live = newLive
+		h.metaAbsent = 0
 	}
 	t.array = arr
 }
@@ -545,13 +558,9 @@ func checkedSliceBytes(elemSize uintptr, count uintptr, headerSize uintptr) uint
 }
 
 func (t *hashTable) set(k, v Value) {
-	t.setWithRuntime(nil, k, v)
-}
-
-func (t *hashTable) setWithRuntime(r *Runtime, k, v Value) {
 	t.metaAbsent = 0
 	mask := (uintptr(1) << t.base) - 1
-	if it, _ := findSlotWithRuntime(r, t.slots, mask, k, anyKey); it != nil {
+	if it, _ := findSlotWithRuntime(nil, t.slots, mask, k, anyKey); it != nil {
 		wasNil := it.value.IsNil()
 		it.value = v
 		if wasNil && !v.IsNil() {
@@ -561,9 +570,21 @@ func (t *hashTable) setWithRuntime(r *Runtime, k, v Value) {
 		}
 		return
 	}
+	if insertNewKeyValueWithRuntime(nil, t.slots, mask, k, v, t.nextFree) {
+		t.nextFree = updateNextFree(t.slots, t.nextFree)
+	}
+	if !v.IsNil() {
+		t.live++
+	}
+}
+
+// insertNewWithRuntime inserts k => v where k is already known not to exist in t.
+func (t *hashTable) insertNewWithRuntime(r *Runtime, k, v Value) {
+	mask := (uintptr(1) << t.base) - 1
 	if insertNewKeyValueWithRuntime(r, t.slots, mask, k, v, t.nextFree) {
 		t.nextFree = updateNextFree(t.slots, t.nextFree)
 	}
+	t.metaAbsent = 0
 	if !v.IsNil() {
 		t.live++
 	}
@@ -662,17 +683,38 @@ func (t *hashTable) full() bool {
 }
 
 func (t *hashTable) grow() *hashTable {
-	return t.growWithRuntime(nil)
+	if t == nil {
+		return &hashTable{
+			slots: make([]hashTableSlot, 1),
+		}
+	}
+	var base uint8
+	if t.live > 0 {
+		base = uint8(bits.Len(uint(2*t.live - 1)))
+	}
+	sz := uintptr(1) << base
+	mask := sz - 1
+	items := make([]hashTableSlot, sz)
+	t.nextFree = copyItemsWithRuntime(nil, items, t.slots, mask, mask)
+	t.base = base
+	t.slots = items
+	t.metaAbsent = 0
+	return t
 }
 
-func (t *hashTable) growWithRuntime(r *Runtime) *hashTable {
+func (t *hashTable) growAndInsertWithRuntime(r *Runtime, k, v Value) *hashTable {
 	if t == nil {
 		if r != nil {
 			r.RequireMem(uint64(unsafe.Sizeof(hashTable{})) + uint64(unsafe.Sizeof(hashTableSlot{})))
 		}
-		return &hashTable{
-			slots: make([]hashTableSlot, 1),
+		h := &hashTable{
+			slots:    []hashTableSlot{{key: k, value: v}},
+			nextFree: noNextFree,
 		}
+		if !v.IsNil() {
+			h.live = 1
+		}
+		return h
 	}
 	// Size the table to the smallest power of two >= 2*live (or 1 when empty)
 	// so key churn compacts tombstones instead of doubling unboundedly while
@@ -693,10 +735,19 @@ func (t *hashTable) growWithRuntime(r *Runtime) *hashTable {
 	}
 	items := make([]hashTableSlot, sz)
 
-	// Populate the new
-	t.nextFree = copyItemsWithRuntime(r, items, t.slots, mask, mask)
+	// Populate the new table and insert (k, v) before mutating t so a quota
+	// failure leaves t's slots and active iterators unchanged.
+	nextFree := copyItemsWithRuntime(r, items, t.slots, mask, mask)
+	if insertNewKeyValueWithRuntime(r, items, mask, k, v, nextFree) {
+		nextFree = updateNextFree(items, nextFree)
+	}
+	t.nextFree = nextFree
 	t.base = base
 	t.slots = items
+	t.metaAbsent = 0
+	if !v.IsNil() {
+		t.live++
+	}
 	return t
 }
 

@@ -1260,6 +1260,52 @@ func TestArrayGrowthCPUFailurePreservesExistingEntries(t *testing.T) {
 	}
 	assert.Equal(t, StringValue("six"), seen[IntValue(6)], "active iterator must not skip key 6 after quota-rejected insertion")
 	assert.True(t, iterTbl.Get(IntValue(5)).IsNil())
+
+	// Full-table growth + hash insert must also stay atomic: sweep tight CPU limits around
+	// the growth boundary so any CPU failure while inserting "o" leaves active iterators intact.
+	for limit := uint64(1); limit <= 60; limit++ {
+		clone := r.NewTableWithCapacity(0, 16)
+		r.SetTable(clone, IntValue(2), StringValue("two"))
+		r.SetTable(clone, IntValue(3), StringValue("three"))
+		for ch := byte('a'); ch <= 'n'; ch++ {
+			s := string([]byte{ch})
+			r.SetTable(clone, StringValue(s), StringValue(s))
+		}
+		visited := map[Value]Value{}
+		var ck Value
+		for {
+			var cv Value
+			var ok bool
+			ck, cv, ok = clone.Next(ck)
+			require.True(t, ok)
+			require.False(t, ck.IsNil())
+			visited[ck] = cv
+			if ck == StringValue("b") {
+				break
+			}
+		}
+		_, insErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: limit},
+		}, func() error {
+			r.SetTable(clone, StringValue("o"), StringValue("o"))
+			return nil
+		})
+		if insErr != nil {
+			for {
+				var cv Value
+				var ok bool
+				ck, cv, ok = clone.Next(ck)
+				require.True(t, ok)
+				if ck.IsNil() {
+					break
+				}
+				visited[ck] = cv
+			}
+			assert.Equal(t, StringValue("two"), visited[IntValue(2)], "limit=%d skipped key 2", limit)
+			assert.Equal(t, StringValue("three"), visited[IntValue(3)], "limit=%d skipped key 3", limit)
+			assert.True(t, clone.Get(StringValue("o")).IsNil(), "limit=%d partially inserted key o", limit)
+		}
+	}
 }
 
 func TestPoppedContextParentRemainsImmutable(t *testing.T) {
@@ -1410,6 +1456,43 @@ func TestMetatableMissDeterminismAcrossCalls(t *testing.T) {
 
 	thirdCPU := evalCPU(chunk)
 	assert.Equal(t, firstCPU, thirdCPU, "Table.metaField must not change subsequent indexStringAt CPU")
+
+	// Rebuilding a metatable's hash slots must clear metaAbsent so warmed and cold
+	// metatables with identical entries and slot layouts charge identical CPU.
+	buildMeta := func() (*Table, *Table) {
+		meta := r.NewTableWithCapacity(0, 16)
+		r.SetTable(meta, StringValue("k13"), IntValue(1))
+		r.SetTable(meta, StringValue("k39"), IntValue(2))
+		r.SetTable(meta, StringValue("__index"), IntValue(3))
+		r.SetTable(meta, IntValue(2), IntValue(4))
+		r.SetTable(meta, StringValue("__index"), NilValue)
+		tbl := r.NewTable()
+		tbl.SetMetatable(meta)
+		return tbl, meta
+	}
+	warmTbl, warmMeta := buildMeta()
+	coldTbl, coldMeta := buildMeta()
+
+	// Warm only warmTbl before both metatables rebuild via inserting integer key 1.
+	_, err = Index(mt, TableValue(warmTbl), IntValue(1))
+	require.NoError(t, err)
+	r.SetTable(warmMeta, IntValue(1), IntValue(5))
+	r.SetTable(coldMeta, IntValue(1), IntValue(5))
+
+	runIndex := func(tbl *Table) (uint64, error) {
+		ctx, callErr := mt.CallContext(RuntimeContextDef{
+			HardLimits: RuntimeResources{Cpu: 100},
+		}, func() error {
+			_, idxErr := Index(mt, TableValue(tbl), IntValue(1))
+			return idxErr
+		})
+		return ctx.UsedResources().Cpu, callErr
+	}
+	warmCPU, warmErr := runIndex(warmTbl)
+	coldCPU, coldErr := runIndex(coldTbl)
+	require.NoError(t, warmErr)
+	require.NoError(t, coldErr)
+	assert.Equal(t, coldCPU, warmCPU, "metatable rebuild must clear metaAbsent for identical CPU metering")
 }
 
 func TestSavedParentReferenceValidAfterChildAndOuterExit(t *testing.T) {
