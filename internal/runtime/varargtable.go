@@ -40,7 +40,7 @@ func (r *Runtime) newVarargTable(values []Value) *Table {
 			},
 		},
 	}
-	r.RequireMem(t.Set(varargN, IntValue(int64(len(values)))))
+	t.setWithRuntime(r, varargN, IntValue(int64(len(values))))
 	return t
 }
 
@@ -60,6 +60,9 @@ func expandVarargs(t *Thread, v Value) ([]Value, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	if n == 0 {
+		return nil, 0, nil
+	}
 	// Fast path: if the table's array part covers all n elements,
 	// return a sub-slice directly (no allocation).
 	if tbl.array != nil && int64(len(tbl.values)) >= n {
@@ -70,7 +73,7 @@ func expandVarargs(t *Thread, v Value) ([]Value, uint64, error) {
 	mem := t.RequireArrSize(unsafe.Sizeof(Value{}), int(n))
 	vals := make([]Value, n)
 	for i := int64(1); i <= n; i++ {
-		vals[i-1] = tbl.Get(IntValue(i))
+		vals[i-1] = tbl.getWithRuntime(t.Runtime, IntValue(i))
 	}
 	return vals, mem, nil
 }

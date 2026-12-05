@@ -220,8 +220,12 @@ func (c *Code) verifyOpcode(pc int, op code.Opcode) error {
 			return fmt.Errorf("unknown jump-deciding operation %d", p)
 		}
 	case code.Type8Pfx:
-		if err := c.verifyConstant(op.GetK8().ToKIndex()); err != nil {
+		k := op.GetK8().ToKIndex()
+		if err := c.verifyConstant(k); err != nil {
 			return err
+		}
+		if c.consts[k].Type() != StringType {
+			return fmt.Errorf("constant K%d is not a string", k)
 		}
 		if !op.GetF() {
 			if err := c.verifyDestRegisters(op.GetA()); err != nil {

@@ -9,6 +9,7 @@ import (
 // GoCont implements Cont for functions written in Go.
 type GoCont struct {
 	*GoFunction
+	rt    *Runtime
 	next  Cont
 	args  []Value
 	etc   []Value // Only for functions with hasEtc; from argsPool, released with c
@@ -31,6 +32,7 @@ func NewGoCont(t *Thread, f *GoFunction, next Cont) *GoCont {
 	cont := t.goContPool.get()
 	*cont = GoCont{
 		GoFunction: f,
+		rt:         t.Runtime,
 		args:       args,
 		etc:        etc,
 		next:       next,
@@ -79,9 +81,10 @@ func (c *GoCont) PushEtc(r *Runtime, etc []Value) {
 		return
 	}
 FillEtc:
-	if !c.hasEtc {
+	if !c.hasEtc || len(etc) == 0 {
 		return
 	}
+	r.RequireCPU(uint64(len(etc)))
 	r.RequireArrSize(unsafe.Sizeof(Value{}), len(etc))
 	c.etc = append(c.etc, etc...)
 }
@@ -108,21 +111,27 @@ func (c *GoCont) RunInThread(t *Thread) (next Cont, err error) {
 
 	if err != nil {
 		// If there is an error, c is still potentially needed for error
-		// handling, so do not return it to the pool.  It will get GCed when no
-		// longer referenced, so it's OK.
+		// handling (message handlers and tracebacks) until unwinding releases it.
+		return
+	}
+	c.release(t.Runtime)
+	return
+}
+
+func (c *GoCont) release(r *Runtime) {
+	if c.GoFunction == nil {
 		return
 	}
 	if c.args != nil {
-		t.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.args))
-		t.argsPool.release(c.args)
+		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.args))
+		r.argsPool.release(c.args)
 	}
 	if c.hasEtc {
-		t.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.etc))
-		t.argsPool.release(c.etc)
+		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(c.etc))
+		r.argsPool.release(c.etc)
 	}
-	t.ReleaseSize(unsafe.Sizeof(GoCont{}))
-	t.goContPool.release(c)
-	return
+	r.ReleaseSize(unsafe.Sizeof(GoCont{}))
+	r.goContPool.release(c)
 }
 
 // Next returns the next continuation.

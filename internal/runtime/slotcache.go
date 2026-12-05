@@ -38,27 +38,47 @@ type lookupHint struct {
 // hintedString returns the value of k in h, nil if absent, trying the
 // hinted slot first.  The hit is inline, the miss is a call: this is the
 // hottest path of the field-heavy programs.
-func hintedString(h *hashTable, k Value, hint *uint16) Value {
+func hintedString(r *Runtime, h *hashTable, k Value, hint *uint16) Value {
 	if g := uintptr(*hint); g < uintptr(1)<<h.base {
-		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() && !it.isChained() {
 			return it.value
 		}
 	}
-	if it := hintMiss(h, k, hint); it != nil {
+	if it := hintMiss(r, h, k, hint); it != nil {
 		return it.value
 	}
 	return NilValue
 }
 
 // hintMiss is the full lookup of k in h after the hint failed, recording the
-// slot found in the hint; nil if k is absent.
-func hintMiss(h *hashTable, k Value, hint *uint16) *hashTableSlot {
-	it, i := findSlot(h.slots, uintptr(1)<<h.base-1, k, stringKey)
+// slot found in the hint; nil if k is absent.  Chained slots are not cached
+// because their lookup incurs collision-probe CPU, which must remain
+// history-independent across repeated calls.
+func hintMiss(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
+	it, i := findSlotWithRuntime(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
 	if it == nil || it.value.IsNil() {
 		return nil
 	}
-	*hint = uint16(i)
+	if !it.isChained() {
+		*hint = uint16(i)
+	}
 	return it
+}
+
+func hintedStringWithCollision(r *Runtime, h *hashTable, k Value, hint *uint16) (Value, bool) {
+	if g := uintptr(*hint); g < uintptr(1)<<h.base {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.value.IsNil() && !it.isChained() {
+			return it.value, false
+		}
+	}
+	it, i, collided := findSlotWithProbes(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
+	if it == nil || it.value.IsNil() {
+		return NilValue, collided
+	}
+	if !it.isChained() {
+		*hint = uint16(i)
+	}
+	return it.value, collided
 }
 
 // indexStringAt is IndexString with a site's hint.
@@ -66,7 +86,7 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	t.RequireCPU(1)
 	tbl, isTable := coll.TryTable()
 	if isTable && tbl.hashTable != nil {
-		if val := hintedString(tbl.hashTable, k, &hint.slot); !val.IsNil() {
+		if val := hintedString(t.Runtime, tbl.hashTable, k, &hint.slot); !val.IsNil() {
 			return val, nil
 		}
 	}
@@ -78,8 +98,9 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	if isTable && tbl.meta != nil && tbl.meta.hashTable != nil {
 		mh := tbl.meta.hashTable
 		if mh.metaAbsent&(1<<metaIndex) == 0 {
-			idxVal = hintedString(mh, metaNames[metaIndex], &hint.metaSlot)
-			if idxVal.IsNil() {
+			var collided bool
+			idxVal, collided = hintedStringWithCollision(t.Runtime, mh, metaNames[metaIndex], &hint.metaSlot)
+			if idxVal.IsNil() && !collided {
 				mh.metaAbsent |= 1 << metaIndex
 			}
 		}
@@ -95,7 +116,7 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	if idx, ok := idxVal.TryTable(); ok {
 		t.RequireCPU(1)
 		if idx.hashTable != nil {
-			if val := hintedString(idx.hashTable, k, &hint.indexSlot); !val.IsNil() {
+			if val := hintedString(t.Runtime, idx.hashTable, k, &hint.indexSlot); !val.IsNil() {
 				return val, nil
 			}
 		}
@@ -111,18 +132,18 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 // keySlot returns the slot holding key k in h, nil if k has none, trying the
 // hinted slot first.  A removed key keeps its slot with a nil value, so the
 // slot may be that of an absent key.  The hit is inline, the miss a call.
-func keySlot(h *hashTable, k Value, hint *uint16) *hashTableSlot {
+func keySlot(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
 	if g := uintptr(*hint); g < uintptr(1)<<h.base {
-		if it := &h.slots[g]; it.key.equalsString(k) {
+		if it := &h.slots[g]; it.key.equalsString(k) && !it.isChained() {
 			return it
 		}
 	}
-	return keySlotMiss(h, k, hint)
+	return keySlotMiss(r, h, k, hint)
 }
 
-func keySlotMiss(h *hashTable, k Value, hint *uint16) *hashTableSlot {
-	it, i := findSlot(h.slots, uintptr(1)<<h.base-1, k, stringKey)
-	if it != nil {
+func keySlotMiss(r *Runtime, h *hashTable, k Value, hint *uint16) *hashTableSlot {
+	it, i := findSlotWithRuntime(r, h.slots, uintptr(1)<<h.base-1, k, stringKey)
+	if it != nil && !it.isChained() {
 		*hint = uint16(i)
 	}
 	return it
@@ -140,8 +161,8 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 		return errTableIsReadOnly
 	}
 	if isTable && tbl.hashTable != nil {
-		if it := keySlot(tbl.hashTable, k, &hint.slot); it != nil {
-			if it.value.IsNil() && tbl.meta != nil && !tbl.meta.metaField(metaNewindex).IsNil() {
+		if it := keySlot(t.Runtime, tbl.hashTable, k, &hint.slot); it != nil {
+			if it.value.IsNil() && tbl.meta != nil && !tbl.meta.metaField(t.Runtime, metaNewindex).IsNil() {
 				return setIndexChain(t, coll, k, v, tbl, stringKey)
 			}
 			if it.value.IsNil() {

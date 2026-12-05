@@ -19,6 +19,7 @@ var _ Callable = (*Closure)(nil)
 
 // NewClosure returns a pointer to a new Closure instance for the given code.
 func NewClosure(r *Runtime, c *Code) *Closure {
+	r.RequireSize(unsafe.Sizeof(Closure{}))
 	if c.UpvalueCount > 0 {
 		r.RequireArrSize(unsafe.Sizeof(Cell{}), int(c.UpvalueCount))
 	}

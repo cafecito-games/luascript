@@ -8,7 +8,8 @@ import (
 
 const QuotasAvailable = true
 
-type runtimeContextManager struct {
+type contextFrame struct {
+	id            uint64
 	hardLimits    RuntimeResources
 	softLimits    RuntimeResources
 	usedResources RuntimeResources
@@ -17,20 +18,259 @@ type runtimeContextManager struct {
 
 	status RuntimeContextStatus
 
-	parent *runtimeContextManager
-
 	messageHandler Callable
 
 	// The continuation that was running when the context started: protected calls
 	// further down its chain were made outside the context.
 	startCont Cont
 
-	trackCpu     bool
-	trackMem     bool
-	stopLevel    StopLevel
-	cpuFastLimit uint64
-	memFastLimit uint64
-	termErr      ContextTerminationError
+	// view is lazily created when Parent() is called while a child is active so
+	// repeated Parent() calls share one handle and PopContext detaches it with
+	// the frame's final state.
+	view *parentContextView
+
+	inCallContext bool
+	trackCpu      bool
+	trackMem      bool
+	stopLevel     StopLevel
+	cpuFastLimit  uint64
+	memFastLimit  uint64
+	termErr       ContextTerminationError
+}
+
+type runtimeContextManager struct {
+	contextFrame
+	nextFrameID uint64
+	parents     []contextFrame
+	parentBuf   [4]contextFrame
+}
+
+type contextSnapshot struct {
+	hardLimits    RuntimeResources
+	softLimits    RuntimeResources
+	usedResources RuntimeResources
+	requiredFlags ComplianceFlags
+	status        RuntimeContextStatus
+	stopLevel     StopLevel
+	parent        *contextSnapshot
+}
+
+type poppedContextPair struct {
+	child  contextSnapshot
+	parent contextSnapshot
+}
+
+func snapshotFromFrame(f *contextFrame, parent *contextSnapshot) contextSnapshot {
+	return contextSnapshot{
+		hardLimits:    f.hardLimits,
+		softLimits:    f.softLimits,
+		usedResources: f.usedResources,
+		requiredFlags: f.requiredFlags,
+		status:        f.status,
+		stopLevel:     f.stopLevel,
+		parent:        parent,
+	}
+}
+
+var _ RuntimeContext = (*contextSnapshot)(nil)
+
+func (s *contextSnapshot) HardLimits() RuntimeResources    { return s.hardLimits }
+func (s *contextSnapshot) SoftLimits() RuntimeResources    { return s.softLimits }
+func (s *contextSnapshot) UsedResources() RuntimeResources { return s.usedResources }
+func (s *contextSnapshot) Status() RuntimeContextStatus    { return s.status }
+func (s *contextSnapshot) Parent() RuntimeContext {
+	if s.parent == nil {
+		return nil
+	}
+	return s.parent
+}
+func (s *contextSnapshot) RequiredFlags() ComplianceFlags { return s.requiredFlags }
+func (s *contextSnapshot) Due() bool {
+	return s.stopLevel&SoftStop != 0 || !s.softLimits.Dominates(s.usedResources)
+}
+func (s *contextSnapshot) SetStopLevel(stopLevel StopLevel) {
+	s.stopLevel |= stopLevel
+	if stopLevel&HardStop != 0 && s.status == StatusLive {
+		s.status = StatusKilled
+	}
+}
+
+type parentContextView struct {
+	manager  *runtimeContextManager
+	index    int
+	frameID  uint64
+	snapshot contextSnapshot
+}
+
+var _ RuntimeContext = (*parentContextView)(nil)
+
+func (m *runtimeContextManager) parentViewAt(index int) *parentContextView {
+	f := &m.parents[index]
+	if f.view != nil {
+		return f.view
+	}
+	var parentSnap *contextSnapshot
+	for i := range index {
+		snap := snapshotFromFrame(&m.parents[i], parentSnap)
+		parentSnap = &snap
+	}
+	v := &parentContextView{
+		manager:  m,
+		index:    index,
+		frameID:  f.id,
+		snapshot: snapshotFromFrame(f, parentSnap),
+	}
+	f.view = v
+	return v
+}
+
+func (m *runtimeContextManager) detachAllViews() {
+	hasView := m.view != nil
+	if !hasView {
+		for i := range m.parents {
+			if m.parents[i].view != nil {
+				hasView = true
+				break
+			}
+		}
+	}
+	if !hasView {
+		return
+	}
+	var parentSnap *contextSnapshot
+	for i := range m.parents {
+		snap := snapshotFromFrame(&m.parents[i], parentSnap)
+		if m.parents[i].view != nil {
+			m.parents[i].view.snapshot = snap
+			m.parents[i].view.manager = nil
+			m.parents[i].view = nil
+		}
+		parentSnap = &snap
+	}
+	if m.view != nil {
+		m.view.snapshot = snapshotFromFrame(&m.contextFrame, parentSnap)
+		m.view.manager = nil
+		m.view = nil
+	}
+}
+
+func (v *parentContextView) liveFrame() (*contextFrame, bool) {
+	if v.manager == nil {
+		return nil, false
+	}
+	if v.index < len(v.manager.parents) && v.manager.parents[v.index].id == v.frameID {
+		return &v.manager.parents[v.index], false
+	}
+	if v.index == len(v.manager.parents) && v.manager.id == v.frameID {
+		return &v.manager.contextFrame, true
+	}
+	return nil, false
+}
+
+func (v *parentContextView) HardLimits() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.hardLimits
+	}
+	return v.snapshot.hardLimits
+}
+
+func (v *parentContextView) SoftLimits() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.softLimits
+	}
+	return v.snapshot.softLimits
+}
+
+func (v *parentContextView) UsedResources() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.usedResources
+	}
+	return v.snapshot.usedResources
+}
+
+func (v *parentContextView) Status() RuntimeContextStatus {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.status
+	}
+	return v.snapshot.status
+}
+
+func (v *parentContextView) RequiredFlags() ComplianceFlags {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.requiredFlags
+	}
+	return v.snapshot.requiredFlags
+}
+
+func (v *parentContextView) Due() bool {
+	if f, _ := v.liveFrame(); f != nil {
+		return f.stopLevel&SoftStop != 0 || !f.softLimits.Dominates(f.usedResources)
+	}
+	return v.snapshot.Due()
+}
+
+func (v *parentContextView) Parent() RuntimeContext {
+	if f, _ := v.liveFrame(); f != nil {
+		if v.index <= 0 {
+			return nil
+		}
+		return v.manager.parentViewAt(v.index - 1)
+	}
+	return v.snapshot.Parent()
+}
+
+func (v *parentContextView) SetStopLevel(stopLevel StopLevel) {
+	v.snapshot.SetStopLevel(stopLevel)
+	f, isActive := v.liveFrame()
+	if f == nil {
+		return
+	}
+	if isActive {
+		v.manager.SetStopLevel(stopLevel)
+		return
+	}
+	f.stopLevel |= stopLevel
+	if stopLevel&HardStop == 0 {
+		return
+	}
+	f.trackCpu = true
+	f.trackMem = true
+	f.cpuFastLimit = f.usedResources.Cpu
+	f.memFastLimit = f.usedResources.Memory
+	if f.status == StatusLive {
+		f.status = StatusKilled
+		f.termErr = ContextTerminationError{
+			message: "force kill",
+			kind:    TerminationForceKill,
+		}
+	}
+	// Propagate HardStop to all active child contexts above this parent so no
+	// descendant can continue executing even if a callback recovers the panic.
+	for i := v.index + 1; i < len(v.manager.parents); i++ {
+		child := &v.manager.parents[i]
+		child.stopLevel |= HardStop
+		child.trackCpu = true
+		child.trackMem = true
+		child.cpuFastLimit = child.usedResources.Cpu
+		child.memFastLimit = child.usedResources.Memory
+		if child.status == StatusLive {
+			child.status = StatusKilled
+			child.termErr = f.termErr
+		}
+	}
+	active := &v.manager.contextFrame
+	active.stopLevel |= HardStop
+	active.trackCpu = true
+	active.trackMem = true
+	active.cpuFastLimit = active.usedResources.Cpu
+	active.memFastLimit = active.usedResources.Memory
+	if active.status == StatusLive {
+		active.status = StatusKilled
+		active.termErr = f.termErr
+	}
+	if f.status == StatusKilled {
+		panic(f.termErr)
+	}
 }
 
 var _ RuntimeContext = (*runtimeContextManager)(nil)
@@ -46,7 +286,13 @@ func fastLimit(hardLimit uint64, stopLevel StopLevel) uint64 {
 }
 
 func (m *runtimeContextManager) initRoot() {
-	*m = runtimeContextManager{
+	m.detachAllViews()
+	clear(m.parents)
+	clear(m.parentBuf[:])
+	m.parents = m.parentBuf[:0]
+	m.nextFrameID++
+	m.contextFrame = contextFrame{
+		id:           m.nextFrameID,
 		status:       StatusLive,
 		cpuFastLimit: ^uint64(0),
 		memFastLimit: ^uint64(0),
@@ -62,7 +308,17 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	if hardLimits.Memory > 0 {
 		flags |= ComplyMemSafe
 	}
-	*m = runtimeContextManager{
+	m.detachAllViews()
+	clear(m.parents)
+	clear(m.parentBuf[:])
+	if m.parents != nil {
+		m.parents = m.parents[:0]
+	} else {
+		m.parents = m.parentBuf[:0]
+	}
+	m.nextFrameID++
+	m.contextFrame = contextFrame{
+		id:            m.nextFrameID,
 		hardLimits:    hardLimits,
 		requiredFlags: flags,
 		status:        StatusLive,
@@ -106,12 +362,17 @@ func (m *runtimeContextManager) CheckRequiredFlags(flags ComplianceFlags) error 
 }
 
 func (m *runtimeContextManager) Parent() RuntimeContext {
-	return m.parent
+	if len(m.parents) == 0 {
+		return nil
+	}
+	return m.parentViewAt(len(m.parents) - 1)
 }
 
 func (m *runtimeContextManager) SetStopLevel(stopLevel StopLevel) {
 	m.stopLevel |= stopLevel
 	if stopLevel&HardStop != 0 {
+		m.trackCpu = true
+		m.trackMem = true
 		m.cpuFastLimit = m.usedResources.Cpu
 		m.memFastLimit = m.usedResources.Memory
 		if m.status == StatusLive {
@@ -129,7 +390,24 @@ func (m *runtimeContextManager) RuntimeContext() RuntimeContext {
 }
 
 func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
-	parent := *m
+	if m.parents == nil {
+		m.parents = m.parentBuf[:0]
+	}
+	spillingInline := len(m.parents) == len(m.parentBuf) && cap(m.parents) == len(m.parentBuf)
+	m.parents = append(m.parents, m.contextFrame)
+	if spillingInline {
+		clear(m.parentBuf[:])
+	}
+	m.nextFrameID++
+	m.id = m.nextFrameID
+	m.view = nil
+	m.inCallContext = false
+	if !m.softLimits.Dominates(m.usedResources) {
+		m.stopLevel |= SoftStop
+	}
+	if !m.hardLimits.Dominates(m.usedResources) {
+		m.stopLevel |= HardStop
+	}
 	m.hardLimits = m.hardLimits.Remove(m.usedResources).Merge(ctx.HardLimits)
 	m.softLimits = m.hardLimits.Merge(m.softLimits.Remove(m.usedResources)).Merge(ctx.SoftLimits)
 	m.usedResources = RuntimeResources{}
@@ -141,28 +419,74 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	if ctx.HardLimits.Memory > 0 {
 		m.requiredFlags |= ComplyMemSafe
 	}
-	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0
-	m.trackMem = m.hardLimits.Memory > 0 || m.softLimits.Memory > 0
+	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0
+	m.trackMem = m.hardLimits.Memory > 0 || m.softLimits.Memory > 0 || m.stopLevel&HardStop != 0
 	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
 	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)
 	m.status = StatusLive
 	m.termErr = ContextTerminationError{}
 	m.messageHandler = ctx.MessageHandler
-	m.parent = &parent
 }
 
 func (m *runtimeContextManager) PopContext() RuntimeContext {
-	if m == nil || m.parent == nil {
+	if m == nil || len(m.parents) == 0 {
 		return nil
 	}
-	mCopy := *m
-	if mCopy.status == StatusLive {
-		mCopy.status = StatusDone
+	last := len(m.parents) - 1
+	var popped *contextSnapshot
+	if last == 0 {
+		pair := new(poppedContextPair)
+		pair.parent = snapshotFromFrame(&m.parents[0], nil)
+		pair.child = snapshotFromFrame(&m.contextFrame, &pair.parent)
+		popped = &pair.child
+	} else {
+		var parentSnap *contextSnapshot
+		for i := range m.parents {
+			snap := snapshotFromFrame(&m.parents[i], parentSnap)
+			parentSnap = &snap
+		}
+		childSnap := snapshotFromFrame(&m.contextFrame, parentSnap)
+		popped = &childSnap
 	}
-	*m = *m.parent
-	m.RequireCPU(mCopy.usedResources.Cpu)
-	m.RequireMem(mCopy.usedResources.Memory)
-	return &mCopy
+	if popped.status == StatusLive {
+		popped.status = StatusDone
+	}
+	if m.view != nil {
+		m.view.snapshot = *popped
+		m.view.manager = nil
+	}
+	m.contextFrame = m.parents[last]
+	m.parents[last] = contextFrame{}
+	m.parents = m.parents[:last]
+	if m.status == StatusKilled {
+		m.recordKilledUsage(popped.usedResources)
+		if !m.inCallContext {
+			return popped
+		}
+		panic(m.termErr)
+	}
+	m.RequireCPU(popped.usedResources.Cpu)
+	m.RequireMem(popped.usedResources.Memory)
+	return popped
+}
+
+func (m *runtimeContextManager) recordKilledUsage(used RuntimeResources) {
+	if m.trackCpu {
+		cpuUsed := m.usedResources.Cpu + used.Cpu
+		if cpuUsed < m.usedResources.Cpu {
+			cpuUsed = ^uint64(0)
+		}
+		m.usedResources.Cpu = cpuUsed
+		m.cpuFastLimit = cpuUsed
+	}
+	if m.trackMem {
+		memUsed := m.usedResources.Memory + used.Memory
+		if memUsed < m.usedResources.Memory {
+			memUsed = ^uint64(0)
+		}
+		m.usedResources.Memory = memUsed
+		m.memFastLimit = memUsed
+	}
 }
 
 func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {
@@ -178,6 +502,9 @@ func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {
 
 //go:noinline
 func (m *runtimeContextManager) requireCPUSlow(cpuAmount uint64) {
+	if m.status == StatusKilled {
+		panic(m.termErr)
+	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -214,6 +541,9 @@ func (m *runtimeContextManager) RequireMem(memAmount uint64) {
 
 //go:noinline
 func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
+	if m.status == StatusKilled {
+		panic(m.termErr)
+	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -265,6 +595,9 @@ func (m *runtimeContextManager) ReleaseMem(memAmount uint64) {
 			m.usedResources.Memory -= memAmount
 		} else {
 			m.usedResources.Memory = 0
+		}
+		if m.status == StatusKilled || m.stopLevel&HardStop != 0 {
+			m.memFastLimit = m.usedResources.Memory
 		}
 	}
 }
@@ -341,10 +674,17 @@ func (m *runtimeContextManager) TerminateContext(format string, args ...any) {
 }
 
 func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format string, args ...any) {
+	if m.status == StatusKilled {
+		panic(m.termErr)
+	}
 	if m.status != StatusLive {
 		return
 	}
 	m.status = StatusKilled
+	m.trackCpu = true
+	m.trackMem = true
+	m.cpuFastLimit = m.usedResources.Cpu
+	m.memFastLimit = m.usedResources.Memory
 	m.termErr = ContextTerminationError{
 		message: fmt.Sprintf(format, args...),
 		kind:    kind,

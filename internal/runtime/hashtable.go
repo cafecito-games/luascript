@@ -99,6 +99,10 @@ func newMixedTableWithCapacity(nseq, nrec int) *mixedTable {
 
 // Return v such that k => v, else return nil.
 func (t *mixedTable) get(k Value) Value {
+	return t.getWithRuntime(nil, k)
+}
+
+func (t *mixedTable) getWithRuntime(r *Runtime, k Value) Value {
 	i, ok := ToIntNoString(k)
 	if ok {
 		if v, ok := t.array.get(i); ok {
@@ -106,11 +110,15 @@ func (t *mixedTable) get(k Value) Value {
 		}
 		k = IntValue(i)
 	}
-	return t.find(k)
+	return t.findWithRuntime(r, k)
 }
 
 // Set k => v.
 func (t *mixedTable) insert(k, v Value) {
+	t.insertWithRuntime(nil, k, v)
+}
+
+func (t *mixedTable) insertWithRuntime(r *Runtime, k, v Value) {
 	i, ok := ToIntNoString(k)
 	if ok {
 		if t.setValue(i, v) {
@@ -119,7 +127,7 @@ func (t *mixedTable) insert(k, v Value) {
 		k = IntValue(i)
 	}
 	if t.hashTable != nil {
-		if it, _ := findSlot(t.slots, (uintptr(1)<<t.base)-1, k, anyKey); it != nil {
+		if it, _ := findSlotWithRuntime(r, t.slots, (uintptr(1)<<t.base)-1, k, anyKey); it != nil {
 			wasNil := it.value.IsNil()
 			it.value = v
 			if wasNil && !v.IsNil() {
@@ -139,24 +147,20 @@ func (t *mixedTable) insert(k, v Value) {
 	// at the other) the key goes the ordinary way, which grows the array
 	// part by what the table holds, not by where it is written.
 	if sz := t.size(); ok && uint64(i) == uint64(sz)+1 && 2*t.itemCount() >= sz {
-		if t.growArray(max(2*sz, minArraySize)) {
-			t.cleanup()
-		}
+		t.growArrayAndCleanup(r, max(2*sz, minArraySize), false, NilValue, NilValue)
 		t.setValue(i, v)
 		return
 	}
 	if t.full() {
-		t.grow()
-		if ok && t.setValue(i, v) {
-			return
-		}
+		t.growAndInsertWithRuntime(r, k, v, i, ok)
+		return
 	}
-	t.set(k, v)
+	t.insertNewWithRuntime(r, k, v)
 }
 
 // Set k => v only if there is already v1 such that k => v1.  Returns true if
 // that is the case.
-func (t *mixedTable) reset(k, v Value) (wasSet bool) {
+func (t *mixedTable) resetWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	i, ok := ToIntNoString(k)
 	if ok {
 		ok, wasSet = t.resetValue(i, v)
@@ -167,11 +171,15 @@ func (t *mixedTable) reset(k, v Value) (wasSet bool) {
 	if ok {
 		k = IntValue(i)
 	}
-	return t.hashTable.reset(k, v)
+	return t.hashTable.resetWithRuntime(r, k, v)
 }
 
 // Set k => nil, return true if there was v such that k => v.
 func (t *mixedTable) remove(k Value) (wasSet bool) {
+	return t.removeWithRuntime(nil, k)
+}
+
+func (t *mixedTable) removeWithRuntime(r *Runtime, k Value) (wasSet bool) {
 	i, ok := ToIntNoString(k)
 	if ok {
 		if ok, wasSet = t.array.remove(i); ok {
@@ -180,12 +188,16 @@ func (t *mixedTable) remove(k Value) (wasSet bool) {
 		k = IntValue(i)
 	}
 
-	return t.removeKey(k)
+	return t.removeKeyWithRuntime(r, k)
 }
 
 // Return the "length" of the table, which is a non-negative integer b such that
 // either b == 0 and t[1] == nil, or b > 0, t[b] != nil, and t[b+1] == nil.
 func (t *mixedTable) len() int64 {
+	return t.lenWithRuntime(nil)
+}
+
+func (t *mixedTable) lenWithRuntime(r *Runtime) int64 {
 	var l uintptr
 	if a := t.array; a != nil && a.len > 0 {
 		if a.values[a.len-1].IsNil() {
@@ -211,7 +223,7 @@ func (t *mixedTable) len() int64 {
 		return int64(l)
 	}
 	// Fast check: if l+1 is absent in the hash part, l is a valid border.
-	if uint64(l) >= math.MaxInt64 || t.hashTable.find(IntValue(int64(l+1))).IsNil() {
+	if uint64(l) >= math.MaxInt64 || t.hashTable.findWithRuntime(r, IntValue(int64(l+1))).IsNil() {
 		return int64(l)
 	}
 	// Exponential search in the hash part to bracket a border in O(log N).
@@ -221,13 +233,13 @@ func (t *mixedTable) len() int64 {
 	for {
 		if j >= math.MaxInt64/2 {
 			j = math.MaxInt64
-			if !t.hashTable.find(IntValue(int64(j))).IsNil() {
+			if !t.hashTable.findWithRuntime(r, IntValue(int64(j))).IsNil() {
 				return int64(j)
 			}
 			break
 		}
 		j *= 2
-		if t.hashTable.find(IntValue(int64(j))).IsNil() {
+		if t.hashTable.findWithRuntime(r, IntValue(int64(j))).IsNil() {
 			break
 		}
 		i = j
@@ -235,7 +247,7 @@ func (t *mixedTable) len() int64 {
 	// Binary search in (i, j]: invariant t[i] != nil and t[j] == nil.
 	for j-i > 1 {
 		mid := i + (j-i)/2
-		if t.hashTable.find(IntValue(int64(mid))).IsNil() {
+		if t.hashTable.findWithRuntime(r, IntValue(int64(mid))).IsNil() {
 			j = mid
 		} else {
 			i = mid
@@ -302,16 +314,16 @@ func (t *mixedTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, 
 //
 // After growing the array it is guaranteed that there is at least one free slot
 // in the hash table part.
-func (t *mixedTable) grow() {
+func (t *mixedTable) growAndInsertWithRuntime(r *Runtime, k, v Value, intKey int64, isInt bool) {
 	var idxCountByBucket [uintptrLen]uintptr
 	arrSize := t.size() // 0 if nil
 
 	// Classify the keys in the hashtable
-	idxCount := t.classifyIndices(&idxCountByBucket, arrSize)
+	idxCount := t.classifyIndicesWithRuntime(r, &idxCountByBucket, arrSize)
 
-	// If there are no possible index values, just grow the hash table
+	// If there are no possible index values, just grow the hash table and insert k=>v atomically.
 	if idxCount == 0 {
-		t.hashTable = t.hashTable.grow()
+		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
@@ -320,38 +332,127 @@ func (t *mixedTable) grow() {
 	newSize := calculateNewArraySize(&idxCountByBucket, arrSize, arrayItems)
 
 	if newSize == 0 {
-		t.hashTable = t.hashTable.grow()
+		t.hashTable = t.hashTable.growAndInsertWithRuntime(r, k, v)
 		return
 	}
 
-	t.growArray(newSize)
-	t.cleanup()
+	if isInt && 1 <= intKey && uint64(intKey) <= uint64(newSize) {
+		t.growArrayAndCleanup(r, newSize, false, NilValue, NilValue)
+		t.setValue(intKey, v)
+		return
+	}
+	t.growArrayAndCleanup(r, newSize, true, k, v)
 }
 
 // minArraySize is the size an array part starts at when it is appended to.
 const minArraySize = 4
 
-// growArray makes the array part sz values long and moves into it the values
-// that the hash part holds for keys the array part now covers.  It reports
-// whether it moved any, which leaves the hash part to be cleaned up.
-func (t *mixedTable) growArray(sz uintptr) (moved bool) {
-	array := t.array.grow(sz)
+func addSaturating(a, b uint64) uint64 {
+	if a > ^uint64(0)-b {
+		return ^uint64(0)
+	}
+	return a + b
+}
+
+// growArrayAndCleanup grows the array part to sz values and migrates matching
+// integer keys out of the hash part, rebuilding the hash slots if any keys
+// moved.  When insertHash is true, it also inserts (insertK, insertV) into the
+// rebuilt hash slots before committing.  All CPU/memory checks and new
+// hash-slot construction finish before mutating t.array or t.hashTable so a
+// quota termination leaves existing keys and active iterators intact.
+func (t *mixedTable) growArrayAndCleanup(r *Runtime, sz uintptr, insertHash bool, insertK, insertV Value) {
+	if r != nil {
+		var cpu uint64
+		if t.array != nil {
+			cpu += uint64(len(t.values))
+		}
+		if t.hashTable != nil {
+			cpu += uint64(len(t.slots))
+		}
+		if cpu > 0 {
+			r.RequireCPU(cpu)
+		}
+	}
+
+	var willMove bool
 	if h := t.hashTable; h != nil {
+		for i := range h.slots {
+			it := &h.slots[i]
+			if !it.value.IsNil() {
+				if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+					willMove = true
+					break
+				}
+			}
+		}
+	}
+
+	if r != nil {
+		var hdr uintptr
+		if t.array == nil {
+			hdr = unsafe.Sizeof(array{})
+		}
+		mem := checkedSliceBytes(unsafe.Sizeof(Value{}), sz, hdr)
+		if willMove {
+			if len(t.slots) > 0 {
+				r.RequireCPU(uint64(len(t.slots)))
+			}
+			mem = addSaturating(mem, checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), uintptr(len(t.slots)), 0))
+		}
+		r.RequireMem(mem)
+	}
+
+	var (
+		newSlots    []hashTableSlot
+		newNextFree uintptr
+		newLive     uintptr
+	)
+	if willMove {
+		h := t.hashTable
+		mask := uintptr(len(h.slots) - 1)
+		newSlots = make([]hashTableSlot, len(h.slots))
+		newNextFree = mask
 		for i := range h.slots {
 			it := &h.slots[i]
 			if it.value.IsNil() {
 				continue
 			}
-			j, ok := it.key.TryInt()
-			if ok && array.setValue(j, it.value) {
-				it.value = NilValue
-				h.live--
-				moved = true
+			if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+				continue
+			}
+			if insertNewKeyValueWithRuntime(r, newSlots, mask, it.key, it.value, newNextFree) {
+				newNextFree = updateNextFree(newSlots, newNextFree)
+			}
+			newLive++
+		}
+		if insertHash {
+			if insertNewKeyValueWithRuntime(r, newSlots, mask, insertK, insertV, newNextFree) {
+				newNextFree = updateNextFree(newSlots, newNextFree)
+			}
+			if !insertV.IsNil() {
+				newLive++
 			}
 		}
 	}
-	t.array = array
-	return moved
+
+	arr := t.growUnmetered(sz)
+	if willMove {
+		h := t.hashTable
+		for i := range h.slots {
+			it := &h.slots[i]
+			if it.value.IsNil() {
+				continue
+			}
+			if j, ok := it.key.TryInt(); ok && 1 <= j && uint64(j) <= uint64(sz) {
+				arr.setValue(j, it.value)
+			}
+		}
+		h.slots = newSlots
+		h.nextFree = newNextFree
+		h.live = newLive
+		h.metaAbsent = 0
+	}
+	t.array = arr
 }
 
 //
@@ -448,10 +549,18 @@ func (it *hashTableSlot) nextFlags() uintptr {
 	return it.next & nextFlags
 }
 
+func checkedSliceBytes(elemSize uintptr, count uintptr, headerSize uintptr) uint64 {
+	hi, lo := bits.Mul64(uint64(elemSize), uint64(count))
+	if hi != 0 || lo > ^uint64(0)-uint64(headerSize) {
+		return ^uint64(0)
+	}
+	return lo + uint64(headerSize)
+}
+
 func (t *hashTable) set(k, v Value) {
 	t.metaAbsent = 0
 	mask := (uintptr(1) << t.base) - 1
-	if it, _ := findSlot(t.slots, mask, k, anyKey); it != nil {
+	if it, _ := findSlotWithRuntime(nil, t.slots, mask, k, anyKey); it != nil {
 		wasNil := it.value.IsNil()
 		it.value = v
 		if wasNil && !v.IsNil() {
@@ -461,9 +570,21 @@ func (t *hashTable) set(k, v Value) {
 		}
 		return
 	}
-	if insertNewKeyValue(t.slots, mask, k, v, t.nextFree) {
+	if insertNewKeyValueWithRuntime(nil, t.slots, mask, k, v, t.nextFree) {
 		t.nextFree = updateNextFree(t.slots, t.nextFree)
 	}
+	if !v.IsNil() {
+		t.live++
+	}
+}
+
+// insertNewWithRuntime inserts k => v where k is already known not to exist in t.
+func (t *hashTable) insertNewWithRuntime(r *Runtime, k, v Value) {
+	mask := (uintptr(1) << t.base) - 1
+	if insertNewKeyValueWithRuntime(r, t.slots, mask, k, v, t.nextFree) {
+		t.nextFree = updateNextFree(t.slots, t.nextFree)
+	}
+	t.metaAbsent = 0
 	if !v.IsNil() {
 		t.live++
 	}
@@ -477,23 +598,23 @@ const (
 	stringKey keyKind = true  // the key is a string: compare with equalsString
 )
 
-func (t *hashTable) reset(k, v Value) bool {
+func (t *hashTable) resetWithRuntime(r *Runtime, k, v Value) bool {
 	if t == nil {
 		return false
 	}
-	wasSet := resetKeyValue(t.slots, (1<<t.base)-1, k, v, anyKey)
+	wasSet := resetKeyValue(r, t.slots, (1<<t.base)-1, k, v, anyKey)
 	if wasSet && v.IsNil() {
 		t.live--
 	}
 	return wasSet
 }
 
-// resetString is reset for a key known to be a string.
-func (t *hashTable) resetString(k, v Value) bool {
+// resetStringWithRuntime is reset for a key known to be a string.
+func (t *hashTable) resetStringWithRuntime(r *Runtime, k, v Value) bool {
 	if t == nil {
 		return false
 	}
-	wasSet := resetKeyValue(t.slots, (1<<t.base)-1, k, v, stringKey)
+	wasSet := resetKeyValue(r, t.slots, (1<<t.base)-1, k, v, stringKey)
 	if wasSet && v.IsNil() {
 		t.live--
 	}
@@ -501,10 +622,14 @@ func (t *hashTable) resetString(k, v Value) bool {
 }
 
 func (t *hashTable) find(k Value) Value {
+	return t.findWithRuntime(nil, k)
+}
+
+func (t *hashTable) findWithRuntime(r *Runtime, k Value) Value {
 	if t == nil {
 		return NilValue
 	}
-	it, _ := findSlot(t.slots, (1<<t.base)-1, k, anyKey)
+	it, _ := findSlotWithRuntime(r, t.slots, (1<<t.base)-1, k, anyKey)
 	if it == nil {
 		return NilValue
 	}
@@ -513,21 +638,40 @@ func (t *hashTable) find(k Value) Value {
 
 // findString is find for a key known to be a string.
 func (t *hashTable) findString(k Value) Value {
+	return t.findStringWithRuntime(nil, k)
+}
+
+func (t *hashTable) findStringWithRuntime(r *Runtime, k Value) Value {
 	if t == nil {
 		return NilValue
 	}
-	it, _ := findSlot(t.slots, (1<<t.base)-1, k, stringKey)
+	it, _ := findSlotWithRuntime(r, t.slots, (1<<t.base)-1, k, stringKey)
 	if it == nil {
 		return NilValue
 	}
 	return it.value
 }
 
+func (t *hashTable) findStringCheckCollision(r *Runtime, k Value) (Value, bool) {
+	if t == nil {
+		return NilValue, false
+	}
+	it, _, collided := findSlotWithProbes(r, t.slots, (1<<t.base)-1, k, stringKey)
+	if it == nil {
+		return NilValue, collided
+	}
+	return it.value, collided
+}
+
 func (t *hashTable) removeKey(k Value) (wasSet bool) {
+	return t.removeKeyWithRuntime(nil, k)
+}
+
+func (t *hashTable) removeKeyWithRuntime(r *Runtime, k Value) (wasSet bool) {
 	if t == nil {
 		return false
 	}
-	wasSet = removeKey(t.slots, (1<<t.base)-1, k)
+	wasSet = removeKeyWithRuntime(r, t.slots, (1<<t.base)-1, k)
 	if wasSet {
 		t.live--
 	}
@@ -544,6 +688,34 @@ func (t *hashTable) grow() *hashTable {
 			slots: make([]hashTableSlot, 1),
 		}
 	}
+	var base uint8
+	if t.live > 0 {
+		base = uint8(bits.Len(uint(2*t.live - 1)))
+	}
+	sz := uintptr(1) << base
+	mask := sz - 1
+	items := make([]hashTableSlot, sz)
+	t.nextFree = copyItemsWithRuntime(nil, items, t.slots, mask, mask)
+	t.base = base
+	t.slots = items
+	t.metaAbsent = 0
+	return t
+}
+
+func (t *hashTable) growAndInsertWithRuntime(r *Runtime, k, v Value) *hashTable {
+	if t == nil {
+		if r != nil {
+			r.RequireMem(uint64(unsafe.Sizeof(hashTable{})) + uint64(unsafe.Sizeof(hashTableSlot{})))
+		}
+		h := &hashTable{
+			slots:    []hashTableSlot{{key: k, value: v}},
+			nextFree: noNextFree,
+		}
+		if !v.IsNil() {
+			h.live = 1
+		}
+		return h
+	}
 	// Size the table to the smallest power of two >= 2*live (or 1 when empty)
 	// so key churn compacts tombstones instead of doubling unboundedly while
 	// keeping amortized insertion cost O(1).
@@ -552,26 +724,31 @@ func (t *hashTable) grow() *hashTable {
 		base = uint8(bits.Len(uint(2*t.live - 1)))
 	}
 	var (
-		sz    uintptr = 1 << base
-		mask          = sz - 1
-		items         = make([]hashTableSlot, sz)
+		sz   uintptr = 1 << base
+		mask         = sz - 1
 	)
+	if r != nil {
+		if len(t.slots) > 0 {
+			r.RequireCPU(uint64(len(t.slots)))
+		}
+		r.RequireMem(checkedSliceBytes(unsafe.Sizeof(hashTableSlot{}), sz, 0))
+	}
+	items := make([]hashTableSlot, sz)
 
-	// Populate the new
-	t.nextFree = copyItems(items, t.slots, mask, mask)
+	// Populate the new table and insert (k, v) before mutating t so a quota
+	// failure leaves t's slots and active iterators unchanged.
+	nextFree := copyItemsWithRuntime(r, items, t.slots, mask, mask)
+	if insertNewKeyValueWithRuntime(r, items, mask, k, v, nextFree) {
+		nextFree = updateNextFree(items, nextFree)
+	}
+	t.nextFree = nextFree
 	t.base = base
 	t.slots = items
-	return t
-}
-
-func (t *hashTable) cleanup() {
-	if t == nil {
-		return
+	t.metaAbsent = 0
+	if !v.IsNil() {
+		t.live++
 	}
-	mask := uintptr(len(t.slots) - 1)
-	items := make([]hashTableSlot, len(t.slots))
-	t.nextFree = copyItems(items, t.slots, mask, mask)
-	t.slots = items
+	return t
 }
 
 func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, ok bool) {
@@ -583,7 +760,7 @@ func (t *hashTable) nextWithRuntime(r *Runtime, k Value) (next Value, v Value, o
 	var i uintptr
 	if !k.IsNil() {
 		var it *hashTableSlot
-		it, i = findSlot(t.slots, (1<<t.base)-1, k, anyKey)
+		it, i = findSlotWithRuntime(r, t.slots, (1<<t.base)-1, k, anyKey)
 		if it == nil {
 			return NilValue, NilValue, false
 		}
@@ -630,9 +807,12 @@ const maxArrayIndex = 1 << 40
 //   - Bucket b: indices [arrSize*2^b+1, arrSize*2^(b+1)]
 //
 // Indices beyond maxArrayIndex are ignored (kept in hashtable).
-func (t *hashTable) classifyIndices(idxCountByBucket *[uintptrLen]uintptr, arrSize uintptr) (idxCount uintptr) {
+func (t *hashTable) classifyIndicesWithRuntime(r *Runtime, idxCountByBucket *[uintptrLen]uintptr, arrSize uintptr) (idxCount uintptr) {
 	if t == nil {
 		return
+	}
+	if r != nil && len(t.slots) > 0 {
+		r.RequireCPU(uint64(len(t.slots)))
 	}
 	for _, it := range t.slots {
 		if it.value.IsNil() {
@@ -654,10 +834,11 @@ func (t *hashTable) classifyIndices(idxCountByBucket *[uintptrLen]uintptr, arrSi
 	}
 	return
 }
-func copyItems(items, from []hashTableSlot, mask uintptr, nextFree uintptr) uintptr {
+
+func copyItemsWithRuntime(r *Runtime, items, from []hashTableSlot, mask uintptr, nextFree uintptr) uintptr {
 	for _, it := range from {
 		if !it.value.IsNil() {
-			if insertNewKeyValue(items, mask, it.key, it.value, nextFree) {
+			if insertNewKeyValueWithRuntime(r, items, mask, it.key, it.value, nextFree) {
 				nextFree = updateNextFree(items, nextFree)
 			}
 		}
@@ -665,8 +846,8 @@ func copyItems(items, from []hashTableSlot, mask uintptr, nextFree uintptr) uint
 	return nextFree
 }
 
-func resetKeyValue(items []hashTableSlot, mask uintptr, k, v Value, kind keyKind) (wasSet bool) {
-	it, _ := findSlot(items, mask, k, kind)
+func resetKeyValue(r *Runtime, items []hashTableSlot, mask uintptr, k, v Value, kind keyKind) (wasSet bool) {
+	it, _ := findSlotWithRuntime(r, items, mask, k, kind)
 	wasSet = it != nil && !it.value.IsNil()
 	if wasSet {
 		it.value = v
@@ -674,7 +855,7 @@ func resetKeyValue(items []hashTableSlot, mask uintptr, k, v Value, kind keyKind
 	return
 }
 
-func insertNewKeyValue(items []hashTableSlot, mask uintptr, k, v Value, nextFree uintptr) bool {
+func insertNewKeyValueWithRuntime(r *Runtime, items []hashTableSlot, mask uintptr, k, v Value, nextFree uintptr) bool {
 	it := hashTableSlot{key: k, value: v}
 
 	// Just fill a small table, it's faster than calculating hashes.
@@ -696,6 +877,9 @@ func insertNewKeyValue(items []hashTableSlot, mask uintptr, k, v Value, nextFree
 		pidx := cit.key.Hash() & mask
 		pit := &items[pidx]
 		for nidx := pit.nextIndex(); nidx != i; nidx = pit.nextIndex() {
+			if r != nil {
+				r.RequireCPU(1)
+			}
 			pidx = nidx
 			pit = &items[pidx]
 		}
@@ -720,10 +904,17 @@ func updateNextFree(slots []hashTableSlot, nextFree uintptr) uintptr {
 	return nextFree
 }
 
-// findSlot returns the slot holding k, or nil.  With kind stringKey the keys
-// are compared with equalsString, which needs no call; both comparisons are
-// written out so that they inline.
-func findSlot(slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *hashTableSlot, i uintptr) {
+// findSlotWithRuntime returns the slot holding k, or nil.  With kind stringKey
+// the keys are compared with equalsString, which needs no call; both
+// comparisons are written out so that they inline.
+func findSlotWithRuntime(r *Runtime, slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *hashTableSlot, i uintptr) {
+	it, i, _ = findSlotWithProbes(r, slots, mask, k, kind)
+	return
+}
+
+// findSlotWithProbes is like findSlotWithRuntime and also reports whether the
+// lookup followed at least one collision link past the primary slot.
+func findSlotWithProbes(r *Runtime, slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *hashTableSlot, i uintptr, collided bool) {
 	// For a small table, it's cheaper not to calculate the hash
 	if mask < smallHashTableSize {
 		for j := int(mask); j >= 0; j-- {
@@ -733,16 +924,20 @@ func findSlot(slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *h
 				return
 			}
 		}
-		return nil, 0
+		return nil, 0, false
 	}
 	i = k.Hash() & mask
 	it = &slots[i]
 	if it.isChained() {
-		return nil, 0
+		return nil, 0, false
 	}
 	for (kind != stringKey || !it.key.equalsString(k)) && (kind != anyKey || !it.key.Equals(k)) {
 		if !it.hasNext() {
-			return nil, 0
+			return nil, 0, collided
+		}
+		collided = true
+		if r != nil {
+			r.RequireCPU(1)
 		}
 		i = it.nextIndex()
 		it = &slots[i]
@@ -750,8 +945,8 @@ func findSlot(slots []hashTableSlot, mask uintptr, k Value, kind keyKind) (it *h
 	return
 }
 
-func removeKey(slots []hashTableSlot, mask uintptr, k Value) (wasSet bool) {
-	if it, _ := findSlot(slots, mask, k, anyKey); it != nil {
+func removeKeyWithRuntime(r *Runtime, slots []hashTableSlot, mask uintptr, k Value) (wasSet bool) {
+	if it, _ := findSlotWithRuntime(r, slots, mask, k, anyKey); it != nil {
 		wasSet = !it.value.IsNil()
 		it.value = NilValue
 	}
@@ -879,7 +1074,7 @@ func (a *array) nextWithRuntime(r *Runtime, i int64) (next int64, v Value, ok bo
 	return
 }
 
-func (a *array) grow(sz uintptr) *array {
+func (a *array) growUnmetered(sz uintptr) *array {
 	values := make([]Value, sz)
 	if a == nil {
 		return &array{values: values}

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,9 +38,9 @@ func Index(t *Thread, coll Value, k Value) (Value, error) {
 	if ok {
 		var val Value
 		if kind == stringKey {
-			val = tbl.getString(k)
+			val = tbl.getStringWithRuntime(t.Runtime, k)
 		} else {
-			val = tbl.Get(k)
+			val = tbl.getWithRuntime(t.Runtime, k)
 		}
 		if !val.IsNil() {
 			return val, nil
@@ -64,7 +65,7 @@ func IndexString(t *Thread, coll Value, k Value) (Value, error) {
 	t.RequireCPU(1)
 	tbl, ok := coll.TryTable()
 	if ok {
-		if val := tbl.getString(k); !val.IsNil() {
+		if val := tbl.getStringWithRuntime(t.Runtime, k); !val.IsNil() {
 			return val, nil
 		}
 	}
@@ -103,9 +104,9 @@ func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, de
 		coll = metaIdx
 		var val Value
 		if kind == stringKey {
-			val = tbl.getString(k)
+			val = tbl.getStringWithRuntime(t.Runtime, k)
 		} else {
-			val = tbl.Get(k)
+			val = tbl.getWithRuntime(t.Runtime, k)
 		}
 		if !val.IsNil() {
 			return val, nil
@@ -129,11 +130,11 @@ func SetIndex(t *Thread, coll Value, idx Value, val Value) error {
 			return errTableIsReadOnly
 		}
 		if kind == stringKey {
-			if tbl.resetString(idx, val) {
+			if tbl.resetStringWithRuntime(t.Runtime, idx, val) {
 				return nil
 			}
 		} else if !idx.IsNil() && !idx.IsNaN() {
-			if tbl.Reset(idx, val) || tbl.setInArrayRoom(idx, val) {
+			if tbl.resetWithRuntime(t.Runtime, idx, val) || tbl.setInArrayRoom(t.Runtime, idx, val) {
 				return nil
 			}
 		}
@@ -151,7 +152,7 @@ func SetIndexString(t *Thread, coll Value, idx Value, val Value) error {
 		if tbl.frozen {
 			return errTableIsReadOnly
 		}
-		if tbl.resetString(idx, val) {
+		if tbl.resetStringWithRuntime(t.Runtime, idx, val) {
 			return nil
 		}
 	}
@@ -193,11 +194,11 @@ func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind
 			return errTableIsReadOnly
 		}
 		if kind == stringKey {
-			if tbl.resetString(idx, val) {
+			if tbl.resetStringWithRuntime(t.Runtime, idx, val) {
 				return nil
 			}
 		} else if !idx.IsNil() && !idx.IsNaN() {
-			if tbl.Reset(idx, val) {
+			if tbl.resetWithRuntime(t.Runtime, idx, val) {
 				return nil
 			}
 		}
@@ -272,27 +273,12 @@ func continueCall(t *Thread, f Value, next Cont) (Cont, error) {
 // Call calls f with arguments args, pushing the results on next.  It may use
 // the metamethod '__call' if f is not callable.
 func Call(t *Thread, f Value, args []Value, next Cont) error {
-	if f.IsNil() {
-		return errors.New("attempt to call a nil value")
-	}
-	callable, ok := f.TryCallable()
-	if ok {
-		return t.call(callable, args, next)
-	}
-	// Not callable, need to use __call metamethod
-	// Check if we've exceeded the chain limit (Lua 5.5)
-	if t.metacallChainDepth >= maxCallChainLength {
-		return errors.New("'__call' chain too long")
-	}
-	// Increment chain depth before recursive call
-	t.metacallChainDepth++
-	defer func() { t.metacallChainDepth-- }()
-
-	err, ok := metacall(t, f, metaCall, append([]Value{f}, args...), next)
-	if ok {
+	cont, err := Continue(t, f, next)
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("attempt to call a %s value", f.CustomTypeName())
+	t.Push(cont, args...)
+	return t.RunContinuation(cont)
 }
 
 // Call1 is a convenience method that calls f with arguments args and returns
@@ -316,6 +302,22 @@ func isConcatScalar(v Value) bool {
 
 // Concat returns x .. y, possibly calling the '__concat' metamethod.
 func Concat(t *Thread, x, y Value) (Value, error) {
+	if nx, isStrX := x.stringLen(); isStrX {
+		if ny, isStrY := y.stringLen(); isStrY {
+			totalLen := nx + ny
+			t.RequireCPU(uint64(totalLen/64) + 1)
+			t.RequireBytes(totalLen)
+			if totalLen <= 7 {
+				var bx, by [8]byte
+				binary.LittleEndian.PutUint64(bx[:], x.scalar)
+				binary.LittleEndian.PutUint64(by[:], y.scalar)
+				copy(bx[nx:], by[:ny])
+				bx[7] = byte(totalLen)
+				return Value{scalar: binary.LittleEndian.Uint64(bx[:]), iface: dummyShortString}, nil
+			}
+			return StringValue(x.AsString() + y.AsString()), nil
+		}
+	}
 	okx := isConcatScalar(x)
 	oky := isConcatScalar(y)
 	if okx && oky {
@@ -352,12 +354,12 @@ func concatError(x, y Value, okx, oky bool) error {
 // metamethod takes a continuation to receive its result and a list of
 // arguments, both of which were once made before finding out that there was
 // nothing to call.
-func plainLen(v Value) (n int64, ok bool) {
-	if s, ok := v.TryString(); ok {
-		return int64(len(s)), true
+func plainLen(r *Runtime, v Value) (n int64, ok bool) {
+	if slen, ok := v.stringLen(); ok {
+		return int64(slen), true
 	}
-	if tbl, ok := v.TryTable(); ok && (tbl.meta == nil || tbl.meta.metaField(metaLen).IsNil()) {
-		return tbl.Len(), true
+	if tbl, ok := v.TryTable(); ok && (tbl.meta == nil || tbl.meta.metaField(r, metaLen).IsNil()) {
+		return tbl.lenWithRuntime(r), true
 	}
 	return 0, false
 }
@@ -380,7 +382,7 @@ func metaLenValue(t *Thread, v Value) (Value, error) {
 // IntLen returns the length of v as an int64, possibly calling the '__len'
 // metamethod.  This is an optimization of Len for an integer output.
 func IntLen(t *Thread, v Value) (int64, error) {
-	if n, ok := plainLen(v); ok {
+	if n, ok := plainLen(t.Runtime, v); ok {
 		return n, nil
 	}
 	res, err := metaLenValue(t, v)
@@ -396,7 +398,7 @@ func IntLen(t *Thread, v Value) (int64, error) {
 
 // Len returns the length of v, possibly calling the '__len' metamethod.
 func Len(t *Thread, v Value) (Value, error) {
-	if n, ok := plainLen(v); ok {
+	if n, ok := plainLen(t.Runtime, v); ok {
 		return IntValue(n), nil
 	}
 	return metaLenValue(t, v)
@@ -514,6 +516,7 @@ func (r *Runtime) compileLuaStat(name string, stat *ast.BlockStat, statSize uint
 		unit, err = compileIR(name, kidx, ir.Optimise(constants, ir.PropagateCopies, ir.LowerCells))
 	}
 	if err != nil {
+		r.ReleaseMem(unitSize)
 		return nil, 0, err
 	}
 

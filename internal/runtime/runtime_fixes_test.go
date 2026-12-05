@@ -78,7 +78,7 @@ func TestProtectedCallReleasesMemoryQuota(t *testing.T) {
 		return Call(mt, FunctionValue(chunk), nil, term)
 	})
 	require.NoError(t, err)
-	assert.Equal(t, uint64(0), ctx.UsedResources().Memory)
+	assert.Equal(t, uint64(unsafe.Sizeof(Closure{})), ctx.UsedResources().Memory)
 }
 
 func TestProtectedCallInvokesHandlerOnNonCallableAndStackOverflow(t *testing.T) {
@@ -200,7 +200,7 @@ func TestLuaContAccAndExpandVarargsReleaseMemory(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	assert.Equal(t, uint64(0), ctx.UsedResources().Memory)
+	assert.Equal(t, uint64(2*unsafe.Sizeof(Closure{})), ctx.UsedResources().Memory)
 
 	// Slow-path vararg table expansion (n > array len) must also release transient memory.
 	slowChunk, err := r.CompileAndLoadLuaChunk("vararg_slow", []byte(`

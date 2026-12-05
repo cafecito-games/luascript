@@ -5,6 +5,7 @@ package runtime
 import (
 	"io"
 	"testing"
+	"unsafe"
 )
 
 // TestGoContReleaseOnSuccess verifies that a GoCont's args, etc, and struct
@@ -65,8 +66,9 @@ func TestLuaContReleaseOnSuccess(t *testing.T) {
 	}
 
 	mem := ctx.UsedResources().Memory
-	if mem != 0 {
-		t.Errorf("memory accounting not balanced after successful Lua call: used=%d", mem)
+	want := uint64(unsafe.Sizeof(Closure{}))
+	if mem != want {
+		t.Errorf("memory accounting not balanced after successful Lua call: used=%d, want=%d", mem, want)
 	}
 }
 

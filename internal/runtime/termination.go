@@ -59,9 +59,10 @@ func (c *Termination) PushEtc(r *Runtime, etc []Value) {
 		return
 	}
 FillEtc:
-	if c.etc == nil {
+	if c.etc == nil || len(etc) == 0 {
 		return
 	}
+	r.RequireCPU(uint64(len(etc)))
 	r.RequireArrSize(unsafe.Sizeof(Value{}), len(etc))
 	*c.etc = append(*c.etc, etc...)
 }

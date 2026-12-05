@@ -140,11 +140,16 @@ func (r *Runtime) RefactorCodeConsts(c *Code) *Code {
 	cc := *c
 	cc.code = opcodes
 	cc.consts = consts
+	r.RequireArrSize(unsafe.Sizeof(lookupHint{}), len(opcodes))
+	cc.slotCache = make([]lookupHint, len(opcodes))
 	return &cc
 }
 
 // LoadLuaUnit turns a code unit into a closure given an environment env.
 func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
+	if len(unit.Constants) == 0 {
+		panic("golua: code unit has no constants")
+	}
 	r.RequireArrSize(unsafe.Sizeof(Value{}), len(unit.Constants))
 	constants := make([]Value, len(unit.Constants))
 
@@ -170,9 +175,15 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 		case code.NilType:
 			// Do nothing as constants[i] == nil
 		case code.Code:
+			if k.StartOffset > k.EndOffset || k.EndOffset > uint(len(unit.Code)) {
+				panic(fmt.Sprintf("golua: compiled function %s has out-of-range code offsets [%d:%d] (code len %d)", k.Name, k.StartOffset, k.EndOffset, len(unit.Code)))
+			}
 			r.RequireSize(unsafe.Sizeof(Code{}))
 			var lines []int32
 			if unit.Lines != nil {
+				if k.EndOffset > uint(len(unit.Lines)) {
+					panic(fmt.Sprintf("golua: compiled function %s has out-of-range line offsets [%d:%d] (lines len %d)", k.Name, k.StartOffset, k.EndOffset, len(unit.Lines)))
+				}
 				lines = unit.Lines[k.StartOffset:k.EndOffset]
 			}
 			c := &Code{
@@ -205,7 +216,10 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 			}
 		}
 	}
-	mainCode := constants[0].AsCode() // It must be some code
+	mainCode, ok := constants[0].TryCode()
+	if !ok || mainCode == nil {
+		panic("golua: code unit constant 0 is not code")
+	}
 	clos := NewClosure(r, mainCode)
 	if mainCode.UpvalueCount > 0 {
 		clos.AddUpvalue(NewCell(env))

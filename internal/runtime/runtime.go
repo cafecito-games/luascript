@@ -109,6 +109,9 @@ func (r *Runtime) ObjectIDCounter() uint64 {
 	return r.objectCounter
 }
 
+// maxRetainedCloseStackCap bounds the closeStack backing array retained by ResetThread.
+const maxRetainedCloseStackCap = 64
+
 // ResetThread resets transient main-thread state between pooled executions.
 func (r *Runtime) ResetThread() {
 	t := r.mainThread
@@ -119,7 +122,10 @@ func (r *Runtime) ResetThread() {
 	t.noYieldDepth = 0
 	t.protectedCallDepth = 0
 	t.metacallChainDepth = 0
-	t.truncate(0)
+	t.truncateCloseStack(0)
+	if cap(t.stack) > maxRetainedCloseStackCap {
+		t.stack = nil
+	}
 }
 
 // GlobalEnv returns the global environment of the runtime.
@@ -214,7 +220,7 @@ func (r *Runtime) Metatable(v Value) Value {
 // SetTable sets k => v in table t, charging CPU and any growth memory.
 func (r *Runtime) SetTable(t *Table, k, v Value) {
 	r.RequireCPU(1)
-	r.RequireMem(t.Set(k, v))
+	t.setWithRuntime(r, k, v)
 }
 
 var (
@@ -246,7 +252,7 @@ func (r *Runtime) metaGetS(v Value, k string) Value {
 	if meta == nil {
 		return NilValue
 	}
-	return meta.getString(StringValue(k))
+	return meta.getStringWithRuntime(r, StringValue(k))
 }
 
 func (r *Runtime) metaGet(v Value, id metaID) Value {
@@ -254,5 +260,5 @@ func (r *Runtime) metaGet(v Value, id metaID) Value {
 	if meta == nil {
 		return NilValue
 	}
-	return meta.metaField(id)
+	return meta.metaField(r, id)
 }
