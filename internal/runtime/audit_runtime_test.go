@@ -1566,4 +1566,25 @@ func TestHardStoppingRootReturnsErrorWithoutTeardownPanic(t *testing.T) {
 	var termErr ContextTerminationError
 	require.ErrorAs(t, err, &termErr)
 	assert.Equal(t, TerminationForceKill, termErr.Kind())
+
+	// Same when the parent was installed via WithRuntimeContext (no enclosing CallContext).
+	r2 := New(io.Discard, WithRuntimeContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000},
+	}))
+	mt2 := r2.MainThread()
+	postStopRan2 := false
+	ctx2, err2 := mt2.CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 500},
+	}, func() error {
+		mt2.RequireCPU(5)
+		mt2.Parent().SetStopLevel(HardStop)
+		postStopRan2 = true
+		return nil
+	})
+	assert.False(t, postStopRan2)
+	require.NotNil(t, ctx2)
+	assert.Equal(t, StatusKilled, ctx2.Status())
+	require.ErrorAs(t, err2, &termErr)
+	assert.Equal(t, TerminationForceKill, termErr.Kind())
+	assert.Equal(t, uint64(5), r2.UsedResources().Cpu)
 }

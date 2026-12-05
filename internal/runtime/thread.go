@@ -161,10 +161,12 @@ func releaseCont(r *Runtime, c Cont) {
 // CallContext pushes a quota context, executes f, and tears down to-be-closed values on exit.
 func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx RuntimeContext, err error) {
 	t.PushContext(def)
+	t.callContextDepth++
 	c, h := t.CurrentCont(), t.size()
 	t.startCont = c
 	protectedCallDepth := t.protectedCallDepth
 	defer func() {
+		t.callContextDepth--
 		t.protectedCallDepth = protectedCallDepth
 		if r := recover(); r != nil {
 			t.truncateCloseStack(h)

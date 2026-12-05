@@ -39,9 +39,10 @@ type contextFrame struct {
 
 type runtimeContextManager struct {
 	contextFrame
-	nextFrameID uint64
-	parents     []contextFrame
-	parentBuf   [4]contextFrame
+	nextFrameID      uint64
+	callContextDepth int
+	parents          []contextFrame
+	parentBuf        [4]contextFrame
 }
 
 type contextSnapshot struct {
@@ -452,7 +453,7 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	m.parents = m.parents[:last]
 	if m.status == StatusKilled {
 		m.recordKilledUsage(popped.usedResources)
-		if len(m.parents) == 0 {
+		if m.callContextDepth == 0 {
 			return popped
 		}
 		panic(m.termErr)
