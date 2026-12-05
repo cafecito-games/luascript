@@ -1026,20 +1026,7 @@ func validateMetatableNameChain(value rt.Value) (int, error) {
 }
 
 func isInsideProtectedCall(thread *rt.Thread, continuation rt.Cont) bool {
-	if thread != nil && !thread.IsMain() {
-		return true
-	}
-	for current := continuation.Parent(); current != nil; current = current.Parent() {
-		switch current.(type) {
-		case *rt.LuaCont, *rt.GoCont:
-			continue
-		}
-		info := current.DebugInfo()
-		if info != nil && info.Source == "[Go]" && info.CurrentLine == 0 && (info.Name == "pcall" || info.Name == "xpcall") {
-			return true
-		}
-	}
-	return false
+	return thread != nil && thread.IsProtectedError(continuation)
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {

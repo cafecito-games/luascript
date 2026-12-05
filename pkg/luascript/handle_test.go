@@ -1220,6 +1220,71 @@ func TestHandleLazyIndexErrorInCoroutineDoesNotLeakToOuterError(t *testing.T) {
 	assert.NotErrorIs(t, err, sentinel, "caught coroutine lookup error must not become the cause of a later outer error")
 }
 
+func TestCoroutineWrapPreservesGoErrorIdentity(t *testing.T) {
+	funcSentinel := errors.New("host func sentinel")
+	indexSentinel := errors.New("lazy index sentinel")
+
+	handleType, err := luascript.NewHandleType("fallible", luascript.HandleTypeOptions{
+		Index: func(_ *luascript.HostCall, field string) (luascript.Value, error) {
+			if field == "fail" {
+				return luascript.Nil(), indexSentinel
+			}
+			return luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	failingFunc := luascript.Func("fail", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+		return nil, funcSentinel
+	})
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	funcChunk, err := luascript.Compile("wrap_func.lua", []byte(`
+		return function(fn)
+			local run = coroutine.wrap(function()
+				return fn()
+			end)
+			return run()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(funcChunk, luascript.CallOptions{}, failingFunc)
+	require.ErrorIs(t, err, funcSentinel, "uncaught HostFunc error escaping coroutine.wrap must preserve Go error identity")
+
+	indexChunk, err := luascript.Compile("wrap_index.lua", []byte(`
+		return function(handle)
+			local run = coroutine.wrap(function()
+				return handle.fail
+			end)
+			return run()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(indexChunk, luascript.CallOptions{}, handleType.New("payload"))
+	require.ErrorIs(t, err, indexSentinel, "uncaught lazy index error escaping coroutine.wrap must preserve Go error identity")
+
+	caughtWrapChunk, err := luascript.Compile("pcall_wrap.lua", []byte(`
+		return function(handle)
+			local run = coroutine.wrap(function()
+				return handle.fail
+			end)
+			local ok = pcall(run)
+			assert(not ok)
+			error("outer failure", 0)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(caughtWrapChunk, luascript.CallOptions{}, handleType.New("payload"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outer failure")
+	assert.NotErrorIs(t, err, indexSentinel, "pcall-caught coroutine.wrap error must not leak into a later outer error")
+}
+
 func TestHandleLazyIndexChargesMatchHostFuncAgainstCollidingFrozenTable(t *testing.T) {
 	fieldNames := []string{
 		"id", "name", "x", "y", "hp", "maxHP", "mana", "maxMana",

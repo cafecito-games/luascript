@@ -78,6 +78,41 @@ func (t *Thread) IsYieldable() bool {
 	return !t.IsMain() && t.noYieldDepth == 0 && t.runContinuationDepth == 0
 }
 
+func isProtectedCont(c Cont) bool {
+	switch x := c.(type) {
+	case *protectedCall, *protectedCallErrorCont:
+		return true
+	case *Termination:
+		return x.parent != nil && isProtectedCont(x.parent)
+	default:
+		return false
+	}
+}
+
+// IsProtectedError reports whether an error raised at continuation c on thread t
+// will be caught by a pcall/xpcall frame or coroutine.resume boundary rather than
+// escaping uncaught to the top-level caller.
+func (t *Thread) IsProtectedError(c Cont) bool {
+	currentThread := t
+	currentCont := c
+	for currentThread != nil && currentCont != nil {
+		for cursor := currentCont.Parent(); cursor != nil; cursor = cursor.Parent() {
+			if isProtectedCont(cursor) {
+				return true
+			}
+		}
+		if currentThread.resumeCont == nil {
+			return false
+		}
+		if !currentThread.resumeCont.isWrap {
+			return true
+		}
+		currentCont = currentThread.resumeCont
+		currentThread = currentThread.caller
+	}
+	return false
+}
+
 const maxErrorsInMessageHandler = 10
 
 var errErrorInMessageHandler = StringValue("error in error handling")
