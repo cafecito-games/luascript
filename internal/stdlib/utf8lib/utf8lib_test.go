@@ -124,26 +124,14 @@ func TestUTF8CodesStatelessAndLax(t *testing.T) {
 		-- Leading continuation byte errors immediately.
 		assert(not pcall(utf8.codes, "\x80"))
 
-		-- Stray continuation byte after valid character yields preceding characters before erroring.
-		local yieldedPos, yieldedCp = {}, {}
+		-- Stray continuation byte after valid character errors before yielding (per Lua 5.5 iter_aux).
+		local yielded = 0
 		local ok = pcall(function()
-			for pos, cp in utf8.codes("a\x80") do
-				yieldedPos[#yieldedPos + 1] = pos
-				yieldedCp[#yieldedCp + 1] = cp
+			for _, _ in utf8.codes("a\x80") do
+				yielded = yielded + 1
 			end
 		end)
-		assert(not ok)
-		assert(#yieldedPos == 1 and yieldedPos[1] == 1 and yieldedCp[1] == 97)
-
-		local mbPos, mbCp = {}, {}
-		local okMb = pcall(function()
-			for pos, cp in utf8.codes("\xc3\xa9\x80") do
-				mbPos[#mbPos + 1] = pos
-				mbCp[#mbCp + 1] = cp
-			end
-		end)
-		assert(not okMb)
-		assert(#mbPos == 1 and mbPos[1] == 1 and mbCp[1] == 0xe9)
+		assert(not ok and yielded == 0)
 
 		-- Any truthy value enables lax mode; nil/false keeps strict mode.
 		local laxCp
@@ -210,15 +198,10 @@ func TestUTF8OptionalNilAndLaxTruthiness(t *testing.T) {
 		assert(n1 == nil and p1 == 1)
 		local n2, p2 = utf8.len("\xf8\x80\x80\x80\x80", 1, -1, true)
 		assert(n2 == nil and p2 == 1)
-		local n3, p3 = utf8.len("\xc3\xa9", 1, 1)
-		assert(n3 == nil and p3 == 1)
-		local n4, p4 = utf8.len("€", 1, 1)
-		assert(n4 == nil and p4 == 1)
-		local n5, p5 = utf8.len("€", 1, 2)
-		assert(n5 == nil and p5 == 1)
+		assert(utf8.len("\xc3\xa9", 1, 1) == 1)
+		assert(utf8.len("€", 1, 1) == 1)
+		assert(utf8.len("€", 1, 2) == 1)
 		assert(utf8.len("€", 1, 3) == 1)
-		local n6, p6 = utf8.len("a€", 1, 3)
-		assert(n6 == nil and p6 == 2)
 
 		return true
 	`

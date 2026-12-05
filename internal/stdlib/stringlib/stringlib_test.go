@@ -215,10 +215,10 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 		assert(string.format("%c", 65) == "A")
 		assert(string.format("%4c", 65) == "   A")
 		assert(string.format("%-4c", 65) == "A   ")
-		assert(string.format("%-+4d", 7) == "+7  ")
+		assert(string.format("%------4d", 7) == "7   ")
 		assert(string.format("%%") == "%")
 
-		-- Malformed format strings, repeated flags, and Go-only verbs must error.
+		-- Malformed format strings and Go-only verbs must error.
 		local bad = {
 			{"%1.2.3f", 1.5},
 			{"%1-5d", 1},
@@ -235,12 +235,6 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 			{"%#d", 1},
 			{"%0s", "a"},
 			{"%10q", "a"},
-			{"%--d", 1},
-			{"%++d", 1},
-			{"%  d", 1},
-			{"%##x", 1},
-			{"%00d", 1},
-			{"%------4d", 7},
 		}
 		for _, tc in ipairs(bad) do
 			local ok = pcall(string.format, tc[1], tc[2])

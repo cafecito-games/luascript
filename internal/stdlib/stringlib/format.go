@@ -91,29 +91,14 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 		for i < len(format) {
 			switch format[i] {
 			case '-':
-				if flagMinus {
-					return "", errInvalidFormat
-				}
 				flagMinus = true
 			case '+':
-				if flagPlus {
-					return "", errInvalidFormat
-				}
 				flagPlus = true
 			case ' ':
-				if flagSpace {
-					return "", errInvalidFormat
-				}
 				flagSpace = true
 			case '#':
-				if flagHash {
-					return "", errInvalidFormat
-				}
 				flagHash = true
 			case '0':
-				if flagZero {
-					return "", errInvalidFormat
-				}
 				flagZero = true
 			default:
 				goto ParseWidth

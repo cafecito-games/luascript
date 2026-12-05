@@ -508,20 +508,20 @@ func TestToStringLargeNameRespectsMemoryQuotaAndBaseEnvID(t *testing.T) {
 
 func TestAssertMessageContext(t *testing.T) {
 	result := evalLua(t, `
-		-- Default message attaches file:line context.
+		-- Default and explicit string messages attach file:line context (Lua 5.5 luaB_assert -> luaB_error).
 		local ok, err = pcall(function() assert(false) end)
 		assert(ok == false)
 		assert(type(err) == "string")
 		assert(string.find(err, "base_test.lua:", 1, true) ~= nil)
 		assert(string.find(err, "assertion failed!", 1, true) ~= nil)
 
-		-- Explicit user-provided messages are raised verbatim without location prefix.
 		ok, err = pcall(function() assert(false, "boom") end)
-		assert(ok == false and err == "boom", "got: " .. tostring(err))
+		assert(ok == false)
+		assert(type(err) == "string")
+		assert(string.find(err, "base_test.lua:", 1, true) ~= nil)
+		assert(string.find(err, "boom", 1, true) ~= nil)
 
-		ok, err = pcall(assert, false, "direct-boom")
-		assert(ok == false and err == "direct-boom", "got: " .. tostring(err))
-
+		-- Non-string error objects are preserved verbatim.
 		ok, err = pcall(function() assert(false, nil) end)
 		assert(ok == false and err == nil)
 

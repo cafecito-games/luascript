@@ -114,18 +114,22 @@ func codesIterator(t *rt.Thread, c *rt.GoCont, lax bool) (rt.Cont, error) {
 	if position < 0 || position >= int64(len(s)) {
 		return next, nil
 	}
-	decode := luastrings.GetDecodeRuneInString(lax)
-	index := 0
-	if position > 0 {
-		prev := int(position) - 1
-		_, prevSize := decode(s[prev:])
-		index = prev + prevSize
+	index := int(position)
+	if index > 0 {
+		for index < len(s) && isContinuationByte(s[index]) {
+			t.RequireCPU(1)
+			index++
+		}
 	}
 	if index >= len(s) {
 		return next, nil
 	}
+	decode := luastrings.GetDecodeRuneInString(lax)
 	r, size := decode(s[index:])
 	if r == utf8.RuneError && size <= 1 {
+		return nil, errInvalidCode
+	}
+	if index+size < len(s) && isContinuationByte(s[index+size]) {
 		return nil, errInvalidCode
 	}
 	t.Push1(next, rt.IntValue(int64(index+1)))
@@ -225,7 +229,7 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
-		r, size := decode(s[k:endIndex])
+		r, size := decode(s[k:])
 		if r == utf8.RuneError && size <= 1 {
 			t.Push1(next, rt.NilValue)
 			t.Push1(next, rt.IntValue(int64(k+1)))
