@@ -102,7 +102,7 @@ func (t *Thread) IsProtectedError(c Cont) bool {
 			}
 		}
 		if currentThread.resumeCont == nil {
-			return false
+			return !currentThread.IsMain()
 		}
 		if !currentThread.resumeCont.isWrap {
 			return true

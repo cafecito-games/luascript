@@ -1282,7 +1282,29 @@ func TestCoroutineWrapPreservesGoErrorIdentity(t *testing.T) {
 	_, err = vm.Call(caughtWrapChunk, luascript.CallOptions{}, handleType.New("payload"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outer failure")
-	assert.NotErrorIs(t, err, indexSentinel, "pcall-caught coroutine.wrap error must not leak into a later outer error")
+	require.NotErrorIs(t, err, indexSentinel, "pcall-caught coroutine.wrap error must not leak into a later outer error")
+
+	coroutineCloseChunk, err := luascript.Compile("coroutine_close.lua", []byte(`
+		return function(handle)
+			local co = coroutine.create(function()
+				local resource <close> = setmetatable({}, {
+					__close = function()
+						return handle.fail
+					end,
+				})
+				coroutine.yield()
+			end)
+			assert(coroutine.resume(co))
+			assert(coroutine.close(co) == false)
+			error("outer failure", 0)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	_, err = vm.Call(coroutineCloseChunk, luascript.CallOptions{}, handleType.New("payload"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outer failure")
+	require.NotErrorIs(t, err, indexSentinel, "coroutine.close-caught lazy index error must not leak into a later outer error")
 }
 
 func TestHandleLazyIndexChargesMatchHostFuncAgainstCollidingFrozenTable(t *testing.T) {
