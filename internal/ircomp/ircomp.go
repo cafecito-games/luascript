@@ -165,28 +165,79 @@ func (kc *ConstantCompiler) QueueConstant(ki uint) int {
 	return kc.offset - 1
 }
 
+// DefaultPasses returns the standard IR optimisation passes.
+func DefaultPasses() []ir.Pass {
+	return []ir.Pass{ir.PropagateCopies, ir.HoistConstants, ir.LowerCells}
+}
+
+// CompileUnit optimises constants with the standard IR passes and compiles the
+// chunk rooted at mainIndex into a bytecode unit.  Hoisted constants occupy
+// registers across whole loops, so if compilation runs out of registers it
+// retries without ir.HoistConstants.  Any panic in an IR pass or code
+// generation is recovered and returned as a *CompilationPanic error.
+func CompileUnit(name string, mainIndex uint, constants []ir.Constant) (*code.Unit, error) {
+	return CompileUnitWithPasses(
+		name,
+		mainIndex,
+		constants,
+		DefaultPasses(),
+		[]ir.Pass{ir.PropagateCopies, ir.LowerCells},
+	)
+}
+
+// CompileUnitWithPasses optimises constants with passes and compiles the chunk
+// rooted at mainIndex.  If compilation fails with ErrNotEnoughRegisters and
+// fallbackPasses is non-nil, it retries with fallbackPasses.  Any panic during
+// optimisation or code generation is recovered and returned as a
+// *CompilationPanic error.
+func CompileUnitWithPasses(name string, mainIndex uint, constants []ir.Constant, passes, fallbackPasses []ir.Pass) (*code.Unit, error) {
+	unit, err := compileWithPasses(name, mainIndex, constants, passes)
+	if errors.Is(err, ErrNotEnoughRegisters) && fallbackPasses != nil {
+		unit, err = compileWithPasses(name, mainIndex, constants, fallbackPasses)
+	}
+	return unit, err
+}
+
+func compileWithPasses(name string, mainIndex uint, constants []ir.Constant, passes []ir.Pass) (unit *code.Unit, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicToCompilationError(recovered, nil)
+		}
+	}()
+	optimised := ir.Optimise(constants, passes...)
+	constantCompiler := NewConstantCompiler(optimised, code.NewBuilder(name))
+	constantCompiler.QueueConstant(mainIndex)
+	return constantCompiler.CompileQueue()
+}
+
+func panicToCompilationError(recovered any, builder *code.Builder) *CompilationPanic {
+	cp, ok := recovered.(*CompilationPanic)
+	if !ok {
+		switch cause := recovered.(type) {
+		case error:
+			cp = &CompilationPanic{err: cause}
+		case string:
+			cp = &CompilationPanic{err: errors.New(cause)}
+		default:
+			cp = &CompilationPanic{err: fmt.Errorf("compilation failed: %v", cause)}
+		}
+	}
+	if builder != nil {
+		unit := builder.GetUnit()
+		for i := len(unit.Lines) - 1; i >= 0; i-- {
+			if line := unit.Lines[i]; line > 0 {
+				cp.line = line
+				break
+			}
+		}
+	}
+	return cp
+}
+
 func (kc *ConstantCompiler) CompileQueue() (unit *code.Unit, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			cp, ok := r.(*CompilationPanic)
-			if !ok {
-				switch cause := r.(type) {
-				case error:
-					cp = &CompilationPanic{err: cause}
-				case string:
-					cp = &CompilationPanic{err: errors.New(cause)}
-				default:
-					cp = &CompilationPanic{err: fmt.Errorf("compilation failed: %v", cause)}
-				}
-			}
-			unit := kc.builder.GetUnit()
-			for i := len(unit.Lines) - 1; i >= 0; i-- {
-				if line := unit.Lines[i]; line > 0 {
-					cp.line = line
-					break
-				}
-			}
-			err = cp
+			err = panicToCompilationError(r, kc.builder)
 		}
 	}()
 	for kc.queue != nil {

@@ -8,7 +8,7 @@ import (
 )
 
 // LowerCells makes a cell register a register holding a box, whose contents
-// only Load, Store and NewBox touch (notes/cells.md).  Every instruction
+// only Load, Store and NewBox touch (see doc.go).  Every instruction
 // with a cell operand gets a plain register in its place: one loaded from
 // the box before it for a read, one stored into the box after it for a
 // write.  MkClosure captures boxes themselves, not their contents, so its
@@ -39,9 +39,23 @@ import (
 //     metamethod, a __close), which could change the cell.
 func LowerCells(c Code) Code {
 	regs := c.Registers
+	hasCells := len(c.UpvalueDests) > 0
+	if !hasCells {
+		for _, reg := range regs {
+			if reg.IsCell {
+				hasCells = true
+				break
+			}
+		}
+	}
+	if !hasCells {
+		return c
+	}
 	isCell := func(r Register) bool { return regs[r].IsCell }
 	fixed := func(r Register) bool { return regs[r].IsFixed }
 	e := NewEdits(c)
+
+	var readsBuf, writesBuf []Register
 
 	// Fixed upvalues whose contents the function reads are loaded at entry,
 	// before anything else, the parameters' recv included: the frame does
@@ -52,7 +66,8 @@ func LowerCells(c Code) Code {
 		if _, ok := instr.(MkClosure); ok {
 			continue
 		}
-		for _, r := range instr.Reads() {
+		readsBuf = instr.ReadsInto(readsBuf[:0])
+		for _, r := range readsBuf {
 			readsContents[r] = true
 		}
 	}
@@ -92,7 +107,9 @@ func LowerCells(c Code) Code {
 		if _, ok := instr.(ClearReg); ok {
 			continue
 		}
-		for _, r := range slices.Concat(instr.Writes(), instr.Reads()) {
+		writesBuf = instr.WritesInto(writesBuf[:0])
+		writesBuf = instr.ReadsInto(writesBuf)
+		for _, r := range writesBuf {
 			if !isCell(r) || upvalue[r] {
 				continue
 			}
@@ -106,7 +123,9 @@ func LowerCells(c Code) Code {
 		}
 	}
 	if len(ownCells) > 0 {
-		g := NewGraph(c.Instructions)
+		g := c.CFG()
+		g.ensureDominators()
+		c.graph = g
 		blockOf := make([]int, len(c.Instructions))
 		for b, blk := range g.Blocks {
 			for i := blk.Start; i < blk.End; i++ {
@@ -115,8 +134,9 @@ func LowerCells(c Code) Code {
 		}
 		insertAtFirstMention := func(r Register, idx int) {
 			instr := c.Instructions[idx]
+			writesBuf = instr.WritesInto(writesBuf[:0])
 			switch {
-			case !slices.Contains(instr.Writes(), r) || receives(instr) && idx < afterParams:
+			case !slices.Contains(writesBuf, r) || receives(instr) && idx < afterParams:
 				e.InsertBefore(afterParams, NewBox{Dst: r})
 			case receives(instr):
 				e.InsertBefore(idx+1, NewBox{Dst: r})
@@ -199,10 +219,12 @@ func LowerCells(c Code) Code {
 		}
 	}
 
+	var temps map[Register]Register
+	var stored map[Register]bool
 	for i, instr := range c.Instructions {
 		switch x := instr.(type) {
 		case DeclareLabel:
-			known = map[Register]Register{}
+			clear(known)
 			continue
 		case TakeRegister, ReleaseRegister:
 			continue
@@ -252,28 +274,35 @@ func LowerCells(c Code) Code {
 				continue
 			}
 		}
-		reads, writes := instr.Reads(), instr.Writes()
-		temps := map[Register]Register{}
+		readsBuf = instr.ReadsInto(readsBuf[:0])
+		writesBuf = instr.WritesInto(writesBuf[:0])
+		clear(temps)
 		changed := false
-		for _, r := range reads {
-			if _, done := temps[r]; done || !isCell(r) {
+		for _, r := range readsBuf {
+			if !isCell(r) {
+				continue
+			}
+			if _, done := temps[r]; done {
 				continue
 			}
 			// A cell the instruction also writes gets a register of its own
 			// for both, as the operand is one and the same.
 			t, ok := holding(r)
-			if !ok || slices.Contains(writes, r) {
+			if !ok || slices.Contains(writesBuf, r) {
 				t = e.NewRegister(RegData{})
 				e.InsertBefore(i, Load{Dst: t, Box: r})
-				if !slices.Contains(writes, r) {
+				if !slices.Contains(writesBuf, r) {
 					known[r] = t
 				}
+			}
+			if temps == nil {
+				temps = map[Register]Register{}
 			}
 			temps[r] = t
 			instr = instr.ReplaceRead(r, t)
 			changed = true
 		}
-		for _, w := range writes {
+		for _, w := range writesBuf {
 			if !isCell(w) {
 				written(w)
 			}
@@ -281,10 +310,13 @@ func LowerCells(c Code) Code {
 		if !pure(instr) {
 			ranCode()
 		}
-		stored := map[Register]bool{}
-		for _, w := range writes {
-			if stored[w] || !isCell(w) {
+		clear(stored)
+		for _, w := range writesBuf {
+			if !isCell(w) || stored[w] {
 				continue
+			}
+			if stored == nil {
+				stored = map[Register]bool{}
 			}
 			stored[w] = true
 			t, ok := temps[w]

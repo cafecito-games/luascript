@@ -48,15 +48,14 @@ import "slices"
 //	local function inc() n = n + 1 end
 //
 // as inc writes it.  The debug library can change any local or upvalue
-// (debug.setlocal, debug.setupvalue, debug.upvaluejoin), which the manual
-// allows to break such assumptions (CONFORMANCE.md, GOLUA-046).
+// (debug.setlocal, debug.setupvalue, debug.upvaluejoin), which the Lua manual
+// explicitly allows to break compiler assumptions.
 //
 // Copy propagation alone would need less: that no closure writes the cell.
 // The rule here is stronger so that a fixed cell can also be read later than
 // where the source reads it, with nothing able to change it in between: a
-// call reads a fixed callee at the call rather than before its arguments
-// (notes/call-protocol.md, step 3), and a frame can load a fixed upvalue
-// once, when it is made (notes/cells.md).
+// call reads a fixed callee at the call rather than before its arguments,
+// and a frame can load a fixed upvalue once, when it is made (see doc.go).
 func markFixed(consts []Constant) []Constant {
 	// Changes found in each function, then shared between the registers of
 	// a cell: a capture links the cell in the function that makes the
@@ -84,12 +83,18 @@ func markFixed(consts []Constant) []Constant {
 		return parent[i]
 	}
 	changes := map[*Code]RegSet{}
+	graphs := map[*Code]*Graph{}
 	for _, k := range consts {
 		c, ok := k.(*Code)
 		if !ok {
 			continue
 		}
-		changes[c] = changedAfterSeen(c)
+		var g *Graph
+		if len(c.Instructions) > 0 {
+			g = c.CFG()
+			graphs[c] = g
+		}
+		changes[c] = changedAfterSeen(c, g)
 		for _, instr := range c.Instructions {
 			if m, ok := instr.(MkClosure); ok {
 				child := consts[m.Code].(*Code)
@@ -118,6 +123,7 @@ func markFixed(consts []Constant) []Constant {
 			continue
 		}
 		oc := *c
+		oc.graph = graphs[c]
 		oc.Registers = slices.Clone(c.Registers)
 		for r := range oc.Registers {
 			fixed := !changes[c].Has(Register(r))
@@ -136,17 +142,25 @@ func markFixed(consts []Constant) []Constant {
 // dataflow over the control-flow graph: the state is the set of registers
 // whose value may have been seen since they were last cleared, and a write
 // to one of them is a change.  Upvalues are seen from the start.
-func changedAfterSeen(c *Code) RegSet {
+func changedAfterSeen(c *Code, g *Graph) RegSet {
 	n := len(c.Registers)
 	changed := NewRegSet(n)
 	instrs := c.Instructions
+	if len(instrs) == 0 {
+		return changed
+	}
+	if g == nil {
+		g = c.CFG()
+	}
+	var opBuf []Register
 	step := func(seen RegSet, instr Instruction) {
 		if cl, ok := instr.(ClearReg); ok {
 			seen.Remove(cl.Dst)
 			return
 		}
 		see := func() {
-			for _, r := range instr.Reads() {
+			opBuf = instr.ReadsInto(opBuf[:0])
+			for _, r := range opBuf {
 				seen.Add(r)
 			}
 		}
@@ -156,7 +170,8 @@ func changedAfterSeen(c *Code) RegSet {
 		if !closure {
 			see()
 		}
-		for _, w := range instr.Writes() {
+		opBuf = instr.WritesInto(opBuf[:0])
+		for _, w := range opBuf {
 			if seen.Has(w) {
 				changed.Add(w)
 			}
@@ -165,13 +180,12 @@ func changedAfterSeen(c *Code) RegSet {
 			see()
 		}
 	}
-	if len(instrs) == 0 {
-		return changed
-	}
-	g := NewGraph(instrs)
+	words := (n + 63) / 64
+	slab := make([]uint64, len(g.Blocks)*words)
 	in := make([]RegSet, len(g.Blocks))
 	for b := range in {
-		in[b] = NewRegSet(n)
+		off := b * words
+		in[b] = slab[off : off+words]
 	}
 	for _, r := range c.UpvalueDests {
 		in[0].Add(r)

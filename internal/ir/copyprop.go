@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/cafecito-games/luascript/internal/ops"
@@ -82,28 +83,28 @@ func PropagateCopies(c Code) Code {
 		return c
 	}
 	reads := make([]int, len(regs))
-	writes := make([]int, len(regs))
+	var opBuf []Register
 	for _, instr := range instrs {
-		for _, r := range instr.Reads() {
+		opBuf = instr.ReadsInto(opBuf[:0])
+		for _, r := range opBuf {
 			reads[r]++
-		}
-		for _, r := range instr.Writes() {
-			writes[r]++
 		}
 	}
 	plain := func(r Register) bool { return !regs[r].IsCell }
 	temp := func(r Register) bool { return !regs[r].IsCell && !regs[r].IsLocal }
 	e := NewEdits(c)
 
-	a := analyse(c)
+	a := analyse(c, false)
+	writes := a.writes
 	avail := availableCopies(a)
 
 	// State for the current block.
 	var (
 		block     = -1
 		copies    map[Register]Register // destination -> source of a copy still valid
-		lastDef   map[Register]int      // last instruction writing the register (alone)
-		lastTouch map[Register]int      // last instruction reading or writing the register
+		lastDef   = map[Register]int{}  // last instruction writing the register (alone)
+		lastTouch = map[Register]int{}  // last instruction reading or writing the register
+		writesBuf []Register
 	)
 	invalidate := func(w Register) {
 		delete(copies, w)
@@ -118,8 +119,8 @@ func PropagateCopies(c Code) Code {
 		if b := a.blockOf[i]; b != block {
 			block = b
 			copies = avail.at(b)
-			lastDef = map[Register]int{}
-			lastTouch = map[Register]int{}
+			clear(lastDef)
+			clear(lastTouch)
 		}
 		if _, ok := instr.(DeclareLabel); ok {
 			continue
@@ -128,9 +129,10 @@ func PropagateCopies(c Code) Code {
 		// 1. Read through the copies still valid.  A register the instruction
 		// also writes (a for loop's control registers) is left alone: the
 		// write must go to the same register as the read.
-		writes_ := instr.Writes()
-		for _, r := range instr.Reads() {
-			if s, ok := copies[r]; ok && !slices.Contains(writes_, r) {
+		writesBuf = instr.WritesInto(writesBuf[:0])
+		opBuf = instr.ReadsInto(opBuf[:0])
+		for _, r := range opBuf {
+			if s, ok := copies[r]; ok && !slices.Contains(writesBuf, r) {
 				e.ReplaceRead(i, r, s)
 				reads[r]--
 				reads[s]++
@@ -159,17 +161,19 @@ func PropagateCopies(c Code) Code {
 		}
 
 		// Writes end what was known about the register.
-		for _, w := range instr.Writes() {
+		writesBuf = instr.WritesInto(writesBuf[:0])
+		for _, w := range writesBuf {
 			invalidate(w)
 			lastTouch[w] = i
 			delete(lastDef, w)
 		}
-		if ws := instr.Writes(); len(ws) == 1 {
+		if len(writesBuf) == 1 {
 			if _, ok := instr.(SetRegInstruction); ok {
-				lastDef[ws[0]] = i
+				lastDef[writesBuf[0]] = i
 			}
 		}
-		for _, r := range instr.Reads() {
+		opBuf = instr.ReadsInto(opBuf[:0])
+		for _, r := range opBuf {
 			lastTouch[r] = i
 		}
 
@@ -231,12 +235,24 @@ func availableCopies(a *analysis) copies {
 	}
 
 	// What each block does to the copies it is entered with.
-	gen := make([]RegSet, len(g.Blocks))
-	kill := make([]RegSet, len(g.Blocks))
+	numBlocks := len(g.Blocks)
+	words := (n + 63) / 64
+	slab := make([]uint64, 3*numBlocks*words)
+	gen := make([]RegSet, numBlocks)
+	kill := make([]RegSet, numBlocks)
+	for b := range numBlocks {
+		off := b * words
+		gen[b] = slab[off : off+words]
+		off += numBlocks * words
+		kill[b] = slab[off : off+words]
+		off += numBlocks * words
+		cs.in[b] = slab[off : off+words]
+	}
+	var writesBuf []Register
 	for b, blk := range g.Blocks {
-		gen[b], kill[b] = NewRegSet(n), NewRegSet(n)
 		for _, instr := range a.instrs[blk.Start:blk.End] {
-			for _, w := range instr.Writes() {
+			writesBuf = instr.WritesInto(writesBuf[:0])
+			for _, w := range writesBuf {
 				for _, p := range involving[w] {
 					kill[b].Add(Register(p))
 					gen[b].Remove(Register(p))
@@ -258,7 +274,6 @@ func availableCopies(a *analysis) copies {
 		all.Add(Register(p))
 	}
 	for b := range cs.in {
-		cs.in[b] = NewRegSet(n)
 		if b != 0 && g.Reachable(b) {
 			copy(cs.in[b], all)
 		}
@@ -296,13 +311,20 @@ func (cs copies) at(b int) map[Register]Register {
 			m[mv.Dst] = mv.Src
 		}
 	}
-	for dst, src := range m {
+	if len(m) == 0 {
+		return m
+	}
+	for _, dst := range slices.Sorted(maps.Keys(m)) {
+		src, ok := m[dst]
+		if !ok {
+			continue
+		}
 		steps := 0
-		for next, ok := m[src]; ok && steps < len(m); next, ok = m[src] {
+		for next, exists := m[src]; exists && steps < len(m); next, exists = m[src] {
 			src = next
 			steps++
 		}
-		if src == dst {
+		if src == dst || steps == len(m) {
 			delete(m, dst)
 		} else {
 			m[dst] = src

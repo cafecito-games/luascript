@@ -16,14 +16,18 @@ const globalAttribError = "only <const> is allowed for global declarations"
 var _ ast.StatProcessor = (*compiler)(nil)
 
 // ProcessAssignStat compiles a AssignStat.
+// Following reference Lua, lvalue prefix and key subexpressions are evaluated
+// left-to-right before the right-hand side expressions, and stores are
+// performed right-to-left.
 func (c *compiler) ProcessAssignStat(s ast.AssignStat) {
+	ac := c.prepareAssignments(s.Dest, false)
 
-	// Evaluate the right hand side
+	// Evaluate the right hand side.
 	resultRegs := make([]ir.Register, len(s.Dest))
 	c.compileExpList(s.Src, resultRegs)
 
-	// Compile the lvalues and assignments
-	c.compileAssignments(s.Dest, resultRegs)
+	// Perform stores right-to-left.
+	ac.emitReverse(resultRegs)
 }
 
 // ProcessBlockStat compiles a BlockStat.

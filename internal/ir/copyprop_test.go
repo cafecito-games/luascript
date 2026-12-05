@@ -259,3 +259,45 @@ func TestPropagateCopiesChainedAcrossBlocks(t *testing.T) {
 		Push{Cont: 4, Item: 4},
 	)
 }
+
+func TestCopiesAtResolvesCycles(t *testing.T) {
+	assertNoValueIsKey := func(t *testing.T, m map[Register]Register) {
+		t.Helper()
+		for dst, src := range m {
+			if dst == src {
+				t.Errorf("self-copy %v -> %v in %v", dst, src, m)
+			}
+			if _, alsoKey := m[src]; alsoKey {
+				t.Errorf("value %v is also a key in %v", src, m)
+			}
+		}
+	}
+
+	// Direct 2-cycle: r1 <- r2 and r2 <- r1 both available at block 0.
+	in2 := NewRegSet(2)
+	in2.Add(0)
+	in2.Add(1)
+	cs2 := copies{
+		pairs: []Transform{
+			{Op: ops.OpId, Dst: 1, Src: 2},
+			{Op: ops.OpId, Dst: 2, Src: 1},
+		},
+		in: []RegSet{in2},
+	}
+	assertNoValueIsKey(t, cs2.at(0))
+
+	// Lollipop cycle: r1 <- r2, r2 <- r3, r3 <- r2 all available at block 0.
+	in3 := NewRegSet(3)
+	in3.Add(0)
+	in3.Add(1)
+	in3.Add(2)
+	cs3 := copies{
+		pairs: []Transform{
+			{Op: ops.OpId, Dst: 1, Src: 2},
+			{Op: ops.OpId, Dst: 2, Src: 3},
+			{Op: ops.OpId, Dst: 3, Src: 2},
+		},
+		in: []RegSet{in3},
+	}
+	assertNoValueIsKey(t, cs3.at(0))
+}

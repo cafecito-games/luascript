@@ -42,13 +42,14 @@ const (
 // no take or release here.  The new loads carry no line: they stand for no
 // statement, and line hooks should not see one.  A hoisted register is live
 // over its whole loop, so a function that runs out of registers with
-// hoisting is compiled again without it (runtime/lib.go).
+// hoisting is compiled again without it (internal/ircomp.CompileUnit).
 //
 // The work is a pipeline: planLoops says how each loop's loads can get in
 // front of it, chooseLoads picks a loop for each load, placeLoads turns the
 // choices into edits to the code, which are then applied.
 func HoistConstants(c Code) Code {
-	a := analyse(c)
+	a := analyse(c, true)
+	c.graph = a.g
 	if len(a.g.Loops) == 0 {
 		return c
 	}

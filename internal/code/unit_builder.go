@@ -1,5 +1,18 @@
 package code
 
+import "errors"
+
+const (
+	// MinJumpOffset and MaxJumpOffset bound the 16-bit signed jump offset
+	// encoded in jump opcodes.
+	MinJumpOffset = -32768
+	MaxJumpOffset = 32767
+)
+
+// ErrJumpOffsetOutOfRange is reported when a jump target is further than
+// MaxJumpOffset opcodes away.
+var ErrJumpOffsetOutOfRange = errors.New("jump offset out of range (max 32767 opcodes)")
+
 // A Label represent a location in the code.
 type Label uint
 
@@ -37,8 +50,8 @@ func (c *Builder) EmitJump(opcode Opcode, lbl Label, line int) {
 	addr := len(c.code)
 	if ok {
 		offset := jumpToAddr - addr
-		if offset < -32768 || offset > 32767 {
-			panic("jump offset out of range")
+		if offset < MinJumpOffset || offset > MaxJumpOffset {
+			panic(ErrJumpOffsetOutOfRange)
 		}
 		opcode = opcode.SetOffset(Offset(offset))
 	} else {
@@ -57,8 +70,8 @@ func (c *Builder) EmitLabel(lbl Label) {
 	c.jumpTo[lbl] = addr
 	for _, jumpFromAddr := range c.jumpFrom[lbl] {
 		offset := addr - jumpFromAddr
-		if offset < -32768 || offset > 32767 {
-			panic("jump offset out of range")
+		if offset < MinJumpOffset || offset > MaxJumpOffset {
+			panic(ErrJumpOffsetOutOfRange)
 		}
 		c.code[jumpFromAddr] = c.code[jumpFromAddr].SetOffset(Offset(offset))
 	}

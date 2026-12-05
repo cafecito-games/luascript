@@ -78,24 +78,25 @@ func (c *assignCompiler) ProcessNameVar(n ast.Name) {
 	}
 }
 
-// compileAssignments compiles a slice of ast.Var (L-values).
-func (c *compiler) compileAssignments(lvals []ast.Var, dsts []ir.Register) {
-	c.compileAssignmentsWithCheck(lvals, dsts, false)
-}
-
-// compileDefineAssignments is like compileAssignments but emits a
-// CheckNotDefined before each IndexExp assignment, implementing Lua 5.5's
-// "global 'name' already defined" runtime check.
-func (c *compiler) compileDefineAssignments(lvals []ast.Var, dsts []ir.Register) {
-	c.compileAssignmentsWithCheck(lvals, dsts, true)
-}
-
-func (c *compiler) compileAssignmentsWithCheck(lvals []ast.Var, dsts []ir.Register, checkNotDefined bool) {
+func (c *compiler) prepareAssignments(lvals []ast.Var, checkNotDefined bool) assignCompiler {
 	ac := assignCompiler{compiler: c, assigns: make([]assignFunc, 0, len(lvals)), checkNotDefined: checkNotDefined}
 	for _, lval := range lvals {
 		lval.ProcessVar(&ac)
 	}
-	// Compile the assignments
+	return ac
+}
+
+func (c *assignCompiler) emitReverse(srcs []ir.Register) {
+	for i := len(srcs) - 1; i >= 0; i-- {
+		c.assigns[i](srcs[i])
+	}
+}
+
+// compileDefineAssignments compiles global definition assignments and emits a
+// CheckNotDefined before each IndexExp assignment, implementing Lua 5.5's
+// "global 'name' already defined" runtime check.
+func (c *compiler) compileDefineAssignments(lvals []ast.Var, dsts []ir.Register) {
+	ac := c.prepareAssignments(lvals, true)
 	for i, reg := range dsts {
 		ac.assigns[i](reg)
 	}

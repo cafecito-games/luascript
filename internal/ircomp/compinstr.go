@@ -454,6 +454,7 @@ var (
 	ErrTooManyUpvalues          = errors.New("too many upvalues")
 	ErrEtcLookupIndexOutOfRange = errors.New("vararg lookup index out of range")
 	ErrFillTableIndexOutOfRange = errors.New("table constructor tail index out of range")
+	ErrJumpOffsetOutOfRange     = code.ErrJumpOffsetOutOfRange
 )
 
 type CompilationPanic struct {

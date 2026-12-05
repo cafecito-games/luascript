@@ -1,5 +1,7 @@
 package ir
 
+import "math"
+
 // Constant is the interface implemented by constant values (e.g. numbers,
 // strings, but also code chunks).
 type Constant interface {
@@ -66,6 +68,7 @@ type Code struct {
 	Registers    []RegData
 	UpNames      []string
 	Name         string
+	graph        *Graph
 }
 
 // ProcessConstant uses the given ConstantProcessor to process the receiver.
@@ -73,16 +76,27 @@ func (c Code) ProcessConstant(p ConstantProcessor) {
 	p.ProcessCode(c)
 }
 
+type floatConstantKey struct {
+	bits uint64
+}
+
+func constantPoolKey(k Constant) any {
+	if f, ok := k.(Float); ok {
+		return floatConstantKey{bits: math.Float64bits(float64(f))}
+	}
+	return k
+}
+
 // A ConstantPool accumulates constants and associates a stable integer with
 // each constant.
 type ConstantPool struct {
 	constants []Constant
-	kmap      map[Constant]uint // Makes a difference for large number of constants
+	kmap      map[any]uint // Makes a difference for large number of constants
 }
 
 func NewConstantPool() *ConstantPool {
 	return &ConstantPool{
-		kmap: map[Constant]uint{},
+		kmap: map[any]uint{},
 	}
 }
 
@@ -90,10 +104,11 @@ func NewConstantPool() *ConstantPool {
 // there is none, the constant is registered in the pool and the new index is
 // returned.
 func (c *ConstantPool) GetConstantIndex(k Constant) uint {
-	i, ok := c.kmap[k]
+	key := constantPoolKey(k)
+	i, ok := c.kmap[key]
 	if !ok {
 		i = uint(len(c.constants))
-		c.kmap[k] = i
+		c.kmap[key] = i
 		c.constants = append(c.constants, k)
 	}
 	return i

@@ -24,13 +24,8 @@ type Edits struct {
 // NewEdits returns empty edits for c.
 func NewEdits(c Code) *Edits {
 	return &Edits{
-		code:     c,
-		inserts:  map[int][]Instruction{},
-		replaced: map[int]Instruction{},
-		deleted:  map[int]bool{},
-		rename:   map[Register]Register{},
-		retarget: map[int]Label{},
-		nregs:    len(c.Registers),
+		code:  c,
+		nregs: len(c.Registers),
 	}
 }
 
@@ -38,6 +33,9 @@ func NewEdits(c Code) *Edits {
 // there already.  Inserted instructions get no line: they stand for no
 // statement.
 func (e *Edits) InsertBefore(pos int, instrs ...Instruction) {
+	if e.inserts == nil {
+		e.inserts = map[int][]Instruction{}
+	}
 	e.inserts[pos] = append(e.inserts[pos], instrs...)
 }
 
@@ -48,6 +46,9 @@ func (e *Edits) Inserted(pos int) []Instruction {
 
 // Delete removes the instruction at pos.
 func (e *Edits) Delete(pos int) {
+	if e.deleted == nil {
+		e.deleted = map[int]bool{}
+	}
 	e.deleted[pos] = true
 }
 
@@ -58,6 +59,9 @@ func (e *Edits) Deleted(pos int) bool {
 
 // Replace puts instr in place of the instruction at pos, with its line.
 func (e *Edits) Replace(pos int, instr Instruction) {
+	if e.replaced == nil {
+		e.replaced = map[int]Instruction{}
+	}
 	e.replaced[pos] = instr
 }
 
@@ -79,11 +83,17 @@ func (e *Edits) Current(pos int) Instruction {
 // RenameReads makes every read of from a read of to.  Writes are not
 // affected.
 func (e *Edits) RenameReads(from, to Register) {
+	if e.rename == nil {
+		e.rename = map[Register]Register{}
+	}
 	e.rename[from] = to
 }
 
 // Retarget makes the jump at pos go to lbl.
 func (e *Edits) Retarget(pos int, lbl Label) {
+	if e.retarget == nil {
+		e.retarget = map[int]Label{}
+	}
 	e.retarget[pos] = lbl
 }
 
@@ -95,8 +105,26 @@ func (e *Edits) NewRegister(data RegData) Register {
 
 // Apply returns c with the edits made.
 func (e *Edits) Apply(c Code) Code {
+	if len(e.inserts) == 0 && len(e.replaced) == 0 && len(e.deleted) == 0 &&
+		len(e.rename) == 0 && len(e.retarget) == 0 && len(e.added) == 0 {
+		return c
+	}
+	if len(e.inserts) > 0 || len(e.deleted) > 0 || len(e.retarget) > 0 {
+		c.graph = nil
+	} else if c.graph != nil {
+		for pos, replacement := range e.replaced {
+			orig := c.Instructions[pos]
+			origLabel, origJumps, origNext := controlFlow(orig)
+			newLabel, newJumps, newNext := controlFlow(replacement)
+			if isLabel(orig) != isLabel(replacement) || origLabel != newLabel || origJumps != newJumps || origNext != newNext {
+				c.graph = nil
+				break
+			}
+		}
+	}
 	out := make([]Instruction, 0, len(c.Instructions)+len(e.inserts))
 	lines := make([]int, 0, len(c.Instructions)+len(e.inserts))
+	var readsBuf []Register
 	for i := 0; i <= len(c.Instructions); i++ {
 		for _, in := range e.inserts[i] {
 			out = append(out, in)
@@ -106,9 +134,12 @@ func (e *Edits) Apply(c Code) Code {
 			continue
 		}
 		instr := e.Current(i)
-		for _, r := range instr.Reads() {
-			if to, ok := e.rename[r]; ok {
-				instr = instr.ReplaceRead(r, to)
+		if len(e.rename) > 0 {
+			readsBuf = instr.ReadsInto(readsBuf[:0])
+			for _, r := range readsBuf {
+				if to, ok := e.rename[r]; ok {
+					instr = instr.ReplaceRead(r, to)
+				}
 			}
 		}
 		if to, ok := e.retarget[i]; ok {
