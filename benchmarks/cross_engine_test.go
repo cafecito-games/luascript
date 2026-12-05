@@ -41,6 +41,10 @@ var benchmarkEngines = []engineSpec{
 		prepare: prepareLuascriptWithoutReset,
 	},
 	{
+		name:    "luascript_unchecked",
+		prepare: prepareLuascriptUnchecked,
+	},
+	{
 		name:    "gopher_lua",
 		prepare: prepareGopherLua,
 	},
@@ -67,6 +71,37 @@ func prepareLuascriptWithReset(script benchmarkScript) (*preparedEngine, error) 
 		return nil, err
 	}
 	instance, err := luascript.NewVM(luascript.VMOptions{Limits: benchmarkLimits})
+	if err != nil {
+		return nil, err
+	}
+	return &preparedEngine{
+		run: func() (int64, error) {
+			if resetErr := instance.Reset(benchmarkLimits); resetErr != nil {
+				return 0, resetErr
+			}
+			result, evalErr := instance.Eval(chunk, luascript.CallOptions{})
+			if evalErr != nil {
+				return 0, evalErr
+			}
+			return extractLuascriptInt64(result.First())
+		},
+		close: func() {},
+	}, nil
+}
+
+// prepareLuascriptUnchecked measures VMOptions.UncheckedBytecode, which runs
+// compiler-produced, verified bytecode without re-checking register, opcode,
+// and constant indexes. It is off by default; this row is what the option buys.
+// Chunks loaded from binary always run bounds-checked regardless.
+func prepareLuascriptUnchecked(script benchmarkScript) (*preparedEngine, error) {
+	chunk, err := luascript.Compile(script.name, []byte(script.source), luascript.CompileOptions{})
+	if err != nil {
+		return nil, err
+	}
+	instance, err := luascript.NewVM(luascript.VMOptions{
+		Limits:            benchmarkLimits,
+		UncheckedBytecode: true,
+	})
 	if err != nil {
 		return nil, err
 	}
