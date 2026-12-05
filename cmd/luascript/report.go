@@ -198,6 +198,11 @@ func textValue(value luascript.Value) any {
 	case luascript.KindString:
 		item, _ := value.AsString()
 		return item
+	case luascript.KindUnsupported:
+		if luaType, ok := value.UnsupportedType(); ok && luaType != "" {
+			return luaType
+		}
+		return value.Kind()
 	default:
 		return value.Kind()
 	}
