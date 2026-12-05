@@ -42,6 +42,8 @@ func Load(r *rt.Runtime) *rt.Table {
 		r.SetEnvGoFunc(pkg, "min", min, 1, true, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "modf", modf, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "rad", rad, 1, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "random", random, 3, false, rt.NoYieldAcross),
+		r.SetEnvGoFunc(pkg, "randomseed", randomseed, 2, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "sin", sin, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "sqrt", sqrt, 1, false, rt.NoYieldAcross),
 		r.SetEnvGoFunc(pkg, "tan", tan, 1, false, rt.NoYieldAcross),
@@ -344,6 +346,66 @@ func rad(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	y := rt.FloatValue(x * (math.Pi / 180))
 	return c.PushingNext1(t.Runtime, y), nil
+}
+
+func random(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	switch c.NArgs() {
+	case 0:
+		return c.PushingNext1(t.Runtime, rt.FloatValue(t.RandomFloat())), nil
+	case 1:
+		upper, err := intArg(t, c, 0)
+		if err != nil {
+			return nil, err
+		}
+		if upper == 0 {
+			return c.PushingNext1(t.Runtime, rt.IntValue(int64(t.NextRandomUint64()))), nil
+		}
+		if upper < 1 {
+			return nil, errors.New("#1 interval is empty")
+		}
+		span := uint64(upper) - 1
+		offset := t.RandomUint64Range(span)
+		return c.PushingNext1(t.Runtime, rt.IntValue(int64(offset+1))), nil
+	case 2:
+		lower, err := intArg(t, c, 0)
+		if err != nil {
+			return nil, err
+		}
+		upper, err := intArg(t, c, 1)
+		if err != nil {
+			return nil, err
+		}
+		if upper < lower {
+			return nil, errors.New("#1 interval is empty")
+		}
+		span := uint64(upper) - uint64(lower)
+		offset := t.RandomUint64Range(span)
+		return c.PushingNext1(t.Runtime, rt.IntValue(int64(offset+uint64(lower)))), nil
+	default:
+		return nil, errors.New("wrong number of arguments")
+	}
+}
+
+func randomseed(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
+	var first, second int64
+	if c.NArgs() == 0 {
+		first = int64(t.NextRandomUint64())
+		second = int64(t.NextRandomUint64())
+	} else {
+		var err error
+		first, err = intArg(t, c, 0)
+		if err != nil {
+			return nil, err
+		}
+		if c.NArgs() >= 2 && !c.Arg(1).IsNil() {
+			second, err = intArg(t, c, 1)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	t.SeedRandom(uint64(first), uint64(second))
+	return c.PushingNext(t.Runtime, rt.IntValue(first), rt.IntValue(second)), nil
 }
 
 func sin(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {

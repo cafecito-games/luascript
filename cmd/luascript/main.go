@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cafecito-games/luascript/internal/code"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -33,14 +34,18 @@ func run(arguments []string) int {
 type options struct {
 	expression     string
 	limits         luascript.Limits
+	seed           uint64
 	reservedGlobal bool
 	strict         bool
+	profile        bool
 	json           bool
 	version        bool
 	casesPath      string
+	moduleRoot     string
+	outputPath     string
 }
 
-var knownCommands = []string{"run", "check", "test", "describe", "help"}
+var knownCommands = []string{"run", "check", "compile", "test", "describe", "help"}
 
 func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	command, arguments, legacy := selectCommand(arguments)
@@ -123,6 +128,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
 		flags.IntVar(&opts.limits.MaxSourceBytes, "max-source-bytes", opts.limits.MaxSourceBytes, "Maximum Lua source size in bytes")
 		flags.BoolVar(&opts.reservedGlobal, "reserved-global", false, "Treat Lua 5.5 'global' as a reserved keyword")
+		flags.StringVar(&opts.moduleRoot, "module-root", "", "Directory root for resolving require() modules")
 	}
 	if command == "run" {
 		flags.BoolVar(&opts.strict, "strict", false, "Reject lossy or unsupported Lua return values")
@@ -130,9 +136,14 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 	if command == "run" || command == "test" {
 		flags.Uint64Var(&opts.limits.MaxExecutionUnits, "max-execution-units", opts.limits.MaxExecutionUnits, "Maximum metered execution units")
 		flags.Uint64Var(&opts.limits.MaxMemoryBytes, "max-memory-bytes", opts.limits.MaxMemoryBytes, "Maximum metered guest allocation in bytes")
+		flags.Uint64Var(&opts.seed, "seed", 0, "PRNG seed for math.random")
+		flags.BoolVar(&opts.profile, "profile", false, "Attribute execution units and allocated memory to Lua source lines")
 	}
 	if command == "test" {
 		flags.StringVar(&opts.casesPath, "cases", "", "Read test cases from a JSON file (or - for stdin)")
+	}
+	if command == "compile" {
+		flags.StringVar(&opts.outputPath, "o", "", "Write compiled binary chunk to output file")
 	}
 	if legacy {
 		flags.BoolVar(&opts.version, "version", false, "Print version information and exit")
@@ -155,7 +166,7 @@ func executeHelp(opts options, flags *flag.FlagSet, report *commandReport, outpu
 	}
 	target := flags.Arg(0)
 	switch target {
-	case "run", "check", "test", "describe", "help":
+	case "run", "check", "compile", "test", "describe", "help":
 		report.Command = target
 		report.Help = renderCommandHelp(target, false)
 		return renderReport(*report, opts.json, 0, output, stderr)
@@ -177,7 +188,7 @@ func renderCommandHelp(command string, legacy bool) string {
 func selectCommand(arguments []string) (command string, remaining []string, legacy bool) {
 	if len(arguments) > 0 {
 		switch arguments[0] {
-		case "run", "check", "test", "describe", "help":
+		case "run", "check", "compile", "test", "describe", "help":
 			return arguments[0], arguments[1:], false
 		}
 	}
@@ -186,7 +197,7 @@ func selectCommand(arguments []string) (command string, remaining []string, lega
 
 func suggestCommand(candidate string) (string, bool) {
 	if candidate == "" || candidate == "-" || strings.HasPrefix(candidate, "-") ||
-		strings.ContainsAny(candidate, "/\\") || strings.HasSuffix(candidate, ".lua") {
+		strings.ContainsAny(candidate, "/\\") || strings.HasSuffix(candidate, ".lua") || strings.HasSuffix(candidate, ".luac") {
 		return "", false
 	}
 	if _, err := os.Stat(candidate); err == nil {
@@ -253,13 +264,16 @@ func usageText(command string, legacy bool) string {
 	if legacy {
 		return "Usage: luascript [flags] <script.lua | ->\n" +
 			"       luascript [flags] -e <source>\n" +
-			"       luascript <run | check | test | describe | help> --help"
+			"       luascript <run | check | compile | test | describe | help> --help"
 	}
 	switch command {
 	case "describe":
 		return "Usage: luascript describe [--json]"
 	case "help":
 		return "Usage: luascript help [command] [--json]"
+	case "compile":
+		return "Usage: luascript compile [flags] <script.lua | -> -o <output.luac>\n" +
+			"       luascript compile [flags] -e <source> -o <output.luac>"
 	case "test":
 		return "Usage: luascript test [flags] <script.lua | -> --cases <cases.json | ->"
 	default:
@@ -381,6 +395,10 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, raw
 			}
 		}
 	}
+	if command == "compile" && opts.outputPath == "" {
+		report.fail("usage", "", errors.New("compile requires -o <output.luac>"))
+		return 2
+	}
 	if command == "test" {
 		if opts.casesPath == "" {
 			report.fail("usage", "", errors.New("test requires --cases <cases.json>"))
@@ -391,23 +409,47 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, raw
 			return 2
 		}
 	}
-	name, source, err := loadSource(input, path, opts.expression, expressionSet, opts.limits.MaxSourceBytes)
+
+	allowBinary := !expressionSet && (command == "run" || command == "test")
+	name, source, isBinary, err := loadInput(input, path, opts.expression, expressionSet, opts.limits.MaxSourceBytes, allowBinary)
 	if err != nil {
 		report.fail("read_source", name, err)
 		return 1
 	}
 	report.Source = &sourceReport{File: name, Bytes: len(source)}
-	chunk, err := luascript.Compile(name, source, luascript.CompileOptions{
-		MaxSourceBytes: opts.limits.MaxSourceBytes,
-		ReservedGlobal: opts.reservedGlobal,
-	})
-	if err != nil {
-		report.fail("compile_error", name, err)
-		return 1
+
+	var chunk *luascript.Chunk
+	if isBinary {
+		chunk, err = luascript.LoadChunk(source)
+		if err != nil {
+			report.fail("invalid_chunk", name, err)
+			return 1
+		}
+	} else {
+		chunk, err = luascript.Compile(name, source, luascript.CompileOptions{
+			MaxSourceBytes: opts.limits.MaxSourceBytes,
+			ReservedGlobal: opts.reservedGlobal,
+		})
+		if err != nil {
+			report.fail("compile_error", name, err)
+			return 1
+		}
 	}
 	switch command {
 	case "check":
+		if opts.moduleRoot != "" {
+			compileOptions := luascript.CompileOptions{
+				MaxSourceBytes: opts.limits.MaxSourceBytes,
+				ReservedGlobal: opts.reservedGlobal,
+			}
+			if failCode, failFile, checkErr := checkModuleRoot(opts.moduleRoot, compileOptions); checkErr != nil {
+				report.fail(failCode, failFile, checkErr)
+				return 1
+			}
+		}
 		return 0
+	case "compile":
+		return executeCompile(chunk, opts, report)
 	case "test":
 		return executeTests(input, opts, chunk, report)
 	default:
@@ -415,18 +457,50 @@ func execute(command string, opts options, flags *flag.FlagSet, legacy bool, raw
 	}
 }
 
+func executeCompile(chunk *luascript.Chunk, opts options, report *commandReport) int {
+	encoded, err := chunk.MarshalBinary()
+	if err != nil {
+		report.fail("compile_error", chunk.Name(), err)
+		return 1
+	}
+	if err := os.WriteFile(opts.outputPath, encoded, 0o644); err != nil {
+		report.fail("write_output", opts.outputPath, err)
+		return 1
+	}
+	report.Output = &sourceReport{File: opts.outputPath, Bytes: len(encoded)}
+	return 0
+}
+
 func executeRun(chunk *luascript.Chunk, opts options, report *commandReport) int {
+	vmOptions := luascript.VMOptions{Limits: opts.limits}
+	if opts.moduleRoot != "" {
+		resolver, err := newDirModuleResolver(opts.moduleRoot, luascript.CompileOptions{
+			MaxSourceBytes: opts.limits.MaxSourceBytes,
+			ReservedGlobal: opts.reservedGlobal,
+		})
+		if err != nil {
+			report.fail("read_source", opts.moduleRoot, err)
+			return 1
+		}
+		vmOptions.ModuleLoader = resolver.load
+	}
 	newVM := luascript.NewVM
 	if opts.strict {
 		newVM = luascript.NewStrictVM
 	}
-	instance, err := newVM(luascript.VMOptions{Limits: opts.limits})
+	instance, err := newVM(vmOptions)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1
 	}
-	result, err := instance.Eval(chunk, luascript.CallOptions{})
+	result, err := instance.Eval(chunk, luascript.CallOptions{
+		RandomSeed: opts.seed,
+		Profile:    opts.profile,
+	})
+	seed := result.RandomSeed
+	report.Seed = &seed
 	report.Usage = usageReport(result.Usage)
+	report.Profile = profileReport(result.Profile)
 	if err != nil {
 		report.fail("runtime_error", chunk.Name(), err)
 		return 1
@@ -448,27 +522,72 @@ func printVersion(output io.Writer) {
 	_, _ = fmt.Fprintf(output, "luascript %s (commit %s, built %s)\n", version, commit, date)
 }
 
-func loadSource(input io.Reader, path, expression string, expressionSet bool, limit int) (string, []byte, error) {
+func loadInput(input io.Reader, path, expression string, expressionSet bool, sourceLimit int, allowBinary bool) (string, []byte, bool, error) {
 	if expressionSet {
-		if len(expression) > limit {
-			return "<expr>", nil, sourceTooLarge(limit)
+		if len(expression) > sourceLimit {
+			return "<expr>", nil, false, sourceTooLarge(sourceLimit)
 		}
-		return "<expr>", []byte(expression), nil
+		return "<expr>", []byte(expression), false, nil
 	}
 	if path == "-" {
-		source, err := readSource(input, limit)
-		return "<stdin>", source, err
+		data, isBinary, err := readInput(input, sourceLimit, allowBinary)
+		return "<stdin>", data, isBinary, err
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return path, nil, err
+		return path, nil, false, err
 	}
 	defer func() { _ = file.Close() }()
-	source, err := readSource(file, limit)
-	return path, source, err
+	data, isBinary, err := readInput(file, sourceLimit, allowBinary)
+	return path, data, isBinary, err
+}
+
+func readInput(input io.Reader, sourceLimit int, allowBinary bool) ([]byte, bool, error) {
+	if !allowBinary {
+		source, err := readSource(input, sourceLimit)
+		return source, false, err
+	}
+	var prefix [4]byte
+	n, err := io.ReadFull(input, prefix[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, false, err
+	}
+	if n == len(code.BinaryMagic) && bytes.Equal(prefix[:], code.BinaryMagic[:]) {
+		restLimit := luascript.DefaultMaxChunkBytes - n
+		rest, err := readBounded(input, restLimit, func() error {
+			return fmt.Errorf("%w: chunk exceeds %d bytes", luascript.ErrInvalidChunk, luascript.DefaultMaxChunkBytes)
+		})
+		if err != nil {
+			return nil, true, err
+		}
+		combined := make([]byte, n+len(rest))
+		copy(combined, prefix[:n])
+		copy(combined[n:], rest)
+		return combined, true, nil
+	}
+	if n > sourceLimit {
+		return nil, false, sourceTooLarge(sourceLimit)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return append([]byte(nil), prefix[:n]...), false, nil
+	}
+	rest, err := readSource(input, sourceLimit-n)
+	if err != nil {
+		return nil, false, err
+	}
+	combined := make([]byte, n+len(rest))
+	copy(combined, prefix[:n])
+	copy(combined[n:], rest)
+	return combined, false, nil
 }
 
 func readSource(input io.Reader, limit int) ([]byte, error) {
+	return readBounded(input, limit, func() error {
+		return sourceTooLarge(limit)
+	})
+}
+
+func readBounded(input io.Reader, limit int, onTooLarge func() error) ([]byte, error) {
 	reader := &io.LimitedReader{R: input, N: int64(limit)}
 	source, err := io.ReadAll(reader)
 	if err != nil || reader.N > 0 {
@@ -478,7 +597,7 @@ func readSource(input io.Reader, limit int) ([]byte, error) {
 	var probe [1]byte
 	n, err := io.ReadFull(input, probe[:])
 	if n != 0 {
-		return nil, sourceTooLarge(limit)
+		return nil, onTooLarge()
 	}
 	if err == io.EOF {
 		err = nil

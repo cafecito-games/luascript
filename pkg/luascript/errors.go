@@ -24,6 +24,20 @@ var (
 	ErrNestingTooDeep = errors.New("luascript: value nesting depth exceeded")
 	// ErrUnsupportedValue is returned when strict marshaling cannot represent a Lua value without loss.
 	ErrUnsupportedValue = errors.New("luascript: unsupported Lua value")
+	// ErrCanceled is returned when execution is stopped because the call's
+	// context.Context was canceled or exceeded its deadline.
+	// The returned error wraps both ErrCanceled and context.Cause(ctx).
+	ErrCanceled = errors.New("luascript: execution canceled")
+	// ErrInvalidChunk is returned when serialized chunk bytes are malformed, corrupt, exceed caps, or fail bytecode verification.
+	ErrInvalidChunk = errors.New("luascript: invalid serialized chunk")
+	// ErrUnsupportedChunkVersion is returned when serialized chunk bytes were produced by an incompatible format or compiler version.
+	ErrUnsupportedChunkVersion = errors.New("luascript: unsupported serialized chunk version")
+	// ErrVMSuspended is returned when Eval, Call, StartEval, or StartCall is invoked
+	// on a VM that currently owns an active Suspended computation.
+	ErrVMSuspended = errors.New("luascript: VM has an active suspended call")
+	// ErrSuspendedClosed is returned when Resume is called on a Suspended handle that
+	// has already completed, failed, been discarded, or been invalidated by VM.Reset.
+	ErrSuspendedClosed = errors.New("luascript: suspended call is no longer active")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.
@@ -72,6 +86,40 @@ func (panicErr *PanicError) Error() string {
 	return fmt.Sprintf("luascript: host callback panic: %v", panicErr.Value)
 }
 
+// LimitError reports a quota breach along with the Lua source location where
+// execution stopped. It unwraps to ErrExecutionLimitExceeded or ErrMemoryLimitExceeded.
+type LimitError struct {
+	// Err is the underlying sentinel error (ErrExecutionLimitExceeded or ErrMemoryLimitExceeded).
+	Err error
+	// Detail describes the quota threshold that was exceeded.
+	Detail string
+	// ChunkName is the short Lua source name where execution stopped, if known.
+	ChunkName string
+	// Function is the Lua function name where execution stopped, if known.
+	Function string
+	// Line is the 1-based Lua source line where execution stopped, or 0 if unknown.
+	Line int
+	// Traceback is the bounded Lua call stack captured when execution stopped.
+	Traceback string
+}
+
+func (limitErr *LimitError) Unwrap() error {
+	return limitErr.Err
+}
+
+func (limitErr *LimitError) Error() string {
+	if limitErr.ChunkName != "" && limitErr.Line > 0 {
+		if limitErr.Detail != "" {
+			return fmt.Sprintf("%s at %s:%d: %s", limitErr.Err.Error(), limitErr.ChunkName, limitErr.Line, limitErr.Detail)
+		}
+		return fmt.Sprintf("%s at %s:%d", limitErr.Err.Error(), limitErr.ChunkName, limitErr.Line)
+	}
+	if limitErr.Detail != "" {
+		return fmt.Sprintf("%s: %s", limitErr.Err.Error(), limitErr.Detail)
+	}
+	return limitErr.Err.Error()
+}
+
 // HostArgumentError reports a Lua argument that could not cross the strict host callback boundary.
 type HostArgumentError struct {
 	// Function is the registered host callback name.
@@ -110,4 +158,22 @@ func (wrapped *wrappedRuntimeError) Error() string {
 
 func (wrapped *wrappedRuntimeError) Unwrap() []error {
 	return []error{wrapped.runtime, wrapped.cause}
+}
+
+type canceledError struct {
+	cause error
+}
+
+func (canceled *canceledError) Error() string {
+	if canceled.cause == nil {
+		return ErrCanceled.Error()
+	}
+	return fmt.Sprintf("%s: %v", ErrCanceled.Error(), canceled.cause)
+}
+
+func (canceled *canceledError) Unwrap() []error {
+	if canceled.cause == nil {
+		return []error{ErrCanceled}
+	}
+	return []error{ErrCanceled, canceled.cause}
 }

@@ -15,9 +15,10 @@ const maxRegCount = 256
 // operand of every opcode is within them, every constant an opcode names is
 // in the constant table, every jump lands inside the code on an opcode (not
 // on one of the operand words that list a call's arguments), and execution
-// cannot run past the end of the code, whichever way it goes.  Without
-// quotas, the run loop relies on this to access registers, opcodes and
-// constants without checking their index (luacont_access_noquotas.go).
+// cannot run past the end of the code, whichever way it goes. When unchecked
+// bytecode execution is enabled, the run loop relies on this to access
+// registers, opcodes, and constants without bounds checks
+// (luacont_access_unchecked.go).
 //
 // Code produced by the compiler should always pass; code loaded from a binary
 // chunk cannot be trusted to.
@@ -29,6 +30,8 @@ func (c *Code) verify() error {
 		return fmt.Errorf("invalid upvalue count %d", c.UpvalueCount)
 	case len(c.UpNames) != int(c.UpvalueCount):
 		return fmt.Errorf("%d upvalue names for %d upvalues", len(c.UpNames), c.UpvalueCount)
+	case len(c.lines) != 0 && len(c.lines) != len(c.code):
+		return fmt.Errorf("line table length %d does not match code length %d", len(c.lines), len(c.code))
 	}
 	// The frame fills the entry loads before running anything; r0 holds the
 	// continuation.
@@ -338,4 +341,118 @@ func (c *Code) verifyRegisters(regs ...code.Reg) error {
 		}
 	}
 	return nil
+}
+
+// verifyClosureAcyclicity runs a 3-color DFS over the constant table following
+// OpClosureK references to reject cyclic function definitions.
+func verifyClosureAcyclicity(constants []Value) error {
+	const (
+		unvisited uint8 = 0
+		visiting  uint8 = 1
+		visited   uint8 = 2
+	)
+	state := make([]uint8, len(constants))
+	var visit func(idx int) error
+	visit = func(idx int) error {
+		switch state[idx] {
+		case visiting:
+			return fmt.Errorf("cyclic closure reference at constant K%d", idx)
+		case visited:
+			return nil
+		}
+		c, ok := constants[idx].TryCode()
+		if !ok || c == nil {
+			state[idx] = visited
+			return nil
+		}
+		state[idx] = visiting
+		for pc := 0; pc < len(c.code); pc++ {
+			op := c.code[pc]
+			if n := callArgCount(op); n > 0 {
+				pc += code.ArgWordCount(n)
+				continue
+			}
+			if !op.HasType1() && op.TypePfx() == code.Type3Pfx && op.GetY() == code.OpClosureK {
+				target := int(op.GetKIndex())
+				if target >= len(constants) {
+					return fmt.Errorf("closure constant K%d outside the constant table (%d constants)", target, len(constants))
+				}
+				if err := visit(target); err != nil {
+					return err
+				}
+			}
+		}
+		state[idx] = visited
+		return nil
+	}
+	for i := range constants {
+		if state[i] == unvisited {
+			if err := visit(i); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// VerifyUnit validates all function spans, constants, closure DAG acyclicity,
+// and bytecode invariants of unit without allocating a full Runtime.
+func VerifyUnit(unit *code.Unit) error {
+	if unit == nil {
+		return fmt.Errorf("code unit is nil")
+	}
+	if len(unit.Constants) == 0 {
+		return fmt.Errorf("code unit has no constants")
+	}
+	constants := make([]Value, len(unit.Constants))
+	for i, ck := range unit.Constants {
+		switch k := ck.(type) {
+		case code.Int:
+			constants[i] = IntValue(int64(k))
+		case code.Float:
+			constants[i] = FloatValue(float64(k))
+		case code.String:
+			constants[i] = StringValue(string(k))
+		case code.Bool:
+			constants[i] = BoolValue(bool(k))
+		case code.NilType:
+			// NilValue is the zero value.
+		case code.Code:
+			if k.StartOffset > k.EndOffset || k.EndOffset > uint(len(unit.Code)) {
+				return fmt.Errorf("function %s has out-of-range code offsets [%d:%d] (code len %d)", k.Name, k.StartOffset, k.EndOffset, len(unit.Code))
+			}
+			var lines []int32
+			if unit.Lines != nil {
+				if k.EndOffset > uint(len(unit.Lines)) {
+					return fmt.Errorf("function %s has out-of-range line offsets [%d:%d] (lines len %d)", k.Name, k.StartOffset, k.EndOffset, len(unit.Lines))
+				}
+				lines = unit.Lines[k.StartOffset:k.EndOffset]
+			}
+			constants[i] = CodeValue(&Code{
+				source:       unit.Source,
+				name:         k.Name,
+				code:         unit.Code[k.StartOffset:k.EndOffset],
+				lines:        lines,
+				consts:       constants,
+				UpvalueCount: k.UpvalueCount,
+				UpNames:      k.UpNames,
+				RegCount:     k.RegCount,
+				entryLoads:   k.EntryLoads,
+			})
+		default:
+			return fmt.Errorf("unsupported constant type at K%d", i)
+		}
+	}
+	mainCode, ok := constants[0].TryCode()
+	if !ok || mainCode == nil {
+		return fmt.Errorf("code unit constant 0 is not code")
+	}
+	for _, ck := range constants {
+		if c, ok := ck.TryCode(); ok {
+			if err := c.verify(); err != nil {
+				return fmt.Errorf("function %s is invalid: %w", c.name, err)
+			}
+		}
+	}
+	return verifyClosureAcyclicity(constants)
 }

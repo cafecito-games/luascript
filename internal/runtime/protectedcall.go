@@ -183,8 +183,11 @@ func (p *protectedCall) DebugInfo() *DebugInfo {
 // code if no protected call comes first.
 func protectedCallFor(c Cont) *protectedCall {
 	for c = c.Next(); c != nil; c = c.Next() {
-		if p, ok := c.(*protectedCall); ok {
-			return p
+		switch x := c.(type) {
+		case *protectedCall:
+			return x
+		case *coroutineEndCont, *resumeCont:
+			return nil
 		}
 	}
 	return nil
@@ -213,6 +216,8 @@ func (t *Thread) messageHandlerFor(c Cont) (handler Callable, handlerDepth int) 
 			return contextHandler, handlerDepth
 		case *protectedCall:
 			return x.handler, handlerDepth
+		case *coroutineEndCont, *resumeCont:
+			return nil, handlerDepth
 		case *messageHandlerCont:
 			// What a call of a message handler returns to.
 			handlerDepth++

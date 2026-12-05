@@ -1,0 +1,16 @@
+github.com/Shopify/go-lua v0.0.0-20261007132305-3f823f845ff9 h1:nDnaOSOdmx0wvtPUH1SwGxqQO3FWXhdCRoShE3ctwPc=
+github.com/Shopify/go-lua v0.0.0-20261007132305-3f823f845ff9/go.mod h1:M4CxjVc/1Nwka5atBv7G/sb7Ac2BDe3+FxbiT9iVNIQ=
+github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
+github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+github.com/folbricht/glua v1.1.0 h1:iL+6660kl0zETJRz0KlLH2InMuYmhsckSaPHC9z5XXU=
+github.com/folbricht/glua v1.1.0/go.mod h1:qPmx7N9nIwG1mqQaBjLFVynDi0Y3vrmtdQuvTFEXdeg=
+github.com/mmcdole/lunar v0.1.3 h1:eU4ODL71xIOku0a5RIqQKWjuKpiC1IqLFDZwls7VEWs=
+github.com/mmcdole/lunar v0.1.3/go.mod h1:O/yHHeSilHCFq5vgB2V+heKEvs2j20gsdm+dfIWPoIs=
+github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
+github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
+github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
+github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA=
+github.com/yuin/gopher-lua v1.1.2/go.mod h1:7aRmXIWl37SqRf0koeyylBEzJ+aPt8A+mmkQ4f1ntR8=
+gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
+gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=

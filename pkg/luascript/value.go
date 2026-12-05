@@ -1,6 +1,7 @@
 package luascript
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,7 +38,10 @@ const (
 	KindList
 	// KindFunc represents a Go HostFunc wrapped for Lua calls.
 	KindFunc
-	// KindUnsupported represents a Lua value (such as a Lua function or userdata)
+	// KindHandle represents an opaque host object with an explicit method set
+	// and deterministic identity.
+	KindHandle
+	// KindUnsupported represents a Lua value (such as a Lua function or non-handle userdata)
 	// that has no detached Go representation. Only non-strict VMs produce
 	// KindUnsupported; strict VMs reject such values with ErrUnsupportedValue.
 	// Call Value.UnsupportedType to retrieve the original Lua type name.
@@ -63,6 +67,8 @@ func (kind ValueKind) String() string {
 		return "table"
 	case KindFunc:
 		return "function"
+	case KindHandle:
+		return "handle"
 	case KindUnsupported:
 		return "unsupported"
 	default:
@@ -139,6 +145,30 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 	call.internal.ChargeMemory(bytes)
 }
 
+// Context returns the context.Context associated with the active VM call,
+// or context.Background() if none was provided or the HostCall has expired.
+func (call *HostCall) Context() context.Context {
+	if call == nil {
+		return context.Background()
+	}
+	return call.internal.Context()
+}
+
+// Renew resets the active execution-unit and memory budget counters for the
+// current call to zero, giving subsequent work after a real host wait a fresh
+// budget against the VM's Limits. Cumulative Usage reported in EvalResult still
+// reflects total resources consumed across all renewals.
+//
+// Callers should only invoke Renew after a genuine wait or yield point; calling
+// Renew in a tight loop allows a script to execute without bound until its
+// context.Context is canceled. Calling Renew on an expired HostCall is a no-op.
+func (call *HostCall) Renew() {
+	if call == nil {
+		return
+	}
+	call.internal.Renew()
+}
+
 // HostFunc is a Go function callable from Lua scripts inside a bounded VM.
 // Errors returned by a HostFunc preserve their Go error identity (for errors.Is
 // and errors.As) when uncaught by Lua, and are also recorded in
@@ -172,8 +202,8 @@ type funcData struct {
 // mutable Lua state can leak across executions.
 //
 // Value is comparable with == and safe to use as a Go map key for all ValueKind
-// values: primitives compare by value, while non-empty tables, lists, and
-// functions compare by identity.
+// values: primitives compare by value, while non-empty tables, lists, functions,
+// and handles compare by identity (even if a handle wraps a non-comparable Go value).
 type Value struct {
 	kind   ValueKind
 	frozen bool
@@ -336,6 +366,10 @@ func (value Value) marshalsAsNil() bool {
 		data, _ := value.ref.(*funcData)
 		return data == nil || data.callback == nil
 	}
+	if value.kind == KindHandle {
+		data, _ := value.ref.(*handleData)
+		return data == nil || data.handleType == nil
+	}
 	return false
 }
 
@@ -417,6 +451,10 @@ type valueBridge struct {
 	results             []Value
 	pendingGlobals      map[string]Value
 	pendingArguments    []Value
+	handleMetatables    map[*HandleType]*rt.Table
+	handleByValue       map[handleIdentityKey]*rt.UserData
+	handleByData        map[*handleData]*rt.UserData
+	readOnlyNewIndex    *rt.GoFunction
 	skipBaseFn          func(name string) bool
 	buildGlobalsFn      func(env *rt.Table) error
 	buildArgumentsFn    func(buffer []rt.Value) ([]rt.Value, error)
@@ -549,116 +587,120 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		if data == nil || data.callback == nil {
 			return rt.NilValue, nil
 		}
-		callback := data.callback
-		functionName := value.text
-		goFunction := bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-			var hostCall HostCall
-			defer func() {
-				hostCall.internal.Invalidate()
-				if recovered := recover(); recovered != nil {
-					bridge.machine.CaptureUsage()
-					if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
-						panic(recovered)
-					}
-					if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
-						panic(recovered)
-					}
-					panic(&vm.PanicError{
-						Value: recovered,
-						Stack: debug.Stack(),
-					})
-				}
-			}()
-			rawArgs := continuation.Etc()
-			var goArgs []Value
-			var argsMem uint64
-			if len(rawArgs) > 0 {
-				thread.RequireCPU(uint64(len(rawArgs)))
-				argsMem = thread.RequireArrSize(unsafe.Sizeof(Value{}), len(rawArgs))
-				goArgs = make([]Value, len(rawArgs))
-				decoder := newValueDecoder(thread.Runtime, bridge.strict)
-				for index, rawArg := range rawArgs {
-					converted, err := decoder.convert(rawArg, 0)
-					if err != nil {
-						thread.ReleaseMem(argsMem)
-						if bridge.strict {
-							caught := isInsideProtectedCall(continuation)
-							argErr := &HostArgumentError{
-								Function: functionName,
-								Index:    index + 1,
-								Err:      err,
-								Caught:   caught,
-							}
-							if bridge.argumentError == nil {
-								bridge.argumentError = argErr
-								if !caught {
-									bridge.machine.MarkPendingArgError()
-								}
-							} else if bridge.secondArgumentError == nil {
-								bridge.secondArgumentError = argErr
-							}
-						}
-						return nil, err
-					}
-					goArgs[index] = converted
-				}
-			}
-			hostCall = HostCall{
-				internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-				args:     goArgs,
-			}
-			results, err := callback(&hostCall)
+		return rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback)), nil
+	case KindHandle:
+		return bridge.handleToRuntimeValue(value)
+	case KindUnsupported:
+		return rt.NilValue, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
+	default:
+		return rt.NilValue, fmt.Errorf("unsupported value kind: %v", value.kind)
+	}
+}
+
+func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostFunc) *rt.GoFunction {
+	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		var hostCall HostCall
+		defer func() {
 			hostCall.internal.Invalidate()
-			if argsMem > 0 {
-				thread.ReleaseMem(argsMem)
+			if recovered := recover(); recovered != nil {
+				bridge.machine.CaptureUsage()
+				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+					panic(recovered)
+				}
+				if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+					panic(recovered)
+				}
+				panic(&vm.PanicError{
+					Value: recovered,
+					Stack: debug.Stack(),
+				})
 			}
+		}()
+		rawArgs := continuation.Etc()
+		var goArgs []Value
+		var argsMem uint64
+		if len(rawArgs) > 0 {
+			thread.RequireCPU(uint64(len(rawArgs)))
+			argsMem = thread.RequireArrSize(unsafe.Sizeof(Value{}), len(rawArgs))
+			goArgs = make([]Value, len(rawArgs))
+			decoder := newValueDecoder(thread.Runtime, bridge.strict)
+			for index, rawArg := range rawArgs {
+				converted, err := decoder.convert(rawArg, 0)
+				if err != nil {
+					thread.ReleaseMem(argsMem)
+					if bridge.strict {
+						caught := isInsideProtectedCall(continuation)
+						argErr := &HostArgumentError{
+							Function: functionName,
+							Index:    index + 1,
+							Err:      err,
+							Caught:   caught,
+						}
+						if bridge.argumentError == nil {
+							bridge.argumentError = argErr
+							if !caught {
+								bridge.machine.MarkPendingArgError()
+							}
+						} else if bridge.secondArgumentError == nil {
+							bridge.secondArgumentError = argErr
+						}
+					}
+					return nil, err
+				}
+				goArgs[index] = converted
+			}
+		}
+		hostCall = HostCall{
+			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
+			args:     goArgs,
+		}
+		results, err := callback(&hostCall)
+		hostCall.internal.Invalidate()
+		if argsMem > 0 {
+			thread.ReleaseMem(argsMem)
+		}
+		thread.CheckCanceledSync()
+		if err != nil {
+			thread.RequireMem(uint64(unsafe.Sizeof(err)))
+			bridge.callbackErrors = append(bridge.callbackErrors, err)
+			if !isInsideProtectedCall(continuation) {
+				bridge.machine.MarkPendingReturnError(err)
+			}
+			return nil, err
+		}
+		switch len(results) {
+		case 0:
+			return continuation.Next(), nil
+		case 1:
+			converted, err := bridge.toRuntimeValue(results[0], 0, false)
 			if err != nil {
-				thread.RequireMem(uint64(unsafe.Sizeof(err)))
-				bridge.callbackErrors = append(bridge.callbackErrors, err)
-				if !isInsideProtectedCall(continuation) {
+				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
 					bridge.machine.MarkPendingReturnError(err)
 				}
 				return nil, err
 			}
-			switch len(results) {
-			case 0:
-				return continuation.Next(), nil
-			case 1:
-				converted, err := bridge.toRuntimeValue(results[0], 0, false)
+			return continuation.PushingNext1(thread.Runtime, converted), nil
+		default:
+			var rawBuffer [4]rt.Value
+			rawResults := rawBuffer[:0]
+			if len(results) > len(rawBuffer) {
+				rawResults = make([]rt.Value, 0, len(results))
+			}
+			for _, resultValue := range results {
+				converted, err := bridge.toRuntimeValue(resultValue, 0, false)
 				if err != nil {
 					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
 						bridge.machine.MarkPendingReturnError(err)
 					}
 					return nil, err
 				}
-				return continuation.PushingNext1(thread.Runtime, converted), nil
-			default:
-				var rawBuffer [4]rt.Value
-				rawResults := rawBuffer[:0]
-				if len(results) > len(rawBuffer) {
-					rawResults = make([]rt.Value, 0, len(results))
-				}
-				for _, resultValue := range results {
-					converted, err := bridge.toRuntimeValue(resultValue, 0, false)
-					if err != nil {
-						if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
-							bridge.machine.MarkPendingReturnError(err)
-						}
-						return nil, err
-					}
-					rawResults = append(rawResults, converted)
-				}
-				next := continuation.Next()
-				next.PushEtc(thread.Runtime, rawResults)
-				return next, nil
+				rawResults = append(rawResults, converted)
 			}
-		})
-		return rt.FunctionValue(goFunction), nil
-	case KindUnsupported:
-		return rt.NilValue, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
-	default:
-		return rt.NilValue, fmt.Errorf("unsupported value kind: %v", value.kind)
-	}
+			next := continuation.Next()
+			next.PushEtc(thread.Runtime, rawResults)
+			return next, nil
+		}
+	})
 }
 
 const (
@@ -735,6 +777,20 @@ func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 			return decoder.strictTable(table, depth)
 		}
 		return decoder.looseTable(table, depth)
+	case rt.UserDataType:
+		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
+			return Value{
+				kind:   KindHandle,
+				frozen: true,
+				text:   payload.data.handleType.name,
+				ref:    payload.data,
+			}, nil
+		}
+		typeName := value.TypeName()
+		if decoder.strict {
+			return Value{}, fmt.Errorf("%w: %s", ErrUnsupportedValue, typeName)
+		}
+		return Value{kind: KindUnsupported, text: typeName}, nil
 	default:
 		typeName := value.TypeName()
 		if decoder.strict {

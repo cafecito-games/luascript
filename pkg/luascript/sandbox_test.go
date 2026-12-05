@@ -12,12 +12,11 @@ import (
 func TestSandboxOmitsDangerousGlobalsAndFunctions(t *testing.T) {
 	source := []byte(`
 		local forbidden = {
-			io, os, package, require, debug, golib, runtime, coroutine,
+			io, os, package, require, debug, golib, runtime,
 			collectgarbage, dofile, loadfile, load, print, warn,
-			math.random, math.randomseed,
 			string.dump, string.pack, string.unpack, string.packsize,
 		}
-		for i = 1, 20 do
+		for i = 1, 17 do
 			if forbidden[i] ~= nil then
 				error("forbidden global present at index " .. tostring(i))
 			end
@@ -43,6 +42,8 @@ func TestFrozenStdlibAndHostTablesCannotBeMutated(t *testing.T) {
 	require.NoError(t, err)
 
 	mutations := []string{
+		`coroutine.create = nil`,
+		`rawset(coroutine, "hacked", 1)`,
 		`math.abs = function() return 0 end`,
 		`table.insert = nil`,
 		`string.sub = nil`,

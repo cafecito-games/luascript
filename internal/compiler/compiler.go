@@ -37,9 +37,11 @@ func (compileErr *Error) Error() string {
 
 // Unit represents an immutable compiled Lua chunk ready to be loaded into a VM.
 type Unit struct {
-	Name       string
-	SourceSize int
-	Code       *code.Unit
+	Name           string
+	SourceSize     int
+	Code           *code.Unit
+	FromBinary     bool
+	ReservedGlobal bool
 }
 
 // Options configures Lua source compilation.
@@ -80,9 +82,10 @@ func Compile(name string, source []byte, options Options) (compiled *Unit, err e
 	}
 
 	return &Unit{
-		Name:       name,
-		SourceSize: len(source),
-		Code:       codeUnit,
+		Name:           name,
+		SourceSize:     len(source),
+		Code:           codeUnit,
+		ReservedGlobal: options.ReservedGlobal,
 	}, nil
 }
 

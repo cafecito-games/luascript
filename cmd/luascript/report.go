@@ -7,24 +7,28 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"text/tabwriter"
 	"unicode/utf8"
 
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
 type commandReport struct {
-	SchemaVersion int             `json:"schema_version"`
-	Command       string          `json:"command"`
-	OK            bool            `json:"ok"`
-	Help          string          `json:"help,omitempty"`
-	Version       *versionReport  `json:"version,omitempty"`
-	Source        *sourceReport   `json:"source,omitempty"`
-	Limits        *limitReport    `json:"limits,omitempty"`
-	Usage         *resourceUsage  `json:"usage,omitempty"`
-	Returns       *[]encodedValue `json:"returns,omitempty"`
-	Diagnostics   []diagnostic    `json:"diagnostics,omitempty"`
-	Cases         []caseReport    `json:"cases,omitempty"`
-	Capabilities  *capabilities   `json:"capabilities,omitempty"`
+	SchemaVersion int                  `json:"schema_version"`
+	Command       string               `json:"command"`
+	OK            bool                 `json:"ok"`
+	Help          string               `json:"help,omitempty"`
+	Version       *versionReport       `json:"version,omitempty"`
+	Source        *sourceReport        `json:"source,omitempty"`
+	Output        *sourceReport        `json:"output,omitempty"`
+	Limits        *limitReport         `json:"limits,omitempty"`
+	Seed          *uint64              `json:"seed,omitempty"`
+	Usage         *resourceUsage       `json:"usage,omitempty"`
+	Profile       []profileEntryReport `json:"profile,omitempty"`
+	Returns       *[]encodedValue      `json:"returns,omitempty"`
+	Diagnostics   []diagnostic         `json:"diagnostics,omitempty"`
+	Cases         []caseReport         `json:"cases,omitempty"`
+	Capabilities  *capabilities        `json:"capabilities,omitempty"`
 
 	plainValues []luascript.Value
 }
@@ -63,6 +67,48 @@ func usageReport(usage luascript.Usage) *resourceUsage {
 	return &resourceUsage{ExecutionUnits: usage.ExecutionUnits, MemoryBytes: usage.MemoryBytes}
 }
 
+type profileEntryReport struct {
+	Source         string `json:"source"`
+	Function       string `json:"function"`
+	Line           int    `json:"line"`
+	ExecutionUnits uint64 `json:"execution_units"`
+	MemoryBytes    uint64 `json:"memory_bytes"`
+}
+
+func profileReport(entries []luascript.ProfileEntry) []profileEntryReport {
+	if len(entries) == 0 {
+		return nil
+	}
+	report := make([]profileEntryReport, len(entries))
+	for i, entry := range entries {
+		report[i] = profileEntryReport{
+			Source:         entry.Source,
+			Function:       entry.Function,
+			Line:           entry.Line,
+			ExecutionUnits: entry.ExecutionUnits,
+			MemoryBytes:    entry.MemoryBytes,
+		}
+	}
+	return report
+}
+
+func writeProfileTable(output io.Writer, entries []profileEntryReport, indent string) error {
+	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
+	if _, err := fmt.Fprintf(writer, "%sSOURCE:LINE\tFUNCTION\tEXEC_UNITS\tMEM_BYTES\n", indent); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		location := entry.Source
+		if entry.Line > 0 {
+			location = fmt.Sprintf("%s:%d", entry.Source, entry.Line)
+		}
+		if _, err := fmt.Fprintf(writer, "%s%s\t%s\t%d\t%d\n", indent, location, entry.Function, entry.ExecutionUnits, entry.MemoryBytes); err != nil {
+			return err
+		}
+	}
+	return writer.Flush()
+}
+
 type diagnostic struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
@@ -85,6 +131,7 @@ func errorDiagnostic(code, file string, err error) diagnostic {
 	primary := primaryError(err)
 	entry := diagnostic{Code: errorCode(primary, code), File: file, Message: primary.Error()}
 	var compileErr *luascript.CompileError
+	var limitErr *luascript.LimitError
 	var runtimeErr *luascript.RuntimeError
 	switch {
 	case errors.As(primary, &compileErr):
@@ -92,6 +139,12 @@ func errorDiagnostic(code, file string, err error) diagnostic {
 		entry.Line = compileErr.Line
 		entry.Column = compileErr.Column
 		entry.Message = compileErr.Message
+	case errors.As(primary, &limitErr):
+		if limitErr.ChunkName != "" {
+			entry.File = limitErr.ChunkName
+		}
+		entry.Line = limitErr.Line
+		entry.Traceback = limitErr.Traceback
 	case errors.As(primary, &runtimeErr):
 		entry.Message = runtimeErr.Message
 		entry.Traceback = runtimeErr.Traceback
@@ -127,6 +180,10 @@ func errorCode(err error, fallback string) string {
 		return "nesting_too_deep"
 	case errors.Is(err, luascript.ErrUnsupportedValue):
 		return "unsupported_value"
+	case errors.Is(err, luascript.ErrInvalidChunk):
+		return "invalid_chunk"
+	case errors.Is(err, luascript.ErrUnsupportedChunkVersion):
+		return "unsupported_chunk_version"
 	default:
 		return fallback
 	}
@@ -180,9 +237,19 @@ func (report commandReport) writeText(output, stderr io.Writer) error {
 				return err
 			}
 		}
+		if len(result.Profile) > 0 {
+			if err := writeProfileTable(output, result.Profile, "  "); err != nil {
+				return err
+			}
+		}
 	}
 	for _, value := range report.plainValues {
 		if _, err := fmt.Fprintln(output, textValue(value)); err != nil {
+			return err
+		}
+	}
+	if len(report.Profile) > 0 {
+		if err := writeProfileTable(output, report.Profile, ""); err != nil {
 			return err
 		}
 	}
@@ -203,6 +270,9 @@ func textValue(value luascript.Value) any {
 	case luascript.KindString:
 		item, _ := value.AsString()
 		return item
+	case luascript.KindHandle:
+		handle, _ := value.AsHandle()
+		return fmt.Sprintf("handle(%s)", handle.Type)
 	case luascript.KindUnsupported:
 		if luaType, ok := value.UnsupportedType(); ok && luaType != "" {
 			return luaType
@@ -277,6 +347,13 @@ func encodeValue(value luascript.Value) (encodedValue, error) {
 			entries[key] = entry
 		}
 		item.Value = entries
+	case luascript.KindHandle:
+		handle, _ := value.AsHandle()
+		if ref, ok := handle.Value.(fixtureHandleRef); ok {
+			item.Value = map[string]string{"type": ref.Type, "id": ref.ID}
+		} else {
+			item.Value = map[string]string{"type": handle.Type}
+		}
 	default:
 		return encodedValue{}, fmt.Errorf("%w: %s", luascript.ErrUnsupportedValue, value.Kind())
 	}

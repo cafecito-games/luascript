@@ -1,6 +1,7 @@
 package luascript
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -78,24 +79,92 @@ func Compile(name string, source []byte, options CompileOptions) (*Chunk, error)
 	return &Chunk{unit: unit}, nil
 }
 
+// ModuleLoader resolves a module name passed to Lua's require(name) into a
+// precompiled Chunk. Returning an error raises a catchable Lua error.
+type ModuleLoader func(name string) (*Chunk, error)
+
 // VMOptions configures a sandboxed VM instance.
 type VMOptions struct {
 	// Limits specifies the resource limits enforced on execution. Zero uses DefaultLimits.
 	Limits Limits
+	// ModuleLoader enables Lua's require(name) global backed by host-resolved chunks.
+	// When nil, require is not present in the sandbox environment.
+	ModuleLoader ModuleLoader
+	// MaxModules caps distinct modules loaded per call. Zero uses DefaultMaxModules.
+	MaxModules int
+	// MaxRequireDepth caps nested require() recursion depth. Zero uses DefaultMaxRequireDepth.
+	MaxRequireDepth int
+	// UncheckedBytecode opts in to the unchecked bytecode run loop for verified,
+	// in-process compiled chunks. Default is false (bounds-checked hardened mode).
+	// Chunks loaded from binary data always execute in bounds-checked mode.
+	UncheckedBytecode bool
 }
 
-// CallOptions configures optional per-call environment globals.
+// CallOptions configures optional per-call environment globals, cancellation context,
+// PRNG seed, and usage attribution profiling.
 type CallOptions struct {
 	// Globals injects additional host values into the fresh per-call _ENV.
 	Globals map[string]Value
+	// Context optionally bounds the call by time or external cancellation.
+	// A nil Context behaves like context.Background().
+	Context context.Context
+	// RandomSeed seeds the per-call xoshiro256** PRNG used by math.random.
+	// Zero uses the fixed default seed (0), so calls without an explicit seed
+	// still replay identically.
+	RandomSeed uint64
+	// Profile enables opt-in per-line usage attribution without affecting
+	// metered execution units or memory bytes.
+	Profile bool
 }
 
-// EvalResult holds the converted return values and metered resource usage of a VM call.
+// ResumeOptions configures a single resumption slice of a Suspended call.
+type ResumeOptions struct {
+	// Context optionally bounds this resumption slice by time or cancellation.
+	Context context.Context
+	// ExecutionUnits sets the execution-unit budget for this slice.
+	// Zero uses the VM's current Limits.MaxExecutionUnits.
+	ExecutionUnits uint64
+}
+
+// Suspended represents a Lua execution paused at an execution-unit budget boundary.
+// While active, a Suspended handle pins its parent VM; the VM must not be returned
+// to a pool or used for another call until Resume finishes/errors, Discard() is
+// called, or VM.Reset() is called.
+type Suspended struct {
+	vm         *VM
+	generation uint64
+	randomSeed uint64
+	lastUsage  Usage
+}
+
+// ProfileEntry attributes metered execution units and allocated memory to a
+// Lua function and source line.
+type ProfileEntry struct {
+	// Source is the short Lua chunk source name.
+	Source string
+	// Function is the Lua function name (or "<lua function>" for anonymous functions).
+	Function string
+	// Line is the 1-based Lua source line number.
+	Line int
+	// ExecutionUnits is the total execution units attributed to this line.
+	ExecutionUnits uint64
+	// MemoryBytes is the monotonic total guest bytes allocated while executing this line.
+	MemoryBytes uint64
+}
+
+// EvalResult holds the converted return values, effective PRNG seed, metered resource usage,
+// and optional usage profile of a VM call.
 type EvalResult struct {
 	// Values holds the decoded return values from the executed Lua chunk or function.
 	Values []Value
 	// Usage reports the metered execution units and memory consumed by the run.
 	Usage Usage
+	// RandomSeed reports the initial PRNG seed used for this call so the run can
+	// be replayed with CallOptions{RandomSeed: result.RandomSeed}.
+	RandomSeed uint64
+	// Profile contains deterministically sorted per-line usage attribution entries
+	// when CallOptions.Profile is true, or nil when profiling is disabled.
+	Profile []ProfileEntry
 	// CallbackErrors records errors returned by host callbacks during the run,
 	// including errors caught by Lua code via pcall or xpcall.
 	CallbackErrors []error
@@ -139,12 +208,48 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
+	if options.MaxModules < 0 {
+		return nil, fmt.Errorf("%w: MaxModules must not be negative", ErrInvalidLimits)
+	}
+	if options.MaxRequireDepth < 0 {
+		return nil, fmt.Errorf("%w: MaxRequireDepth must not be negative", ErrInvalidLimits)
+	}
+	maxModules := options.MaxModules
+	if maxModules == 0 {
+		maxModules = DefaultMaxModules
+	}
+	maxRequireDepth := options.MaxRequireDepth
+	if maxRequireDepth == 0 {
+		maxRequireDepth = DefaultMaxRequireDepth
+	}
 
-	machine := vm.New(vm.Limits{
+	var machineOptions []vm.Option
+	if options.UncheckedBytecode {
+		machineOptions = append(machineOptions, vm.WithUncheckedBytecode(true))
+	}
+	if options.ModuleLoader != nil {
+		loader := options.ModuleLoader
+		machineOptions = append(machineOptions, vm.WithModuleLoader(
+			func(name string) (*compiler.Unit, error) {
+				chunk, err := loader(name)
+				if err != nil {
+					return nil, err
+				}
+				if chunk == nil || chunk.unit == nil {
+					return nil, nil
+				}
+				return chunk.unit, nil
+			},
+			maxModules,
+			maxRequireDepth,
+		))
+	}
+
+	machine := vm.NewWithOptions(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
 		MaxMemoryBytes:    limits.MaxMemoryBytes,
-	})
+	}, machineOptions...)
 
 	bridge := &valueBridge{
 		machine: machine,
@@ -185,6 +290,7 @@ func (instance *VM) Reset(limits Limits) error {
 		return err
 	}
 	instance.limits = limits
+	instance.bridge.clear()
 	instance.machine.Reset(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,
@@ -202,6 +308,9 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	if instance.machine.IsRunning() {
 		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
 	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, ErrVMSuspended
+	}
 
 	instance.bridge.prepare(options.Globals, nil)
 	envCapacity := envTableLayout(instance.machine, options.Globals)
@@ -211,14 +320,17 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		skipBase = instance.bridge.skipBaseFn
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
-	usage, err := instance.machine.Eval(
+	usage, profileEntries, err := instance.machine.Eval(
+		options.Context,
 		chunk.unit,
+		options.RandomSeed,
+		options.Profile,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, profileEntries, options.RandomSeed, err)
 }
 
 func emptyArgumentsBuilder([]rt.Value) ([]rt.Value, error) {
@@ -235,6 +347,9 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	if instance.machine.IsRunning() {
 		return EvalResult{}, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
 	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, ErrVMSuspended
+	}
 
 	instance.bridge.prepare(options.Globals, arguments)
 	buildArguments := emptyArgumentsBuilder
@@ -248,15 +363,210 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		skipBase = instance.bridge.skipBaseFn
 		buildGlobals = instance.bridge.buildGlobalsFn
 	}
-	usage, err := instance.machine.Call(
+	usage, profileEntries, err := instance.machine.Call(
+		options.Context,
 		chunk.unit,
+		options.RandomSeed,
+		options.Profile,
 		envCapacity,
 		skipBase,
 		buildGlobals,
 		buildArguments,
 		instance.bridge.decodeResultsFn,
 	)
-	return instance.bridge.finalizeResult(usage, err)
+	return instance.bridge.finalizeResult(usage, profileEntries, options.RandomSeed, err)
+}
+
+// StartEval starts executing chunk in resumable mode.
+//   - If execution finishes within the budget: suspended == nil, err == nil,
+//     result.Values holds return values, result.Usage holds total usage.
+//   - If the execution-unit budget is exhausted at a safe point: suspended != nil,
+//     err == nil, result.Usage holds cumulative usage consumed so far.
+//   - If an error occurs: suspended == nil, err != nil, result.Usage holds usage.
+func (instance *VM) StartEval(chunk *Chunk, options CallOptions) (EvalResult, *Suspended, error) {
+	if chunk == nil || chunk.unit == nil {
+		return EvalResult{}, nil, ErrNilChunk
+	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, nil, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, nil, ErrVMSuspended
+	}
+
+	instance.bridge.prepare(options.Globals, nil)
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
+	usage, generation, suspended, err := instance.machine.StartEval(
+		options.Context,
+		chunk.unit,
+		options.RandomSeed,
+		envCapacity,
+		skipBase,
+		buildGlobals,
+		instance.bridge.decodeResultsFn,
+	)
+	if suspended {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		handle := &Suspended{
+			vm:         instance,
+			generation: generation,
+			randomSeed: options.RandomSeed,
+			lastUsage:  publicUsage,
+		}
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: options.RandomSeed,
+		}, handle, nil
+	}
+	result, finalErr := instance.bridge.finalizeResult(usage, nil, options.RandomSeed, err)
+	return result, nil, finalErr
+}
+
+// StartCall starts executing a chunk-returned function in resumable mode.
+func (instance *VM) StartCall(chunk *Chunk, options CallOptions, arguments ...Value) (EvalResult, *Suspended, error) {
+	if chunk == nil || chunk.unit == nil {
+		return EvalResult{}, nil, ErrNilChunk
+	}
+	if instance.machine.IsRunning() {
+		return EvalResult{}, nil, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return EvalResult{}, nil, ErrVMSuspended
+	}
+
+	instance.bridge.prepare(options.Globals, arguments)
+	buildArguments := emptyArgumentsBuilder
+	if len(arguments) > 0 {
+		buildArguments = instance.bridge.buildArgumentsFn
+	}
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
+	usage, generation, suspended, err := instance.machine.StartCall(
+		options.Context,
+		chunk.unit,
+		options.RandomSeed,
+		envCapacity,
+		skipBase,
+		buildGlobals,
+		buildArguments,
+		instance.bridge.decodeResultsFn,
+	)
+	if suspended {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		handle := &Suspended{
+			vm:         instance,
+			generation: generation,
+			randomSeed: options.RandomSeed,
+			lastUsage:  publicUsage,
+		}
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: options.RandomSeed,
+		}, handle, nil
+	}
+	result, finalErr := instance.bridge.finalizeResult(usage, nil, options.RandomSeed, err)
+	return result, nil, finalErr
+}
+
+// Resume continues a suspended computation with a fresh execution-unit budget.
+//   - done == true, err == nil: completed; result.Values has decoded returns,
+//     result.Usage has cumulative usage across all slices.
+//   - done == false, err == nil: suspended again; result.Usage has cumulative usage
+//     so far. Call Resume again or Discard.
+//   - done == true, err != nil: terminated with error; VM is unpinned.
+func (suspended *Suspended) Resume(options ResumeOptions) (result EvalResult, done bool, err error) {
+	if suspended == nil || suspended.vm == nil {
+		return EvalResult{}, true, ErrSuspendedClosed
+	}
+	if suspended.vm.machine.IsRunning() {
+		return EvalResult{}, false, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if !suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		return EvalResult{}, true, ErrSuspendedClosed
+	}
+
+	sliceBudget := options.ExecutionUnits
+	if sliceBudget == 0 {
+		sliceBudget = suspended.vm.limits.MaxExecutionUnits
+	}
+	usage, finished, resumeErr := suspended.vm.machine.Resume(
+		options.Context,
+		suspended.generation,
+		sliceBudget,
+	)
+	if !finished {
+		publicUsage := Usage{
+			ExecutionUnits: usage.ExecutionUnits,
+			MemoryBytes:    usage.MemoryBytes,
+		}
+		suspended.lastUsage = publicUsage
+		return EvalResult{
+			Usage:      publicUsage,
+			RandomSeed: suspended.randomSeed,
+		}, false, nil
+	}
+	finalResult, finalErr := suspended.vm.bridge.finalizeResult(usage, nil, suspended.randomSeed, resumeErr)
+	suspended.lastUsage = finalResult.Usage
+	return finalResult, true, finalErr
+}
+
+// Discard abandons the suspended computation, releases all suspended frames and
+// close-stack entries (without running __close metamethods), and unpins the VM.
+// Safe to call multiple times or after completion.
+func (suspended *Suspended) Discard() {
+	if suspended == nil || suspended.vm == nil {
+		return
+	}
+	if suspended.vm.machine.IsRunning() || !suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		return
+	}
+	liveUsage := suspended.vm.machine.SuspendedUsage(suspended.generation)
+	suspended.lastUsage = Usage{
+		ExecutionUnits: liveUsage.ExecutionUnits,
+		MemoryBytes:    liveUsage.MemoryBytes,
+	}
+	suspended.vm.machine.DiscardSuspended(suspended.generation)
+	suspended.vm.bridge.clear()
+}
+
+// Active reports whether this Suspended handle can still be resumed.
+func (suspended *Suspended) Active() bool {
+	if suspended == nil || suspended.vm == nil {
+		return false
+	}
+	return suspended.vm.machine.IsSuspendedGeneration(suspended.generation)
+}
+
+// Usage returns the cumulative metered usage consumed by this computation so far.
+func (suspended *Suspended) Usage() Usage {
+	if suspended == nil {
+		return Usage{}
+	}
+	if suspended.vm != nil && suspended.vm.machine.IsSuspendedGeneration(suspended.generation) {
+		liveUsage := suspended.vm.machine.SuspendedUsage(suspended.generation)
+		return Usage{
+			ExecutionUnits: liveUsage.ExecutionUnits,
+			MemoryBytes:    liveUsage.MemoryBytes,
+		}
+	}
+	return suspended.lastUsage
 }
 
 func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
@@ -290,6 +600,10 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	bridge.results = nil
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
+	bridge.handleMetatables = nil
+	bridge.handleByValue = nil
+	bridge.handleByData = nil
+	bridge.readOnlyNewIndex = nil
 }
 
 func (bridge *valueBridge) hasPendingGlobal(name string) bool {
@@ -367,23 +681,47 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	return nil
 }
 
-func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult, error) {
-	argumentError := bridge.argumentError
-	secondArgumentError := bridge.secondArgumentError
-	callbackErrors := bridge.callbackErrors
-	results := bridge.results
+func (bridge *valueBridge) clear() {
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
 	bridge.results = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
+	bridge.handleMetatables = nil
+	bridge.handleByValue = nil
+	bridge.handleByData = nil
+	bridge.readOnlyNewIndex = nil
+}
+
+func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.ProfileEntry, randomSeed uint64, err error) (EvalResult, error) {
+	argumentError := bridge.argumentError
+	secondArgumentError := bridge.secondArgumentError
+	callbackErrors := bridge.callbackErrors
+	results := bridge.results
+	bridge.clear()
+
+	var profile []ProfileEntry
+	if len(profileEntries) > 0 {
+		profile = make([]ProfileEntry, len(profileEntries))
+		for i, entry := range profileEntries {
+			profile[i] = ProfileEntry{
+				Source:         entry.Source,
+				Function:       entry.Function,
+				Line:           entry.Line,
+				ExecutionUnits: entry.ExecutionUnits,
+				MemoryBytes:    entry.MemoryBytes,
+			}
+		}
+	}
 
 	result := EvalResult{
 		Usage: Usage{
 			ExecutionUnits: usage.ExecutionUnits,
 			MemoryBytes:    usage.MemoryBytes,
 		},
+		RandomSeed:     randomSeed,
+		Profile:        profile,
 		CallbackErrors: callbackErrors,
 	}
 	if argumentError != nil {
@@ -426,6 +764,26 @@ func translateObservedError(machine *vm.Machine, err error) error {
 }
 
 func translateVMError(err error) error {
+	var vmLimitErr *vm.LimitError
+	if errors.As(err, &vmLimitErr) {
+		var sentinel error
+		switch {
+		case errors.Is(err, vm.ErrExecutionLimitExceeded):
+			sentinel = ErrExecutionLimitExceeded
+		case errors.Is(err, vm.ErrMemoryLimitExceeded):
+			sentinel = ErrMemoryLimitExceeded
+		default:
+			sentinel = err
+		}
+		return &LimitError{
+			Err:       sentinel,
+			Detail:    vmLimitErr.Detail,
+			ChunkName: vmLimitErr.Source,
+			Function:  vmLimitErr.Function,
+			Line:      vmLimitErr.Line,
+			Traceback: vmLimitErr.Traceback,
+		}
+	}
 	switch {
 	case errors.Is(err, vm.ErrExecutionLimitExceeded):
 		detail := strings.TrimPrefix(err.Error(), vm.ErrExecutionLimitExceeded.Error()+": ")
@@ -445,6 +803,17 @@ func translateVMError(err error) error {
 		return ErrNestingTooDeep
 	case errors.Is(err, vm.ErrReentrantCall):
 		return &RuntimeError{Message: err.Error()}
+	case errors.Is(err, vm.ErrVMSuspended):
+		return ErrVMSuspended
+	case errors.Is(err, vm.ErrSuspendedClosed):
+		return ErrSuspendedClosed
+	}
+	var vmCanceled *vm.CanceledError
+	if errors.As(err, &vmCanceled) {
+		return &canceledError{cause: vmCanceled.Cause}
+	}
+	if errors.Is(err, vm.ErrCanceled) {
+		return ErrCanceled
 	}
 	var panicErr *vm.PanicError
 	if errors.As(err, &panicErr) {

@@ -1,18 +1,22 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"math/bits"
 	"strings"
+	"sync/atomic"
 )
 
 const QuotasAvailable = true
 
 type contextFrame struct {
-	id            uint64
-	hardLimits    RuntimeResources
-	softLimits    RuntimeResources
-	usedResources RuntimeResources
+	id               uint64
+	hardLimits       RuntimeResources
+	softLimits       RuntimeResources
+	usedResources    RuntimeResources
+	renewedResources RuntimeResources
+	allocatedMem     uint64
 
 	requiredFlags ComplianceFlags
 
@@ -29,13 +33,15 @@ type contextFrame struct {
 	// the frame's final state.
 	view *parentContextView
 
-	inCallContext bool
-	trackCpu      bool
-	trackMem      bool
-	stopLevel     StopLevel
-	cpuFastLimit  uint64
-	memFastLimit  uint64
-	termErr       ContextTerminationError
+	inCallContext    bool
+	resumable        bool
+	suspendCPUBudget uint64
+	trackCpu         bool
+	trackMem         bool
+	stopLevel        StopLevel
+	cpuFastLimit     uint64
+	memFastLimit     uint64
+	termErr          ContextTerminationError
 }
 
 type runtimeContextManager struct {
@@ -44,16 +50,21 @@ type runtimeContextManager struct {
 	rootResetGeneration uint64
 	parents             []contextFrame
 	parentBuf           [4]contextFrame
+	cancelFlag          *atomic.Bool
+	cancelCtx           context.Context
 }
 
 type contextSnapshot struct {
-	hardLimits    RuntimeResources
-	softLimits    RuntimeResources
-	usedResources RuntimeResources
-	requiredFlags ComplianceFlags
-	status        RuntimeContextStatus
-	stopLevel     StopLevel
-	parent        *contextSnapshot
+	hardLimits       RuntimeResources
+	softLimits       RuntimeResources
+	usedResources    RuntimeResources
+	renewedResources RuntimeResources
+	allocatedMem     uint64
+	requiredFlags    ComplianceFlags
+	status           RuntimeContextStatus
+	termKind         TerminationKind
+	stopLevel        StopLevel
+	parent           *contextSnapshot
 }
 
 type poppedContextPair struct {
@@ -61,15 +72,48 @@ type poppedContextPair struct {
 	parent contextSnapshot
 }
 
+func saturatingAdd(left, right uint64) uint64 {
+	if sum := left + right; sum >= left {
+		return sum
+	}
+	return ^uint64(0)
+}
+
+func totalUsed(
+	renewed RuntimeResources,
+	active RuntimeResources,
+	hardLimit RuntimeResources,
+	status RuntimeContextStatus,
+	kind TerminationKind,
+) RuntimeResources {
+	cpu := active.Cpu
+	mem := active.Memory
+	if status == StatusKilled {
+		if kind == TerminationCPULimit && hardLimit.Cpu > 0 && cpu > hardLimit.Cpu {
+			cpu = hardLimit.Cpu
+		}
+		if kind == TerminationMemoryLimit && hardLimit.Memory > 0 && mem > hardLimit.Memory {
+			mem = hardLimit.Memory
+		}
+	}
+	return RuntimeResources{
+		Cpu:    saturatingAdd(renewed.Cpu, cpu),
+		Memory: saturatingAdd(renewed.Memory, mem),
+	}
+}
+
 func snapshotFromFrame(f *contextFrame, parent *contextSnapshot) contextSnapshot {
 	return contextSnapshot{
-		hardLimits:    f.hardLimits,
-		softLimits:    f.softLimits,
-		usedResources: f.usedResources,
-		requiredFlags: f.requiredFlags,
-		status:        f.status,
-		stopLevel:     f.stopLevel,
-		parent:        parent,
+		hardLimits:       f.hardLimits,
+		softLimits:       f.softLimits,
+		usedResources:    f.usedResources,
+		renewedResources: f.renewedResources,
+		allocatedMem:     f.allocatedMem,
+		requiredFlags:    f.requiredFlags,
+		status:           f.status,
+		termKind:         f.termErr.kind,
+		stopLevel:        f.stopLevel,
+		parent:           parent,
 	}
 }
 
@@ -78,7 +122,10 @@ var _ RuntimeContext = (*contextSnapshot)(nil)
 func (s *contextSnapshot) HardLimits() RuntimeResources    { return s.hardLimits }
 func (s *contextSnapshot) SoftLimits() RuntimeResources    { return s.softLimits }
 func (s *contextSnapshot) UsedResources() RuntimeResources { return s.usedResources }
-func (s *contextSnapshot) Status() RuntimeContextStatus    { return s.status }
+func (s *contextSnapshot) TotalUsedResources() RuntimeResources {
+	return totalUsed(s.renewedResources, s.usedResources, s.hardLimits, s.status, s.termKind)
+}
+func (s *contextSnapshot) Status() RuntimeContextStatus { return s.status }
 func (s *contextSnapshot) Parent() RuntimeContext {
 	if s.parent == nil {
 		return nil
@@ -189,6 +236,13 @@ func (v *parentContextView) UsedResources() RuntimeResources {
 	return v.snapshot.usedResources
 }
 
+func (v *parentContextView) TotalUsedResources() RuntimeResources {
+	if f, _ := v.liveFrame(); f != nil {
+		return totalUsed(f.renewedResources, f.usedResources, f.hardLimits, f.status, f.termErr.kind)
+	}
+	return v.snapshot.TotalUsedResources()
+}
+
 func (v *parentContextView) Status() RuntimeContextStatus {
 	if f, _ := v.liveFrame(); f != nil {
 		return f.status
@@ -291,6 +345,8 @@ func (m *runtimeContextManager) initRoot() {
 	clear(m.parents)
 	clear(m.parentBuf[:])
 	m.parents = m.parentBuf[:0]
+	m.cancelFlag = nil
+	m.cancelCtx = nil
 	m.nextFrameID++
 	m.contextFrame = contextFrame{
 		id:           m.nextFrameID,
@@ -317,6 +373,8 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	} else {
 		m.parents = m.parentBuf[:0]
 	}
+	m.cancelFlag = nil
+	m.cancelCtx = nil
 	m.nextFrameID++
 	m.rootResetGeneration++
 	m.contextFrame = contextFrame{
@@ -331,6 +389,47 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	}
 }
 
+// SetCancelContext attaches a per-call atomic cancel flag and context.
+func (m *runtimeContextManager) SetCancelContext(ctx context.Context, flag *atomic.Bool) {
+	m.cancelCtx = ctx
+	m.cancelFlag = flag
+}
+
+// ClearCancelContext detaches any active cancellation context and flag.
+func (m *runtimeContextManager) ClearCancelContext() {
+	m.cancelCtx = nil
+	m.cancelFlag = nil
+}
+
+// CheckCanceled terminates execution immediately if the attached context has been canceled.
+func (m *runtimeContextManager) CheckCanceled() {
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
+}
+
+// CheckCanceledSync checks both the atomic cancel flag and ctx.Err() synchronously.
+// Use after host callbacks that may observe <-ctx.Done() before context.AfterFunc runs.
+func (m *runtimeContextManager) CheckCanceledSync() {
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
+	if m.cancelCtx != nil && m.cancelCtx.Err() != nil {
+		m.terminateCanceled()
+	}
+}
+
+//go:noinline
+func (m *runtimeContextManager) terminateCanceled() {
+	cause := context.Canceled
+	if m.cancelCtx != nil {
+		if ctxCause := context.Cause(m.cancelCtx); ctxCause != nil {
+			cause = ctxCause
+		}
+	}
+	m.terminateWithCause(TerminationCanceled, cause, "execution canceled: %v", cause)
+}
+
 func (m *runtimeContextManager) HardLimits() RuntimeResources {
 	return m.hardLimits
 }
@@ -341,6 +440,61 @@ func (m *runtimeContextManager) SoftLimits() RuntimeResources {
 
 func (m *runtimeContextManager) UsedResources() RuntimeResources {
 	return m.usedResources
+}
+
+func (m *runtimeContextManager) TotalUsedResources() RuntimeResources {
+	return totalUsed(m.renewedResources, m.usedResources, m.hardLimits, m.status, m.termErr.kind)
+}
+
+// ShouldSuspend reports whether execution has reached the slice CPU budget
+// in resumable mode.
+func (m *runtimeContextManager) ShouldSuspend() bool {
+	return m.resumable && m.suspendCPUBudget > 0 && m.usedResources.Cpu >= m.suspendCPUBudget
+}
+
+// ShouldSuspendWith reports whether adding pending execution units reaches the
+// slice CPU budget in resumable mode.
+func (m *runtimeContextManager) ShouldSuspendWith(pending uint64) bool {
+	return m.resumable && m.suspendCPUBudget > 0 && saturatingAdd(m.usedResources.Cpu, pending) >= m.suspendCPUBudget
+}
+
+// RefreshCPUForResume rolls active CPU usage into renewedResources.Cpu, resets
+// active CPU to 0, and installs the new slice budget. Memory usage is preserved.
+func (m *runtimeContextManager) RefreshCPUForResume(sliceBudget uint64) {
+	m.renewedResources.Cpu = saturatingAdd(m.renewedResources.Cpu, m.usedResources.Cpu)
+	m.usedResources.Cpu = 0
+	m.suspendCPUBudget = sliceBudget
+	hardCPU := saturatingAdd(sliceBudget, sliceBudget)
+	m.hardLimits.Cpu = hardCPU
+	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0 || (m.resumable && m.suspendCPUBudget > 0)
+	m.cpuFastLimit = fastLimit(hardCPU, m.stopLevel)
+}
+
+// AllocatedMem returns the monotonic total bytes charged via RequireMem
+// in the active context, unaffected by ReleaseMem or RenewResources.
+func (m *runtimeContextManager) AllocatedMem() uint64 {
+	return m.allocatedMem
+}
+
+// RenewResources rolls the active window's used CPU and memory into
+// renewedResources and resets active usedResources to zero so the active
+// hard/soft limits apply to work performed after the renewal.
+// It is a no-op if the context is not live, hard-stopped, or canceled.
+func (m *runtimeContextManager) RenewResources() {
+	if m.status != StatusLive || m.stopLevel&HardStop != 0 {
+		return
+	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		return
+	}
+	if m.cancelCtx != nil && m.cancelCtx.Err() != nil {
+		return
+	}
+	m.renewedResources.Cpu = saturatingAdd(m.renewedResources.Cpu, m.usedResources.Cpu)
+	m.renewedResources.Memory = saturatingAdd(m.renewedResources.Memory, m.usedResources.Memory)
+	m.usedResources = RuntimeResources{}
+	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
+	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)
 }
 
 func (m *runtimeContextManager) Status() RuntimeContextStatus {
@@ -404,6 +558,8 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.id = m.nextFrameID
 	m.view = nil
 	m.inCallContext = false
+	m.resumable = ctx.Resumable
+	m.suspendCPUBudget = ctx.SuspendCPUBudget
 	if !m.softLimits.Dominates(m.usedResources) {
 		m.stopLevel |= SoftStop
 	}
@@ -413,6 +569,8 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	m.hardLimits = m.hardLimits.Remove(m.usedResources).Merge(ctx.HardLimits)
 	m.softLimits = m.hardLimits.Merge(m.softLimits.Remove(m.usedResources)).Merge(ctx.SoftLimits)
 	m.usedResources = RuntimeResources{}
+	m.renewedResources = RuntimeResources{}
+	m.allocatedMem = 0
 	m.requiredFlags |= ctx.RequiredFlags
 
 	if ctx.HardLimits.Cpu > 0 {
@@ -421,7 +579,7 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	if ctx.HardLimits.Memory > 0 {
 		m.requiredFlags |= ComplyMemSafe
 	}
-	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0
+	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0 || m.stopLevel&HardStop != 0 || (m.resumable && m.suspendCPUBudget > 0)
 	m.trackMem = m.hardLimits.Memory > 0 || m.softLimits.Memory > 0 || m.stopLevel&HardStop != 0
 	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
 	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)
@@ -460,15 +618,16 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	m.contextFrame = m.parents[last]
 	m.parents[last] = contextFrame{}
 	m.parents = m.parents[:last]
+	poppedTotal := popped.TotalUsedResources()
 	if m.status == StatusKilled {
-		m.recordKilledUsage(popped.usedResources)
+		m.recordKilledUsage(poppedTotal)
 		if !m.inCallContext {
 			return popped
 		}
 		panic(m.termErr)
 	}
-	m.RequireCPU(popped.usedResources.Cpu)
-	m.RequireMem(popped.usedResources.Memory)
+	m.RequireCPU(poppedTotal.Cpu)
+	m.RequireMem(poppedTotal.Memory)
 	return popped
 }
 
@@ -507,6 +666,9 @@ func (m *runtimeContextManager) requireCPUSlow(cpuAmount uint64) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
 	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
+	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -539,12 +701,16 @@ func (m *runtimeContextManager) RequireMem(memAmount uint64) {
 		return
 	}
 	m.usedResources.Memory += memAmount
+	m.allocatedMem = saturatingAdd(m.allocatedMem, memAmount)
 }
 
 //go:noinline
 func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
+	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		m.terminateCanceled()
 	}
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
@@ -554,6 +720,7 @@ func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 		memUsed = ^uint64(0)
 	}
 	m.usedResources.Memory = memUsed
+	m.allocatedMem = saturatingAdd(m.allocatedMem, memAmount)
 	if memUsed > m.memFastLimit {
 		m.memFastLimit = memUsed
 	}
@@ -676,6 +843,10 @@ func (m *runtimeContextManager) TerminateContext(format string, args ...any) {
 }
 
 func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format string, args ...any) {
+	m.terminateWithCause(kind, nil, format, args...)
+}
+
+func (m *runtimeContextManager) terminateWithCause(kind TerminationKind, cause error, format string, args ...any) {
 	if m.status == StatusKilled {
 		panic(m.termErr)
 	}
@@ -690,6 +861,7 @@ func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format s
 	m.termErr = ContextTerminationError{
 		message: fmt.Sprintf(format, args...),
 		kind:    kind,
+		cause:   cause,
 	}
 	panic(m.termErr)
 }

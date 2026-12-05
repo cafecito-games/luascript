@@ -15,13 +15,20 @@ type Runtime struct {
 	boolMeta   *Table // Metatable for all boolean values
 	nilMeta    *Table // Metatable for nil
 
-	Stdout     io.Writer // Optional output writer
-	mainThread *Thread   // Initialized main thread
-	registry   *Table    // Runtime-local registry table
+	Stdout        io.Writer // Optional output writer
+	mainThread    *Thread   // Initialized main thread
+	runningThread *Thread   // Currently executing thread (starts as mainThread)
+	registry      *Table    // Runtime-local registry table
 
-	reservedGlobal  bool   // When true, "global" is a reserved keyword
-	objectCounter   uint64 // Monotonic deterministic ID generator for reference values
-	resetGeneration uint64 // Incremented on thread or root resets to invalidate per-runtime caches
+	totalRunContinuationDepth int
+	totalGoFunctionCallDepth  int
+	coroutineResumeDepth      int
+
+	reservedGlobal    bool      // When true, "global" is a reserved keyword
+	uncheckedBytecode bool      // When true, non-binary verified code uses unchecked accessors
+	objectCounter     uint64    // Monotonic deterministic ID generator for reference values
+	resetGeneration   uint64    // Incremented on thread or root resets to invalidate per-runtime caches
+	randomState       [4]uint64 // xoshiro256** PRNG state owned by this runtime
 
 	runtimeContextManager
 
@@ -36,6 +43,7 @@ type Runtime struct {
 type runtimeOptions struct {
 	regPoolSize       uint
 	reservedGlobal    bool
+	uncheckedBytecode bool
 	runtimeContextDef *RuntimeContextDef
 }
 
@@ -68,6 +76,14 @@ func WithReservedGlobal() RuntimeOption {
 	}
 }
 
+// WithUncheckedBytecode enables the unchecked run loop for verified,
+// in-process compiled bytecode (binary-loaded chunks always stay checked).
+func WithUncheckedBytecode() RuntimeOption {
+	return func(rtOpts *runtimeOptions) {
+		rtOpts.uncheckedBytecode = true
+	}
+}
+
 // New returns a new pointer to a Runtime with the given stdout writer.
 func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 	rtOpts := defaultRuntimeOptions
@@ -75,19 +91,22 @@ func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 		opt(&rtOpts)
 	}
 	r := &Runtime{
-		Stdout:         stdout,
-		reservedGlobal: rtOpts.reservedGlobal,
-		regPool:        mkValuePool(rtOpts.regPoolSize),
-		argsPool:       mkValuePool(rtOpts.regPoolSize),
+		Stdout:            stdout,
+		reservedGlobal:    rtOpts.reservedGlobal,
+		uncheckedBytecode: rtOpts.uncheckedBytecode,
+		regPool:           mkValuePool(rtOpts.regPoolSize),
+		argsPool:          mkValuePool(rtOpts.regPoolSize),
 	}
-	r.globalEnv = &Table{id: r.nextID(), mixedTable: &mixedTable{}}
-	r.registry = &Table{id: r.nextID(), mixedTable: &mixedTable{}}
+	r.globalEnv = &Table{id: r.nextID()}
+	r.registry = &Table{id: r.nextID()}
 
 	mainThread := NewThread(r)
 	mainThread.status = ThreadOK
 	r.mainThread = mainThread
+	r.runningThread = mainThread
 
 	r.initRoot()
+	r.SeedRandom(0, 0)
 
 	if rtOpts.runtimeContextDef != nil {
 		r.PushContext(*rtOpts.runtimeContextDef)
@@ -117,17 +136,47 @@ const maxRetainedCloseStackCap = 64
 // ResetThread resets transient main-thread state between pooled executions.
 func (r *Runtime) ResetThread() {
 	r.resetGeneration++
+	r.totalRunContinuationDepth = 0
+	r.totalGoFunctionCallDepth = 0
+	r.coroutineResumeDepth = 0
+	r.resetActiveCoroutines()
 	t := r.mainThread
 	t.status = ThreadOK
 	t.currentCont = nil
+	t.caller = nil
+	t.resumeCont = nil
+	t.endCont = nil
+	t.savedCont = nil
+	t.deadErr = nil
 	t.goFunctionCallDepth = 0
 	t.runContinuationDepth = 0
 	t.noYieldDepth = 0
 	t.protectedCallDepth = 0
 	t.metacallChainDepth = 0
+	t.DebugHooks = DebugHooks{}
 	t.truncateCloseStack(0)
 	if cap(t.stack) > maxRetainedCloseStackCap {
 		t.stack = nil
+	}
+}
+
+func (r *Runtime) resetActiveCoroutines() {
+	for cur := r.runningThread; cur != nil && cur != r.mainThread; {
+		next := cur.caller
+		cur.truncateCloseStack(0)
+		cur.caller = nil
+		cur.resumeCont = nil
+		cur.savedCont = nil
+		cur.currentCont = nil
+		cur.status = ThreadDead
+		cur = next
+	}
+	r.runningThread = r.mainThread
+	r.coroutineResumeDepth = 0
+	if r.mainThread != nil {
+		r.mainThread.status = ThreadOK
+		r.mainThread.caller = nil
+		r.mainThread.resumeCont = nil
 	}
 }
 
@@ -160,6 +209,11 @@ func (r *Runtime) SetRegistry(k, v Value) {
 // MainThread returns the runtime's main thread.
 func (r *Runtime) MainThread() *Thread {
 	return r.mainThread
+}
+
+// RunningThread returns the thread currently executing on this runtime.
+func (r *Runtime) RunningThread() *Thread {
+	return r.runningThread
 }
 
 // SetStringMeta sets the runtime's string metatable.

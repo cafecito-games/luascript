@@ -69,6 +69,10 @@ func runtimeOfCont(c Cont) *Runtime {
 			return x.rt
 		case *protectedCall:
 			return x.rt
+		case *resumeCont:
+			return x.rt
+		case *coroutineEndCont:
+			return x.thread.Runtime
 		case *Termination:
 			c = x.parent
 		case *messageHandlerCont:

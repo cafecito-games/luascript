@@ -28,14 +28,32 @@ type Code struct {
 	// for RegCount registers, worked out once rather than at every call.
 	regClass, regSize int
 
+	// frameMem is the accounted byte cost of a LuaCont frame for this function
+	// (LuaCont struct plus RegCount register slots), precomputed once.
+	frameMem uint64
+
 	// slotCache holds a hint for each constant-key table access in the
 	// code, by opcode position, which the access reads and updates.  See
 	// slotcache.go.
 	slotCache []lookupHint
+
+	// fromBinary marks code deserialized from external binary chunks.
+	// Deserialized code always runs on the bounds-checked run loop.
+	fromBinary bool
 }
 
 func (c *Code) objectID() uint64 {
 	return c.id
+}
+
+// CodeLen returns the number of bytecode opcodes in this function.
+func (c *Code) CodeLen() int {
+	return len(c.code)
+}
+
+// ConstCount returns the number of constants in this function's constant pool.
+func (c *Code) ConstCount() int {
+	return len(c.consts)
 }
 
 func (c *Code) hashKey() uint64 {
@@ -147,6 +165,12 @@ func (r *Runtime) RefactorCodeConsts(c *Code) *Code {
 
 // LoadLuaUnit turns a code unit into a closure given an environment env.
 func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
+	return r.LoadLuaUnitWithOrigin(unit, env, false)
+}
+
+// LoadLuaUnitWithOrigin turns a code unit into a closure given an environment
+// env, marking all loaded Code blocks with fromBinary.
+func (r *Runtime) LoadLuaUnitWithOrigin(unit *code.Unit, env Value, fromBinary bool) *Closure {
 	if len(unit.Constants) == 0 {
 		panic("golua: code unit has no constants")
 	}
@@ -198,10 +222,12 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 				UpNames:      k.UpNames,
 				RegCount:     k.RegCount,
 				entryLoads:   k.EntryLoads,
+				fromBinary:   fromBinary,
 			}
 			r.RequireArrSize(unsafe.Sizeof(lookupHint{}), len(c.code))
 			c.slotCache = make([]lookupHint, len(c.code))
 			c.regClass, c.regSize = poolClass(int(c.RegCount))
+			c.frameMem = frameMemBytes(c.RegCount)
 			constants[i] = CodeValue(c)
 		default:
 			panic("Unsupported constant type")
@@ -215,6 +241,9 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 				panic(fmt.Sprintf("golua: compiled function %s is invalid: %s", c.name, err))
 			}
 		}
+	}
+	if err := verifyClosureAcyclicity(constants); err != nil {
+		panic(fmt.Sprintf("golua: compiled code unit is invalid: %s", err))
 	}
 	mainCode, ok := constants[0].TryCode()
 	if !ok || mainCode == nil {

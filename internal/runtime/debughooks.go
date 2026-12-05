@@ -25,11 +25,16 @@ const (
 	HookFlagCount                             // count hook
 )
 
+// LineObserver is invoked directly on line transitions when HookFlagLine is set,
+// without creating continuations or charging quota.
+type LineObserver func(source, function string, line int32)
+
 // DebugHooks contains data specifying a debug hooks configuration.
 type DebugHooks struct {
 	DebugHookFlags DebugHookFlags // hooks enabled
 	HookLineCount  int            // number of lines for count hook
 	Hook           Value          // The hook callback
+	LineObserver   LineObserver   // Optional zero-quota native line observer
 }
 
 func (h *DebugHooks) callHook(t *Thread, c Cont, args ...Value) error {
@@ -91,6 +96,12 @@ func (h *DebugHooks) triggerReturn(t *Thread, c Cont) error {
 // Important for this function to inline.
 func (h *DebugHooks) triggerLine(t *Thread, c Cont, l int32) error {
 	if h.DebugHookFlags&HookFlagLine == 0 || l <= 0 {
+		return nil
+	}
+	if h.LineObserver != nil {
+		if info := c.DebugInfo(); info != nil {
+			h.LineObserver(shortSource(info.Source), info.Name, l)
+		}
 		return nil
 	}
 	return h.callHook(t, c, lineHookString, IntValue(int64(l)))

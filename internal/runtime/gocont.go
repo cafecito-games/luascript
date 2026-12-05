@@ -95,14 +95,27 @@ func (c *GoCont) RunInThread(t *Thread) (next Cont, err error) {
 		return nil, err
 	}
 	t.RequireCPU(1)
+	t.CheckCanceled()
 
+	noYieldAcross := c.noYieldAcross
 	t.goFunctionCallDepth++
-	defer func() { t.goFunctionCallDepth-- }()
+	t.totalGoFunctionCallDepth++
+	if noYieldAcross {
+		t.noYieldDepth++
+	}
+	defer func() {
+		if noYieldAcross {
+			t.noYieldDepth--
+		}
+		t.goFunctionCallDepth--
+		t.totalGoFunctionCallDepth--
+	}()
 
 	if t.goFunctionCallDepth > maxGoFunctionCallDepth {
 		return nil, errors.New("stack overflow")
 	}
 	next, err = c.f(t, c)
+	t.CheckCanceled()
 	if t.DebugHookFlags&HookFlagReturn != 0 && (err != nil || next == c.next) {
 		// A function that hands over to another continuation has not
 		// returned: that is for what it handed over to (a protected call).

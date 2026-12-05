@@ -42,7 +42,7 @@ result, err := vm.Call(chunk, luascript.CallOptions{}, mobContext, behaviorArgs)
 |---|---|---|
 | Runaway script | hangs the frame, or needs a debug hook you wire yourself | `ErrExecutionLimitExceeded` at a limit you declared |
 | Memory growth | bounded by the process | metered per execution, `ErrMemoryLimitExceeded` |
-| Same input, same output? | pointer-dependent `tostring`, map iteration order, seeded RNG | deterministic: stable object IDs, sorted materialization, no RNG |
+| Same input, same output? | pointer-dependent `tostring`, map iteration order, wall-clock RNG | deterministic: stable object IDs, sorted materialization, host-seeded PRNG |
 | Reach outside the sandbox | `io`, `os`, `require`, `debug`, bytecode loading | none of it is compiled in |
 | Toolchain | CGO, a C compiler, a cross-compilation story | `CGO_ENABLED=0`, standard library only |
 | Leftover state between runs | shared globals, mutated stdlib | fresh `_ENV` per call, frozen libraries |
@@ -55,8 +55,9 @@ Three properties carry the design:
   boundary. A script cannot spend more than you allow.
 - **Deterministic.** No `//go:linkname` hooks, monotonic object IDs for
   reference hashing and `tostring()`, sorted map materialization across the
-  Go/Lua boundary, no `crypto/rand` seeding, no GC-timed `__gc` callbacks. The
-  same chunk and the same inputs replay identically.
+  Go/Lua boundary, host-seeded xoshiro256** PRNG for `math.random` (no
+  `crypto/rand` or wall-clock seeding), no GC-timed `__gc` callbacks. The same
+  chunk and the same inputs replay identically.
 - **Isolated.** Compile to an immutable `*luascript.Chunk` at load time, then
   execute it in pooled single-threaded VMs with a fresh `_ENV` and frozen
   standard libraries on every call. One script cannot leave anything behind for
@@ -253,6 +254,7 @@ Quote inline source with the shell's usual quoting rules.
 | `-reserved-global` | `check`, `run`, `test` | Treat Lua 5.5 `global` as a reserved keyword |
 | `-max-execution-units` | `run`, `test` | Metered execution unit limit |
 | `-max-memory-bytes` | `run`, `test` | Metered guest allocation limit in bytes |
+| `-seed` | `run`, `test` | Host PRNG seed (`uint64`, default `0`) for `math.random` |
 | `-strict` | `run` (including no-subcommand form) | Run with a strict VM (`NewStrictVM`), rejecting unsupported return values |
 | `--cases <file>` | `test` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
 | `--json` | all (including `--help` and `help`) | Write one JSON report to stdout |
@@ -332,9 +334,10 @@ HP is low, save cases like these and run `luascript test retreat.lua --cases cas
 Each case needs a unique non-blank `name` and **exactly one** of a `returns`
 array or an expected `error` code such as `execution_limit_exceeded`. Optional
 `args` supplies positional arguments, `globals` supplies fields for the call
-environment, and `limits` can override `execution_units` and `memory_bytes`.
+environment, `limits` can override `execution_units` and `memory_bytes`, and
+`seed` sets an optional `uint64` PRNG seed for that case (overriding `--seed`).
 Unknown keys are rejected — the file accepts only `cases[]` with `name`, `args`,
-`globals`, `limits`, `calls`, `returns`, and `error`; there is no comment field.
+`globals`, `limits`, `seed`, `calls`, `returns`, and `error`; there is no comment field.
 The file must contain exactly one JSON document, at least one case, unique
 non-blank `name`s, and at most 10 MiB.
 
@@ -355,8 +358,8 @@ fail the case. The command runs every case and exits nonzero if any fail.
 
 ## Lua surface
 
-Core Lua 5.5, plus pure, frozen subsets of `base`, `math`, `table`, `string`,
-and `utf8`.
+Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
+`string`, and `utf8`.
 
 Deliberately absent, because each one breaks sandboxing, determinism, or the
 pure-Go build:
@@ -367,8 +370,7 @@ pure-Go build:
   `string.pack`/`unpack`/`packsize`)
 - `print` and `warn` — return values, or call a host-provided logging callback
   instead
-- goroutine-backed coroutines, `math.random`, `%p` pointer formatting, and
-  `collectgarbage`
+- `%p` pointer formatting and `collectgarbage`
 
 If you want a full-featured standalone Lua 5.5 interpreter in Go, use
 [arnodel/golua](https://github.com/arnodel/golua) directly. `luascript` is for
@@ -381,7 +383,7 @@ cmd/luascript/      CLI runner for local testing and diagnostics
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
-internal/stdlib/    Frozen pure standard library subsets (base, math, table, string, utf8)
+internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)
 internal/vm/        Pooled VM harness and panic/quota translation
 ```
 

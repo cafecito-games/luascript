@@ -526,3 +526,160 @@ func TestFixturesRejectMockMarkerInExpectations(t *testing.T) {
 		})
 	}
 }
+
+func TestFixturesSeedAndCLISeedOverride(t *testing.T) {
+	script := `return function()
+		return math.random(0), math.random(100)
+	end`
+	fixtures := `{"cases":[
+		{"name":"inherits cli seed","returns":[-1276290044721465627, 50]},
+		{"name":"overrides with zero","seed":0,"returns":[4554719557422691265, 9]},
+		{"name":"overrides with custom seed","seed":42,"returns":[-1276290044721465627, 50]}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "--seed", "42", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 3)
+
+	require.NotNil(t, result.Cases[0].Seed)
+	assert.Equal(t, uint64(42), *result.Cases[0].Seed)
+	require.NotNil(t, result.Cases[1].Seed)
+	assert.Equal(t, uint64(0), *result.Cases[1].Seed)
+	require.NotNil(t, result.Cases[2].Seed)
+	assert.Equal(t, uint64(42), *result.Cases[2].Seed)
+
+	invalidFixtures := `{"cases":[{"name":"bad seed","seed":-1,"returns":[]}]}`
+	badResult := invokeJSON(t, invalidFixtures, "test", "-e", script, "--cases", "-")
+	require.Equal(t, 1, badResult.code)
+	require.Len(t, badResult.Diagnostics, 1)
+	assert.Equal(t, "invalid_cases", badResult.Diagnostics[0].Code)
+}
+
+func TestFixturesHandleIdentityMethodsAndReturns(t *testing.T) {
+	script := `return function(mob, same_mob, lookup)
+		local tbl = {}
+		tbl[mob] = "marked"
+		local before = mob:hp()
+		local after = mob:take_damage(10)
+		local looked = lookup()
+		return mob, mob == same_mob, mob == looked, tbl[same_mob], tbl[looked], before, after
+	end`
+	fixtures := `{"cases":[
+		{
+			"name": "mob handle round-trip and methods",
+			"args": [
+				{"$handle": "goblin-1", "type": "Mob", "methods": {"hp": "mob_hp", "take_damage": "mob_take_damage"}},
+				{"$handle": "goblin-1", "type": "Mob", "methods": {"hp": "mob_hp", "take_damage": "mob_take_damage"}},
+				{"$mock": "lookup"}
+			],
+			"calls": [
+				{
+					"mock": "mob_hp",
+					"args": [{"$handle": "goblin-1", "type": "Mob"}],
+					"returns": [40],
+					"execution_units": 25
+				},
+				{
+					"mock": "mob_take_damage",
+					"args": [{"$handle": "goblin-1", "type": "Mob"}, 10],
+					"returns": [30],
+					"execution_units": 50
+				},
+				{
+					"mock": "lookup",
+					"args": [],
+					"returns": [
+						{"$handle": "goblin-1", "type": "Mob", "methods": {"hp": "mob_hp", "take_damage": "mob_take_damage"}}
+					]
+				}
+			],
+			"returns": [
+				{"$handle": "goblin-1", "type": "Mob"},
+				true,
+				true,
+				"marked",
+				"marked",
+				40,
+				30
+			]
+		}
+	]}`
+
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 1)
+	assert.True(t, result.Cases[0].OK)
+}
+
+func TestFixturesHandleInGlobalsAndReturnedFromCall(t *testing.T) {
+	script := `return function()
+		local spawned = spawn()
+		return hero:name(), spawned:name(), spawned
+	end`
+	fixtures := `{"cases":[
+		{
+			"name": "global and returned handle",
+			"globals": {
+				"hero": {"$handle": "hero-1", "type": "Hero", "methods": {"name": "hero_name"}},
+				"spawn": {"$mock": "spawn"}
+			},
+			"calls": [
+				{
+					"mock": "spawn",
+					"args": [],
+					"returns": [{"$handle": "slime-1", "type": "Mob", "methods": {"name": "mob_name"}}]
+				},
+				{
+					"mock": "hero_name",
+					"args": [{"$handle": "hero-1", "type": "Hero"}],
+					"returns": ["Aria"]
+				},
+				{
+					"mock": "mob_name",
+					"args": [{"$handle": "slime-1", "type": "Mob"}],
+					"returns": ["Slime"]
+				}
+			],
+			"returns": ["Aria", "Slime", {"$handle": "slime-1", "type": "Mob"}]
+		}
+	]}`
+	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+	require.Zero(t, result.code, result.stdout)
+	require.Len(t, result.Cases, 1)
+	assert.True(t, result.Cases[0].OK)
+}
+
+func TestFixturesRejectInvalidHandleMarkers(t *testing.T) {
+	for _, fixtures := range []string{
+		`{"cases":[{"name":"empty id","args":[{"$handle":"","type":"Mob"}],"returns":[]}]}`,
+		`{"cases":[{"name":"non-string id","args":[{"$handle":1,"type":"Mob"}],"returns":[]}]}`,
+		`{"cases":[{"name":"missing type","args":[{"$handle":"g1"}],"returns":[]}]}`,
+		`{"cases":[{"name":"empty type","args":[{"$handle":"g1","type":""}],"returns":[]}]}`,
+		`{"cases":[{"name":"extra field","args":[{"$handle":"g1","type":"Mob","extra":1}],"returns":[]}]}`,
+		`{"cases":[{"name":"methods in returns","returns":[{"$handle":"g1","type":"Mob","methods":{"hp":"m"}}]}]}`,
+		`{"cases":[{"name":"methods in call args","args":[{"$mock":"f"}],"calls":[{"mock":"f","args":[{"$handle":"g1","type":"Mob","methods":{"hp":"m"}}]}],"returns":[]}]}`,
+		`{"cases":[{"name":"non-object methods","args":[{"$handle":"g1","type":"Mob","methods":["hp"]}],"returns":[]}]}`,
+		`{"cases":[{"name":"empty method name","args":[{"$handle":"g1","type":"Mob","methods":{"":"m"}}],"returns":[]}]}`,
+		`{"cases":[{"name":"empty mock name","args":[{"$handle":"g1","type":"Mob","methods":{"hp":""}}],"returns":[]}]}`,
+	} {
+		result := invokeJSON(t, fixtures, "test", "-e", "return function() end", "--cases", "-")
+		require.Equal(t, 1, result.code, fixtures)
+		require.Len(t, result.Diagnostics, 1)
+		assert.Equal(t, "invalid_cases", result.Diagnostics[0].Code)
+		assert.Empty(t, result.Cases)
+	}
+}
+
+func TestDescribeIncludesHandleTypes(t *testing.T) {
+	result := invokeJSON(t, "", "describe")
+	require.Zero(t, result.code, result.stdout)
+	require.NotNil(t, result.Capabilities)
+	assert.NotNil(t, result.Capabilities.HandleTypes)
+	assert.Empty(t, result.Capabilities.HandleTypes)
+	assert.Contains(t, result.stdout, `"handle_types":[]`)
+
+	var out strings.Builder
+	info := *result.Capabilities
+	info.HandleTypes = []string{"Mob", "Tile"}
+	require.NoError(t, info.writeText(&out))
+	assert.Contains(t, out.String(), "Handle types: Mob, Tile\n")
+}

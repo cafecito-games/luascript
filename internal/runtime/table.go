@@ -7,7 +7,7 @@ import (
 
 // Table implements a Lua table.
 type Table struct {
-	*mixedTable
+	mixedTable
 
 	id     uint64
 	meta   *Table
@@ -30,13 +30,13 @@ func (t *Table) IsFrozen() bool {
 
 // NewTable returns a new Table without memory accounting.
 func NewTable() *Table {
-	return &Table{mixedTable: &mixedTable{}}
+	return &Table{}
 }
 
 // NewTable returns an empty table, charging its header to the current context.
 func (r *Runtime) NewTable() *Table {
 	r.RequireMem(TableHeaderSize)
-	return &Table{id: r.nextID(), mixedTable: &mixedTable{}}
+	return &Table{id: r.nextID()}
 }
 
 // NewTableWithCapacity returns an empty table with preallocated array/hash capacity.
@@ -68,12 +68,11 @@ func tableCapacityMem(nseq, nrec int) uint64 {
 			return ^uint64(0)
 		}
 		sz := uint64(1) << base
-		hashMem := uint64(unsafe.Sizeof(hashTable{}))
 		slotSize := uint64(unsafe.Sizeof(hashTableSlot{}))
-		if sz > (^uint64(0)-hashMem)/slotSize {
+		if sz > ^uint64(0)/slotSize {
 			return ^uint64(0)
 		}
-		add := hashMem + sz*slotSize
+		add := sz * slotSize
 		if add > ^uint64(0)-mem {
 			return ^uint64(0)
 		}
@@ -85,7 +84,7 @@ func tableCapacityMem(nseq, nrec int) uint64 {
 // NewTableFromSlice creates a table whose array part references the given slice.
 func NewTableFromSlice(values []Value) *Table {
 	return &Table{
-		mixedTable: &mixedTable{
+		mixedTable: mixedTable{
 			array: &array{
 				values:   values,
 				len:      uintptr(len(values)),
@@ -113,8 +112,8 @@ func (t *Table) SetMetatable(m *Table) {
 }
 
 func (t *Table) metaField(r *Runtime, id metaID) Value {
-	h := t.hashTable
-	if h == nil || h.metaAbsent&(1<<id) != 0 {
+	h := &t.hashTable
+	if len(h.slots) == 0 || h.metaAbsent&(1<<id) != 0 {
 		return NilValue
 	}
 	v, collided := h.findStringCheckCollision(r, metaNames[id])
@@ -191,7 +190,7 @@ func (t *Table) setWithRuntime(r *Runtime, k, v Value) {
 }
 
 // TableHeaderSize is the memory a new empty table takes.
-const TableHeaderSize = uint64(unsafe.Sizeof(Table{}) + unsafe.Sizeof(mixedTable{}))
+const TableHeaderSize = uint64(unsafe.Sizeof(Table{}))
 
 // Reset implements t[k] = v only if t[k] was already non-nil.
 func (t *Table) Reset(k, v Value) (wasSet bool) {
