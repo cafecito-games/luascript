@@ -338,8 +338,12 @@ func TestCancelBeforeComparisonError(t *testing.T) {
 }
 
 func TestResumableCallFrameOOMMatchesEvalUnits(t *testing.T) {
-	source := `local f = math.abs; prepare(); return f(1)`
-	chunk, err := luascript.Compile("oom_call", []byte(source), luascript.CompileOptions{})
+	// Keep the returned string live in a local so memory stays charged after
+	// prepare() releases its own GoCont frame, leaving just enough room for
+	// prepare() to return while f(1)'s GoCont frame allocation triggers OOM.
+	targetChunk, err := luascript.Compile("oom_call", []byte(`local f = math.abs; local s = prepare(); return f(1), #s`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	controlChunk, err := luascript.Compile("oom_control", []byte(`local f = math.abs; local s = prepare(); return 1, #s`), luascript.CompileOptions{})
 	require.NoError(t, err)
 
 	limits := luascript.Limits{
@@ -358,23 +362,46 @@ func TestResumableCallFrameOOMMatchesEvalUnits(t *testing.T) {
 		}
 	}
 
-	probeVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
-	require.NoError(t, err)
-	evalRes, evalErr := probeVM.Eval(chunk, makeCallOpts(120000))
-	require.NoError(t, evalErr)
-	baseMem := evalRes.Usage.MemoryBytes
+	// Binary search the exact string length where controlChunk succeeds
+	// (prepare() finishes and releases its frame) while targetChunk hits OOM
+	// specifically when allocating f(1)'s call frame.
+	low, high := 100000, int(limits.MaxMemoryBytes)
+	padLen := -1
+	for low <= high {
+		mid := (low + high) / 2
+		controlVM, vmErr := luascript.NewVM(luascript.VMOptions{Limits: limits})
+		require.NoError(t, vmErr)
+		_, controlErr := controlVM.Eval(controlChunk, makeCallOpts(mid))
+		if controlErr == nil {
+			padLen = mid
+			low = mid + 1
+		} else {
+			high = mid - 1
+		}
+	}
+	require.Positive(t, padLen)
 
-	// Choose a string size that leaves enough room for prepare() to return
-	// and release its frame, but fails during f(1)'s call-frame allocation.
-	padLen := int(limits.MaxMemoryBytes - baseMem + 120000 - 32)
-	evalVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+	controlVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
 	require.NoError(t, err)
-	evalTightRes, evalTightErr := evalVM.Eval(chunk, makeCallOpts(padLen))
-	require.ErrorIs(t, evalTightErr, luascript.ErrMemoryLimitExceeded)
+	_, controlErr := controlVM.Eval(controlChunk, makeCallOpts(padLen))
+	require.NoError(t, controlErr, "prepare() must succeed at padLen=%d", padLen)
 
-	resumableVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
-	require.NoError(t, err)
-	resumableRes, _, resumableErr := resumableVM.StartEval(chunk, makeCallOpts(padLen))
-	require.ErrorIs(t, resumableErr, luascript.ErrMemoryLimitExceeded)
-	assert.Equal(t, evalTightRes.Usage.ExecutionUnits, resumableRes.Usage.ExecutionUnits)
+	for _, unchecked := range []bool{false, true} {
+		mode := "checked"
+		if unchecked {
+			mode = "unchecked"
+		}
+		t.Run(mode, func(t *testing.T) {
+			evalVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits, UncheckedBytecode: unchecked})
+			require.NoError(t, err)
+			evalTightRes, evalTightErr := evalVM.Eval(targetChunk, makeCallOpts(padLen))
+			require.ErrorIs(t, evalTightErr, luascript.ErrMemoryLimitExceeded)
+
+			resumableVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits, UncheckedBytecode: unchecked})
+			require.NoError(t, err)
+			resumableRes, _, resumableErr := resumableVM.StartEval(targetChunk, makeCallOpts(padLen))
+			require.ErrorIs(t, resumableErr, luascript.ErrMemoryLimitExceeded)
+			assert.Equal(t, evalTightRes.Usage.ExecutionUnits, resumableRes.Usage.ExecutionUnits)
+		})
+	}
 }

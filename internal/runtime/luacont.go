@@ -667,26 +667,20 @@ RunLoop:
 		case code.Type5Pfx:
 			switch opcode.GetJ() {
 			case code.OpJump:
-				offset := int32(opcode.GetOffset())
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
-				if offset <= 0 {
-					t.CheckCanceled()
-				}
-				pc += offset
+				t.CheckCanceled()
+				pc += int32(opcode.GetOffset())
 				continue RunLoop
 			case code.OpJumpIf:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				test := Truth(getReg(regs, opcode.GetA()))
 				if test == opcode.GetF() {
-					offset := int32(opcode.GetOffset())
-					if offset <= 0 {
-						t.CheckCanceled()
-					}
-					pc += offset
+					pc += int32(opcode.GetOffset())
 				} else {
 					pc++
 				}
@@ -992,6 +986,7 @@ RunLoop:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -1000,23 +995,19 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() == y.AsFloat()
 				} else {
-					t.CheckCanceled()
 					var err error
 					r, err = eq(t, x, y)
 					if err != nil {
 						return nil, err
 					}
 				}
-				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
-				if nextPC <= pc {
-					t.CheckCanceled()
-				}
-				pc = nextPC
+				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLt:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -1025,23 +1016,19 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() < y.AsFloat()
 				} else {
-					t.CheckCanceled()
 					var err error
 					r, err = Lt(t, x, y)
 					if err != nil {
 						return nil, err
 					}
 				}
-				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
-				if nextPC <= pc {
-					t.CheckCanceled()
-				}
-				pc = nextPC
+				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			case code.OpIfLeq:
 				c.pc = pc
 				t.RequireCPU(steps)
 				steps = 0
+				t.CheckCanceled()
 				x := getReg(regs, opcode.GetB())
 				y := getReg(regs, opcode.GetC())
 				var r bool
@@ -1050,18 +1037,13 @@ RunLoop:
 				} else if ifaceType(x.iface) == float64IfaceType && ifaceType(y.iface) == float64IfaceType {
 					r = x.AsFloat() <= y.AsFloat()
 				} else {
-					t.CheckCanceled()
 					var err error
 					r, err = le(t, x, y)
 					if err != nil {
 						return nil, err
 					}
 				}
-				nextPC := jumpAfter(opcodes, pc, r != opcode.Negated())
-				if nextPC <= pc {
-					t.CheckCanceled()
-				}
-				pc = nextPC
+				pc = jumpAfter(opcodes, pc, r != opcode.Negated())
 				continue RunLoop
 			default:
 				panic("unsupported")
