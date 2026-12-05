@@ -62,10 +62,10 @@ func (c *CodeBuilder) Dump() {
 }
 
 func (c *CodeBuilder) DeclareUniqueGotoLabel(name Name, line int) (Label, error) {
-	_, prevLine, ok := c.getGotoLabel(name)
-	if ok {
-		if prevLine > 0 {
-			return 0, fmt.Errorf("label '%s' already defined at line %d", name, prevLine)
+	existing, ok := c.context.getLabelWithDepth(name)
+	if ok && (existing.scopeDepth == c.context.currentDepth() || c.labels[existing.Label]) {
+		if existing.line > 0 {
+			return 0, fmt.Errorf("label '%s' already defined at line %d", name, existing.line)
 		}
 		return 0, fmt.Errorf("label '%s' already defined", name)
 	}

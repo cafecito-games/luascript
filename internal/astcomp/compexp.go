@@ -126,11 +126,15 @@ func (c *expCompiler) ProcessFunctionCallExp(f ast.FunctionCall) {
 
 // ProcessIndexExp compiles a IndexExp.
 func (c *expCompiler) ProcessIndexExp(e ast.IndexExp) {
-	tReg := c.compileExpNoDestHint(e.Coll)
+	tReg := c.compilePrefixTarget(e.Coll)
+	c.compileIndexStep(e, tReg, c.dst)
+}
+
+func (c *compiler) compileIndexStep(e ast.IndexExp, tReg, dst ir.Register) {
 	if s, ok := e.Idx.(ast.String); ok {
 		// A constant key (e.g. a field name) needs no register.
 		c.emitInstr(e, ir.LookupK{
-			Dst:   c.dst,
+			Dst:   dst,
 			Table: tReg,
 			Kidx:  c.GetConstantIndex(ir.String(s.Val)),
 		})
@@ -141,10 +145,47 @@ func (c *expCompiler) ProcessIndexExp(e ast.IndexExp) {
 	}
 	iReg := c.compileExpNoDestHint(e.Idx)
 	c.emitInstr(e, ir.Lookup{
-		Dst:   c.dst,
+		Dst:   dst,
 		Table: tReg,
 		Index: iReg,
 	})
+}
+
+// compilePrefixTarget compiles left-nested IndexExp and FunctionCall chains
+// iteratively so long chains (such as a.b.c... or f()()()...) use O(1) stack.
+func (c *compiler) compilePrefixTarget(e ast.ExpNode) ir.Register {
+	var chain []ast.ExpNode
+	curr := e
+	for {
+		switch node := curr.(type) {
+		case ast.IndexExp:
+			chain = append(chain, node)
+			curr = node.Coll
+		case ast.FunctionCall:
+			chain = append(chain, *node.BFunctionCall)
+			curr = node.Target
+		case ast.BFunctionCall:
+			chain = append(chain, node)
+			curr = node.Target
+		default:
+			if len(chain) == 0 {
+				return c.compileExpNoDestHint(e)
+			}
+			reg := c.compileExpNoDestHint(curr)
+			for i := len(chain) - 1; i >= 0; i-- {
+				dst := c.GetFreeRegister()
+				switch step := chain[i].(type) {
+				case ast.IndexExp:
+					c.compileIndexStep(step, reg, dst)
+				case ast.BFunctionCall:
+					c.compileCallWithTarget(step, reg, false)
+					c.emitInstr(step, ir.Receive{Dst: []ir.Register{dst}})
+				}
+				reg = dst
+			}
+			return reg
+		}
+	}
 }
 
 // ProcessNameExp compiles a NameExp.
@@ -503,7 +544,11 @@ func (c *compiler) getCallerReg() ir.Register {
 }
 
 func (c *compiler) compileCall(f ast.BFunctionCall, tail bool) {
-	fReg := c.compileExpNoDestHint(f.Target)
+	fReg := c.compilePrefixTarget(f.Target)
+	c.compileCallWithTarget(f, fReg, tail)
+}
+
+func (c *compiler) compileCallWithTarget(f ast.BFunctionCall, fReg ir.Register, tail bool) {
 	self := noRegister
 	if f.Method.Val != "" {
 		// self is listed in the call, so it is read at the call: copy a

@@ -147,6 +147,10 @@ func (c *lexicalContext) getLabel(name Name) (label Label, line int, ok bool) {
 	return 0, 0, false
 }
 
+func (c *lexicalContext) currentDepth() int {
+	return len(c.scopes) - 1
+}
+
 func (c *lexicalContext) getLabelWithDepth(name Name) (labelWithLine, bool) {
 	ll, ok := c.activeLabels[name]
 	return ll, ok

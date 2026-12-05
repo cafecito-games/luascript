@@ -3,7 +3,7 @@
 package scanner
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,7 +17,7 @@ type Scanner struct {
 	name             string // used only for error reports.
 	input            []byte // the string being scanned.
 	start, last, pos token.Pos
-	buffer           [2]token.Token // Two buffered tokens are sufficient for a single state transition.
+	buffer           [3]token.Token // Three buffered tokens give headroom beyond a two-token state transition.
 	bufferHead       int
 	bufferCount      int
 	inlineTokens     [8]token.Token
@@ -74,14 +74,13 @@ type stateFn func(*Scanner) stateFn
 
 // emit passes an item back to the client.
 func (l *Scanner) emit(tp token.Type) {
-	lit := l.lit()
 	if tp == token.INVALID {
-		fmt.Println("Cannot emit", string(lit))
-		panic("emit bails out")
+		l.errorToken(token.INVALID, l.start, "illegal character")
+		return
 	}
 	l.pushToken(token.Token{
 		Type: tp,
-		Lit:  lit,
+		Lit:  l.lit(),
 		Pos:  l.start,
 	})
 	l.start = l.pos
@@ -177,17 +176,23 @@ func (l *Scanner) accept(valid string) bool {
 	return false
 }
 
-// errorf returns an error token and terminates the scan
-// by passing back a nil pointer that will be the next
-// state, terminating l.run.
-func (l *Scanner) errorf(tp token.Type, format string, args ...any) stateFn {
-	l.errorMsg = fmt.Sprintf(format, args...)
+// errorToken records an error token at pos and terminates the scan.
+func (l *Scanner) errorToken(tp token.Type, pos token.Pos, msg string) stateFn {
+	l.errorMsg = msg
 	l.pushToken(token.Token{
 		Type: tp,
 		Lit:  l.lit(),
-		Pos:  l.start,
+		Pos:  pos,
 	})
 	return nil
+}
+
+func (l *Scanner) errorMsgToken(tp token.Type, msg string) stateFn {
+	return l.errorToken(tp, l.start, msg)
+}
+
+func formatStartLine(prefix string, line int) string {
+	return prefix + strconv.Itoa(line) + ")"
 }
 
 // Scan returns the next item from the input (or nil)

@@ -2,7 +2,7 @@ package ast
 
 import (
 	"bytes"
-	"fmt"
+	"errors"
 
 	"github.com/cafecito-games/luascript/internal/luastrings"
 	"github.com/cafecito-games/luascript/internal/token"
@@ -73,7 +73,6 @@ func unescapeShortString(inner []byte) ([]byte, error) {
 			out = append(out, '\\')
 			break
 		}
-		escapeStart := index
 		index++
 		switch inner[index] {
 		case 'a':
@@ -113,7 +112,7 @@ func unescapeShortString(inner []byte) ([]byte, error) {
 				end++
 			}
 			if value >= 256 {
-				return nil, fmt.Errorf("decimal escape sequence out of range near '%s'", inner[escapeStart:end])
+				return nil, errors.New("decimal escape too large")
 			}
 			out = append(out, byte(value))
 			index = end - 1
@@ -139,7 +138,7 @@ func unescapeShortString(inner []byte) ([]byte, error) {
 				}
 				if digits > 0 && cursor < len(inner) && inner[cursor] == '}' {
 					if overflow {
-						return nil, fmt.Errorf("unicode escape sequence out of range near '%s'", inner[escapeStart:cursor+1])
+						return nil, errors.New("UTF-8 value too large")
 					}
 					var encoded [6]byte
 					written := luastrings.UTF8EncodeInt32(encoded[:], int32(value))

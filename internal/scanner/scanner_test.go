@@ -163,8 +163,8 @@ func TestScanner(t *testing.T) {
 		},
 		{
 			`   [===[foo]==]`,
-			[]tok{{token.UNFINISHED, `[===[foo]==]`, 3, 1, 4}},
-			"illegal <eof> in long bracket of level 3",
+			[]tok{{token.UNFINISHED, `[===[foo]==]`, 15, 1, 16}},
+			"unfinished long string (starting at line 1)",
 		},
 		//
 		// Short strings
@@ -406,5 +406,110 @@ func TestScannerASCIIAndUTF8LineColumns(t *testing.T) {
 				i, got.Type, got.Lit, got.Line, got.Column,
 				w.tp, w.lit, w.line, w.col)
 		}
+	}
+}
+
+func TestUnfinishedLongBracketMessagesAndLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		wantLine int
+		wantMsg  string
+	}{
+		{
+			name:     "unfinished long comment multiline",
+			src:      "--[[\nx\n",
+			wantLine: 3,
+			wantMsg:  "unfinished long comment (starting at line 1)",
+		},
+		{
+			name:     "unfinished long comment with equals",
+			src:      "--[==[\n",
+			wantLine: 2,
+			wantMsg:  "unfinished long comment (starting at line 1)",
+		},
+		{
+			name:     "unfinished long string multiline",
+			src:      "return [[\n\n",
+			wantLine: 3,
+			wantMsg:  "unfinished long string (starting at line 1)",
+		},
+		{
+			name:     "unfinished long string single line",
+			src:      "[=[",
+			wantLine: 1,
+			wantMsg:  "unfinished long string (starting at line 1)",
+		},
+		{
+			name:     "unfinished long string starting on line 2",
+			src:      "local x = 1\nlocal s = [[\nabc\n",
+			wantLine: 4,
+			wantMsg:  "unfinished long string (starting at line 2)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New("test", []byte(tt.src))
+			var last *token.Token
+			for {
+				tok := s.Scan()
+				if tok == nil {
+					t.Fatal("scanner returned nil before UNFINISHED token")
+				}
+				last = tok
+				if tok.Type == token.UNFINISHED || tok.Type == token.INVALID || tok.Type == token.EOF {
+					break
+				}
+			}
+			if last.Type != token.UNFINISHED {
+				t.Fatalf("expected UNFINISHED token, got %v", last.Type)
+			}
+			if last.Line != tt.wantLine {
+				t.Fatalf("line = %d, want %d", last.Line, tt.wantLine)
+			}
+			if s.ErrorMsg() != tt.wantMsg {
+				t.Fatalf("ErrorMsg() = %q, want %q", s.ErrorMsg(), tt.wantMsg)
+			}
+		})
+	}
+}
+
+func TestScannerNeverPanicsOnBytesAndPunctuationPairs(t *testing.T) {
+	scanToTerminal := func(t *testing.T, input []byte) {
+		t.Helper()
+		s := New("fuzz", input)
+		for steps := 0; steps < len(input)+8; steps++ {
+			tok := s.Scan()
+			if tok == nil {
+				t.Fatalf("input %q: Scan returned nil before terminal token", input)
+			}
+			if tok.Type == token.EOF || tok.Type == token.INVALID || tok.Type == token.UNFINISHED {
+				return
+			}
+		}
+		t.Fatalf("input %q: scanner did not terminate", input)
+	}
+
+	for b := 0; b <= 0xff; b++ {
+		scanToTerminal(t, []byte{byte(b)})
+	}
+
+	punct := []byte("-;(),|&+*%^#]{}=:.<>~/[\"'\\")
+	for _, a := range punct {
+		for _, b := range punct {
+			scanToTerminal(t, []byte{a, b})
+		}
+	}
+
+	// Verify emit(token.INVALID) turns into a normal error token instead of panicking.
+	s := New("invalid-emit", []byte("?"))
+	s.next()
+	s.emit(token.INVALID)
+	tok := s.Scan()
+	if tok == nil || tok.Type != token.INVALID {
+		t.Fatalf("expected INVALID token from emit(token.INVALID), got %v", tok)
+	}
+	if s.ErrorMsg() != "illegal character" {
+		t.Fatalf("ErrorMsg() = %q, want %q", s.ErrorMsg(), "illegal character")
 	}
 }

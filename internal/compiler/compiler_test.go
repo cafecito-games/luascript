@@ -99,21 +99,21 @@ func TestCompileErrorPreservesLineAndColumn(t *testing.T) {
 			source:   "local a = 1\nlocal s = \"\\256\"",
 			wantLine: 2,
 			wantCol:  11,
-			substr:   "decimal escape sequence out of range",
+			substr:   "decimal escape too large",
 		},
 		{
 			name:     "string unicode escape out of range",
 			source:   "local a = 1\nlocal s = \"\\u{80000000}\"",
 			wantLine: 2,
 			wantCol:  11,
-			substr:   "unicode escape sequence out of range",
+			substr:   "UTF-8 value too large",
 		},
 		{
 			name:     "string call arg escape out of range",
 			source:   "local function f() end\nf \"\\256\"",
 			wantLine: 2,
 			wantCol:  3,
-			substr:   "decimal escape sequence out of range",
+			substr:   "decimal escape too large",
 		},
 	}
 	for _, tc := range cases {
