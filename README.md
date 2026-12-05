@@ -299,6 +299,8 @@ printf 'return 1 + 2\n' | luascript run --json -
 luascript run --json --max-execution-units 500 -e 'while true do end'
 luascript test script.lua --cases cases.json --json
 luascript describe --json
+luascript describe --luarc > .luarc.json
+luascript describe --definitions > luascript.meta.lua
 luascript -version
 ```
 
@@ -308,8 +310,11 @@ functions print only their Lua type; add `--json` to see table contents,
 `usage`, and `limits`). `test` compiles once and calls the function returned by
 the chunk with a fresh environment and quota budget per case. `describe` lists
 the installed binary's build metadata (`version`, `commit`, `build_date`), Lua
-version, globals, library members, compiler defaults, and quota defaults, and
-accepts `--json` only.
+version, globals, library members, compiler defaults, and quota defaults. It
+also supports `--luarc` to emit a Lua Language Server `.luarc.json` snippet
+disabling absent or partial Lua 5.5 builtins and `--definitions` to emit a
+`---@meta` Lua definitions file for the live sandbox surface (mutually exclusive
+with `--json`).
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -325,6 +330,8 @@ Quote inline source with the shell's usual quoting rules.
 | `-strict` | `run` (including no-subcommand form) | Run with a strict VM (`NewStrictVM`), rejecting unsupported return values |
 | `--cases <file>` | `test` | Test fixtures as JSON. Use `-` to read fixtures from stdin when the Lua source comes from a file or `-e`. |
 | `--json` | all (including `--help` and `help`) | Write one JSON report to stdout |
+| `--luarc` | `describe` | Emit a Lua Language Server (`.luarc.json`) configuration disabling absent or partial builtins |
+| `--definitions` | `describe` | Emit Lua Language Server (`---@meta`) type definitions for the sandbox surface |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
