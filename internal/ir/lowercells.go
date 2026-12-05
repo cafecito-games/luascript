@@ -67,36 +67,110 @@ func LowerCells(c Code) Code {
 		}
 	}
 
-	// The boxes of the function's own cells.  A captured parameter's first
-	// mention is the recv, which must stay the first opcode (a call stores
-	// an argument straight into the register the callee's recv names), so
-	// its box is made right after the parameters are received, before the
-	// store into it; so is the box of a cell whose first mention is not a
-	// write, which comes before everything else.  A cell that is first
-	// written by receiving the results of a call is a local declared there
-	// ("local a, b = f()", the variables of a generic for loop): its box is
-	// made after the receive, before the store into it, so that in a loop
-	// it is a new one each time round, like any other local's.
+	// The boxes of the function's own cells.  Each own cell's box must
+	// dominate every reachable use of the cell while staying inside any loop
+	// that declares it, so we place NewBox at the lowest common dominator of
+	// all reachable mentions (ignoring ClearReg, which this pass deletes for
+	// cells).  When that block itself mentions the cell:
+	//   - a captured parameter's first mention is the entry recv, which must
+	//     stay first, so its box goes at afterParams;
+	//   - a cell whose first mention is a read also gets its box at afterParams;
+	//   - a cell first written by receiving call results ("local a, b = f()",
+	//     generic for variables) gets its box right after the receive, before
+	//     the store into it, so a loop allocates a fresh box each iteration;
+	//   - otherwise its box goes right before that first mention.
+	// When the dominating block does not mention the cell (for example a
+	// local initialised by a short-circuit "and"/"or" whose branches write
+	// the cell), the box goes right before the block's branch terminator.
 	afterParams := 0
 	for afterParams < len(c.Instructions) && receives(c.Instructions[afterParams]) {
 		afterParams++
 	}
-	boxed := map[Register]bool{}
+	var ownCells []Register
+	mentions := map[Register][]int{}
 	for i, instr := range c.Instructions {
-		writes := instr.Writes()
-		for _, r := range slices.Concat(writes, instr.Reads()) {
-			if !isCell(r) || upvalue[r] || boxed[r] {
+		if _, ok := instr.(ClearReg); ok {
+			continue
+		}
+		for _, r := range slices.Concat(instr.Writes(), instr.Reads()) {
+			if !isCell(r) || upvalue[r] {
 				continue
 			}
-			boxed[r] = true
+			ms := mentions[r]
+			if len(ms) == 0 {
+				ownCells = append(ownCells, r)
+			} else if ms[len(ms)-1] == i {
+				continue
+			}
+			mentions[r] = append(ms, i)
+		}
+	}
+	if len(ownCells) > 0 {
+		g := NewGraph(c.Instructions)
+		blockOf := make([]int, len(c.Instructions))
+		for b, blk := range g.Blocks {
+			for i := blk.Start; i < blk.End; i++ {
+				blockOf[i] = b
+			}
+		}
+		insertAtFirstMention := func(r Register, idx int) {
+			instr := c.Instructions[idx]
 			switch {
-			case !slices.Contains(writes, r) || receives(instr) && i < afterParams:
+			case !slices.Contains(instr.Writes(), r) || receives(instr) && idx < afterParams:
 				e.InsertBefore(afterParams, NewBox{Dst: r})
 			case receives(instr):
-				e.InsertBefore(i+1, NewBox{Dst: r})
+				e.InsertBefore(idx+1, NewBox{Dst: r})
 			default:
-				e.InsertBefore(i, NewBox{Dst: r})
+				e.InsertBefore(idx, NewBox{Dst: r})
 			}
+		}
+		for _, r := range ownCells {
+			ms := mentions[r]
+			dom := -1
+			for _, idx := range ms {
+				b := blockOf[idx]
+				if !g.Reachable(b) {
+					continue
+				}
+				if dom < 0 {
+					dom = b
+				} else {
+					dom = g.commonDominator(dom, b)
+				}
+			}
+			if dom < 0 {
+				// All mentions are unreachable; keep the box next to the first
+				// unreachable mention so reachable code pays no cost.
+				idx := ms[0]
+				if receives(c.Instructions[idx]) {
+					e.InsertBefore(idx+1, NewBox{Dst: r})
+				} else {
+					e.InsertBefore(idx, NewBox{Dst: r})
+				}
+				continue
+			}
+			firstInDom := -1
+			for _, idx := range ms {
+				if blockOf[idx] == dom {
+					firstInDom = idx
+					break
+				}
+			}
+			if firstInDom >= 0 {
+				insertAtFirstMention(r, firstInDom)
+				continue
+			}
+			blk := g.Blocks[dom]
+			pos := blk.End
+			if pos > blk.Start {
+				if _, jumps, next := controlFlow(c.Instructions[pos-1]); jumps || !next {
+					pos--
+				}
+			}
+			if pos < afterParams {
+				pos = afterParams
+			}
+			e.InsertBefore(pos, NewBox{Dst: r})
 		}
 	}
 

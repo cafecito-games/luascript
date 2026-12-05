@@ -214,16 +214,14 @@ func (c *CodeBuilder) EmitJump(lblName Name, line int) bool {
 	if !ok {
 		return false
 	}
-	if c.context.capturedCount > 0 {
-		for depth := len(c.context.scopes) - 1; depth > target.scopeDepth; depth-- {
-			start := c.context.scopes[depth].localStart
-			end := len(c.context.localEntries)
-			if depth+1 < len(c.context.scopes) {
-				end = c.context.scopes[depth+1].localStart
-			}
-			for _, reg := range c.context.capturedRegsInRange(start, end) {
-				c.EmitNoLine(ClearReg{Dst: reg})
-			}
+	// Clear captured locals whose scopes this jump exits so markFixed sees
+	// their lifetimes end along back-edges (e.g. backward goto loops) and
+	// PropagateCopies invalidates copies across the jump. LowerCells drops
+	// ClearReg for cells once those passes finish.
+	if c.context.capturedCount > 0 && target.scopeDepth+1 < len(c.context.scopes) {
+		start := c.context.scopes[target.scopeDepth+1].localStart
+		for _, reg := range c.context.capturedRegsInRange(start, len(c.context.localEntries)) {
+			c.EmitNoLine(ClearReg{Dst: reg})
 		}
 	}
 	targetHeight := c.context.scopes[target.scopeDepth].height

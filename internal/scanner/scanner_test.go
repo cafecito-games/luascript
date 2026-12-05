@@ -348,3 +348,63 @@ func TestScannerTokenSlabNoAliasing(t *testing.T) {
 		}
 	}
 }
+
+func TestScannerForNumberIgnoresLeadingWhitespace(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		wantType token.Type
+		wantLit  string
+		wantLine int
+		wantCol  int
+	}{
+		{"spaces before int", "   42", token.NUMDEC, "42", 1, 4},
+		{"tabs and negative float", "\t -3.5e2", token.NUMDEC, "-3.5e2", 1, 3},
+		{"newline before hex", "\n  +0x1f", token.NUMHEX, "+0x1f", 2, 3},
+		{"no leading space", "123", token.NUMDEC, "123", 1, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := New("num", []byte(tt.input), ForNumber())
+			got := s.Scan()
+			if got == nil {
+				t.Fatal("expected token, got nil")
+			}
+			if got.Type != tt.wantType || string(got.Lit) != tt.wantLit || got.Line != tt.wantLine || got.Column != tt.wantCol {
+				t.Fatalf("got (%v, %q, %d:%d), want (%v, %q, %d:%d)",
+					got.Type, got.Lit, got.Line, got.Column,
+					tt.wantType, tt.wantLit, tt.wantLine, tt.wantCol)
+			}
+		})
+	}
+}
+
+func TestScannerASCIIAndUTF8LineColumns(t *testing.T) {
+	src := "-- comment\n\rlocal s = \"café\\z  \n  ok\"\r\nreturn s"
+	s := New("utf8", []byte(src))
+	want := []struct {
+		tp   token.Type
+		lit  string
+		line int
+		col  int
+	}{
+		{token.KwLocal, "local", 2, 1},
+		{token.IDENT, "s", 2, 7},
+		{token.SgAssign, "=", 2, 9},
+		{token.STRING, "\"café\\z  \n  ok\"", 2, 11},
+		{token.KwReturn, "return", 4, 1},
+		{token.IDENT, "s", 4, 8},
+		{token.EOF, "", 4, 9},
+	}
+	for i, w := range want {
+		got := s.Scan()
+		if got == nil {
+			t.Fatalf("token %d: got nil", i)
+		}
+		if got.Type != w.tp || string(got.Lit) != w.lit || got.Line != w.line || got.Column != w.col {
+			t.Fatalf("token %d: got (%v, %q, %d:%d), want (%v, %q, %d:%d)",
+				i, got.Type, got.Lit, got.Line, got.Column,
+				w.tp, w.lit, w.line, w.col)
+		}
+	}
+}

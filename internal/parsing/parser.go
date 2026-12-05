@@ -489,13 +489,13 @@ func (p *Parser) ShortExp(t *token.Token) (ast.ExpNode, *token.Token) {
 	case token.NUMDEC, token.NUMHEX:
 		n, err := ast.NewNumber(t)
 		if err != nil {
-			panic(err)
+			panic(Error{Got: t, Message: err.Error()})
 		}
 		exp, t = n, p.Scan()
 	case token.STRING:
 		s, err := ast.NewString(t)
 		if err != nil {
-			panic(err)
+			panic(Error{Got: t, Message: err.Error()})
 		}
 		exp, t = s, p.Scan()
 	case token.LONGSTRING:
@@ -570,29 +570,29 @@ func (p *Parser) FunctionDef(startTok *token.Token) (ast.Function, *token.Token)
 	var names []ast.Name
 	hasEtc := false
 	var varargName *ast.Name
-ParamsLoop:
-	for {
-		switch t.Type {
-		case token.IDENT:
-			names = append(names, ast.NewName(t))
-			t = p.Scan()
-			if t.Type != token.SgComma {
-				break ParamsLoop
-			}
-			t = p.Scan()
-		case token.SgEtc:
-			hasEtc = true
-			t = p.Scan()
-			if t.Type == token.IDENT {
-				name := ast.NewName(t)
-				varargName = &name
+	if t.Type != token.SgCloseBkt {
+	ParamsLoop:
+		for {
+			switch t.Type {
+			case token.IDENT:
+				names = append(names, ast.NewName(t))
 				t = p.Scan()
+				if t.Type != token.SgComma {
+					break ParamsLoop
+				}
+				t = p.Scan()
+			case token.SgEtc:
+				hasEtc = true
+				t = p.Scan()
+				if t.Type == token.IDENT {
+					name := ast.NewName(t)
+					varargName = &name
+					t = p.Scan()
+				}
+				break ParamsLoop
+			default:
+				tokenError(t, "<name> or '...'")
 			}
-			break ParamsLoop
-		case token.SgCloseBkt:
-			break ParamsLoop
-		default:
-			tokenError(t, "")
 		}
 	}
 	expectType(t, token.SgCloseBkt, "')'")
@@ -694,7 +694,7 @@ func (p *Parser) Args(t *token.Token) ([]ast.ExpNode, *token.Token) {
 	case token.STRING:
 		arg, err := ast.NewString(t)
 		if err != nil {
-			panic(err)
+			panic(Error{Got: t, Message: err.Error()})
 		}
 		return []ast.ExpNode{arg}, p.Scan()
 	case token.LONGSTRING:

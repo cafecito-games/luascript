@@ -56,13 +56,38 @@ func TestNewStringFastAndEscapedPaths(t *testing.T) {
 		{`"hello world"`, "hello world"},
 		{`'plain utf-8 café'`, "plain utf-8 café"},
 		{`"line1\nline2"`, "line1\nline2"},
+		{`"\a\b\f\n\r\t\v\\\"\'"`, "\a\b\f\n\r\t\v\\\"'"},
+		{"\"a\\\nb\"", "a\nb"},
+		{"\"a\\\r\nb\"", "a\nb"},
+		{"\"a\\\n\rb\"", "a\nb"},
+		{"\"a\\\rb\"", "a\nb"},
+		{`"\x00\x41\xff\xFF"`, "\x00A\xff\xff"},
+		{`"\0\65\255\0651"`, "\x00A\xffA1"},
+		{`"\u{0}\u{42}\u{000000000043}\u{1F600}"`, "\x00BC😀"},
+		{`"\u{7fffffff}"`, "\xfd\xbf\xbf\xbf\xbf\xbf"},
 		{`"\x41\65\u{42}"`, "AAB"},
-		{"\"a\\z  \n\tb\"", "ab"},
+		{"\"a\\z  \n\t\v\fb\"", "ab"},
+		{"\"a\\z\"", "a"},
 	}
 	for _, tc := range cases {
 		node, err := NewString(&token.Token{Type: token.STRING, Lit: []byte(tc.literal)})
 		require.NoError(t, err, tc.literal)
 		assert.Equal(t, tc.want, string(node.Val), tc.literal)
+	}
+
+	errCases := []struct {
+		literal string
+		substr  string
+	}{
+		{`"\256"`, `decimal escape sequence out of range near '\256'`},
+		{`"\999"`, `decimal escape sequence out of range near '\999'`},
+		{`"\u{80000000}"`, `unicode escape sequence out of range near '\u{80000000}'`},
+		{`"\u{100000000000000000}"`, `unicode escape sequence out of range near '\u{100000000000000000}'`},
+	}
+	for _, tc := range errCases {
+		_, err := NewString(&token.Token{Type: token.STRING, Lit: []byte(tc.literal)})
+		require.Error(t, err, tc.literal)
+		assert.Contains(t, err.Error(), tc.substr, tc.literal)
 	}
 }
 

@@ -75,7 +75,6 @@ func scanShortComment(l *Scanner) stateFn {
 	for {
 		switch c := l.next(); c {
 		case '\n':
-			l.acceptRune('\r')
 			l.ignore()
 			return scanToken
 		case -1:
@@ -169,7 +168,7 @@ func scanShortString(q rune) stateFn {
 					switch c {
 					case '\n':
 						// Nothing to do
-					case 'a', 'b', 'f', 'n', 'r', 't', 'v', 'z', '"', '\'', '\\':
+					case 'a', 'b', 'f', 'n', 'r', 't', 'v', '"', '\'', '\\':
 						break
 					default:
 						return l.errorf(token.INVALID, "illegal escaped character")
@@ -187,6 +186,7 @@ func scanShortString(q rune) stateFn {
 // For scanning numbers e.g. in files
 func scanNumberPrefix(l *Scanner) stateFn {
 	accept(l, isSpace, -1)
+	l.ignore()
 	l.accept("+-")
 	return scanNumber
 }
