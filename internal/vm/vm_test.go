@@ -43,7 +43,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 			return nil, nil
 		})
 
-		usage, err := machine.Eval(unit, 2, false, func(env *rt.Table) error {
+		usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
 			machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
 			return nil
 		}, nil)
@@ -84,6 +84,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 			unit,
 			2,
 			false,
+			false,
 			func(env *rt.Table) error {
 				machine.Runtime().SetTable(env, rt.StringValue("record"), rt.FunctionValue(recordFunction))
 				return nil
@@ -107,7 +108,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 10_000, MaxMemoryBytes: 128 * 1024})
-		_, err := machine.Eval(unit, 1, false, nil, nil)
+		_, err := machine.Eval(unit, 1, false, false, nil, nil)
 		require.Error(t, err)
 		var runtimeErr *RuntimeError
 		require.ErrorAs(t, err, &runtimeErr)
@@ -125,7 +126,7 @@ func TestMachineClosesToBeClosedVariablesOnUncaughtError(t *testing.T) {
 		`)
 
 		machine := New(Limits{MaxExecutionUnits: 500, MaxMemoryBytes: 128 * 1024})
-		usage, err := machine.Eval(unit, 1, false, nil, nil)
+		usage, err := machine.Eval(unit, 1, false, false, nil, nil)
 		require.ErrorIs(t, err, ErrExecutionLimitExceeded)
 		assert.GreaterOrEqual(t, usage.ExecutionUnits, uint64(500))
 	})
@@ -140,7 +141,7 @@ func TestMachineRecoveredHostPanicPreservesResourceUsage(t *testing.T) {
 		panic("host callback panic")
 	})
 
-	usage, err := machine.Eval(unit, 2, false, func(env *rt.Table) error {
+	usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -169,7 +170,7 @@ func TestMachineRecoveredHostPanicDuringCloseCleanupPreservesUsage(t *testing.T)
 		panic("close callback panic")
 	})
 
-	usage, err := machine.Eval(unit, 2, false, func(env *rt.Table) error {
+	usage, err := machine.Eval(unit, 2, false, false, func(env *rt.Table) error {
 		machine.Runtime().SetTable(env, rt.StringValue("boom"), rt.FunctionValue(boomFunction))
 		return nil
 	}, nil)
@@ -192,7 +193,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 		units[index] = unit
 
 		var got int64
-		_, err := machine.Eval(unit, 1, false, nil, func(results []rt.Value) error {
+		_, err := machine.Eval(unit, 1, false, false, nil, func(results []rt.Value) error {
 			require.Len(t, results, 1)
 			got = results[0].AsInt()
 			return nil
@@ -208,7 +209,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	recentUnit := units[totalUnits-1]
 	cachedCode := machine.compiledCode[recentUnit]
 	require.NotNil(t, cachedCode)
-	_, err := machine.Eval(recentUnit, 1, false, nil, nil)
+	_, err := machine.Eval(recentUnit, 1, false, false, nil, nil)
 	require.NoError(t, err)
 	assert.Same(t, cachedCode, machine.compiledCode[recentUnit])
 
@@ -218,7 +219,7 @@ func TestMachineCompiledCodeCacheIsBounded(t *testing.T) {
 	assert.False(t, stillPresent)
 
 	var reloaded int64
-	_, err = machine.Eval(evictedUnit, 1, false, nil, func(results []rt.Value) error {
+	_, err = machine.Eval(evictedUnit, 1, false, false, nil, func(results []rt.Value) error {
 		require.Len(t, results, 1)
 		reloaded = results[0].AsInt()
 		return nil

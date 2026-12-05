@@ -64,10 +64,8 @@ type Usage struct {
 
 // RuntimeError carries a Lua execution error message and traceback.
 type RuntimeError struct {
-	Message            string
-	Traceback          string
-	ReplacedInClose    bool
-	BodyExecutionUnits uint64
+	Message   string
+	Traceback string
 }
 
 func (runtimeErr *RuntimeError) Error() string {
@@ -115,20 +113,23 @@ type HostFunc func(call *HostCall) ([]rt.Value, error)
 
 // Machine is a reusable, single-threaded, deterministic, quota-enforced Lua VM.
 type Machine struct {
-	runtime           *rt.Runtime
-	stdlib            *stdlib.Bundle
-	baseEnvMeta       *rt.Table
-	limits            Limits
-	compiledCode      map[*compiler.Unit]*rt.Code
-	compiledCodeOrder []*compiler.Unit
-	compiledCodeNext  int
-	chunkResultBuffer [1]rt.Value
-	argumentBuffer    [8]rt.Value
-	chunkTermination  *rt.Termination
-	resultValues      []rt.Value
-	resultTermination *rt.Termination
-	capturedUsage     Usage
-	running           bool
+	runtime                 *rt.Runtime
+	stdlib                  *stdlib.Bundle
+	baseEnvMeta             *rt.Table
+	limits                  Limits
+	compiledCode            map[*compiler.Unit]*rt.Code
+	compiledCodeOrder       []*compiler.Unit
+	compiledCodeNext        int
+	chunkResultBuffer       [1]rt.Value
+	argumentBuffer          [8]rt.Value
+	chunkTermination        *rt.Termination
+	resultValues            []rt.Value
+	resultTermination       *rt.Termination
+	errorObserver           *rt.GoFunction
+	pendingArgError         bool
+	lastUncaughtWasArgError bool
+	capturedUsage           Usage
+	running                 bool
 }
 
 // New creates a new Machine with frozen standard libraries and validated limits.
@@ -149,8 +150,34 @@ func New(limits Limits) *Machine {
 	}
 	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
 	machine.resultTermination = rt.NewTermination(nil, nil, &machine.resultValues)
+	machine.errorObserver = runtimeInstance.NewGoFunction(
+		func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+			machine.lastUncaughtWasArgError = machine.pendingArgError
+			machine.pendingArgError = false
+			return continuation.PushingNext1(thread.Runtime, continuation.Arg(0)), nil
+		},
+		"error_observer",
+		1,
+		false,
+		rt.NoYieldAcross,
+	)
+	machine.errorObserver.SolemnlyDeclareCompliance(
+		rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
+	)
 	machine.Reset(limits)
 	return machine
+}
+
+// MarkPendingArgError marks that the error being returned from the active host
+// callback is an uncaught host argument decoding error.
+func (machine *Machine) MarkPendingArgError() {
+	machine.pendingArgError = true
+}
+
+// LastUncaughtWasArgError reports whether the most recent uncaught Lua error
+// observed during the last execution originated from MarkPendingArgError.
+func (machine *Machine) LastUncaughtWasArgError() bool {
+	return machine.lastUncaughtWasArgError
 }
 
 // Limits returns the machine's active resource limits.
@@ -239,10 +266,11 @@ func (machine *Machine) Eval(
 	unit *compiler.Unit,
 	envCapacity int,
 	skipDefaultGlobalSelf bool,
+	observeErrors bool,
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, buildGlobals, nil, consumeResults)
+	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, observeErrors, buildGlobals, nil, consumeResults)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -252,17 +280,19 @@ func (machine *Machine) Call(
 	unit *compiler.Unit,
 	envCapacity int,
 	skipDefaultGlobalSelf bool,
+	observeErrors bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, err error) {
-	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, buildGlobals, buildArguments, consumeResults)
+	return machine.executeGuarded(unit, envCapacity, skipDefaultGlobalSelf, observeErrors, buildGlobals, buildArguments, consumeResults)
 }
 
 func (machine *Machine) executeGuarded(
 	unit *compiler.Unit,
 	envCapacity int,
 	skipDefaultGlobalSelf bool,
+	observeErrors bool,
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
@@ -279,10 +309,13 @@ func (machine *Machine) executeGuarded(
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
 	machine.capturedUsage = Usage{}
+	machine.pendingArgError = false
+	machine.lastUncaughtWasArgError = false
 	machine.running = true
 
 	defer func() {
 		machine.running = false
+		machine.pendingArgError = false
 		clear(machine.chunkResultBuffer[:])
 		clear(machine.argumentBuffer[:])
 		clear(machine.resultValues)
@@ -305,9 +338,11 @@ func (machine *Machine) executeGuarded(
 		},
 		RequiredFlags: rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
 	}
+	if observeErrors {
+		contextDefinition.MessageHandler = machine.errorObserver
+	}
 
 	var hostError error
-	var bodyError error
 	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, func() error {
 		defer machine.CaptureUsage()
 
@@ -329,7 +364,6 @@ func (machine *Machine) executeGuarded(
 		if buildArguments == nil {
 			machine.resultValues = machine.resultValues[:0]
 			if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.resultTermination); err != nil {
-				bodyError = err
 				return err
 			}
 			if consumeResults != nil {
@@ -343,7 +377,6 @@ func (machine *Machine) executeGuarded(
 
 		machine.chunkTermination.Reset()
 		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
-			bodyError = err
 			return err
 		}
 		functionValue := machine.chunkTermination.Get(0)
@@ -360,7 +393,6 @@ func (machine *Machine) executeGuarded(
 
 		machine.resultValues = machine.resultValues[:0]
 		if err := rt.Call(thread, functionValue, arguments, machine.resultTermination); err != nil {
-			bodyError = err
 			return err
 		}
 		if consumeResults != nil {
@@ -380,15 +412,7 @@ func (machine *Machine) executeGuarded(
 		}
 	}
 	if callErr != nil {
-		translated := translateRuntimeError(callErr)
-		var runtimeErr *RuntimeError
-		if errors.As(translated, &runtimeErr) {
-			runtimeErr.BodyExecutionUnits = machine.capturedUsage.ExecutionUnits
-			if bodyError != nil && callErr != bodyError {
-				runtimeErr.ReplacedInClose = true
-			}
-		}
-		return usage, translated
+		return usage, translateRuntimeError(callErr)
 	}
 	if hostError != nil {
 		return usage, hostError

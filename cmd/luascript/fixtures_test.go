@@ -137,6 +137,15 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 			local first <close> = setmetatable({}, { __close = function() end })
 			local second <close> = setmetatable({}, { __close = function() mock(function() end) end })
 			error("body")
+		elseif mode == "close_tostring_then_ok" then
+			local first <close> = setmetatable({}, { __close = function() end })
+			local second <close> = setmetatable({}, {
+				__close = function()
+					local value = setmetatable({}, { __tostring = function() mock(function() end) end })
+					tostring(value)
+				end,
+			})
+			error("body")
 		elseif mode == "deep" then
 			local nested = {}
 			for i = 1, 35 do
@@ -150,12 +159,13 @@ func TestFixturesExpectedHostArgumentErrorHasNoSpuriousDiagnostic(t *testing.T) 
 		{"name":"expected unsupported arg via tostring","args":[{"$mock":"m"},"tostring"],"error":"unsupported_value"},
 		{"name":"expected unsupported arg during close","args":[{"$mock":"m"},"close"],"error":"unsupported_value"},
 		{"name":"expected unsupported arg preserved across close","args":[{"$mock":"m"},"close_then_ok"],"error":"unsupported_value"},
+		{"name":"expected tostring arg preserved across close","args":[{"$mock":"m"},"close_tostring_then_ok"],"error":"unsupported_value"},
 		{"name":"expected nesting arg","args":[{"$mock":"m"},"deep"],"error":"nesting_too_deep"}
 	]}`
 	result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
 	require.Zero(t, result.code, result.stdout)
-	require.Len(t, result.Cases, 5)
-	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
+	require.Len(t, result.Cases, 6)
+	for index, wantCode := range []string{"unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "unsupported_value", "nesting_too_deep"} {
 		entry := result.Cases[index]
 		assert.True(t, entry.OK)
 		assert.Empty(t, entry.Diagnostics)
@@ -312,14 +322,9 @@ func TestFixturesCaughtInvalidMockCallFollowedByUnrelatedErrorFails(t *testing.T
 	require.Len(t, caughtCloseResult.Cases[0].Diagnostics, 1)
 	assert.Equal(t, "unexpected_mock_call", caughtCloseResult.Cases[0].Diagnostics[0].Code)
 
-	// An earlier <close> handler replacing a later <close> handler's mock argument error must fail even if mock is named "error".
+	// An earlier <close> handler replacing a later <close> handler's mock argument error must fail even on the same line when mock is named "error".
 	replacedCloseScript := `return function(mock)
-		local first <close> = setmetatable({}, {
-			__close = function() error("luascript: unsupported Lua value: function", 0) end,
-		})
-		local second <close> = setmetatable({}, {
-			__close = function() mock(function() end) end,
-		})
+		local first <close> = setmetatable({}, { __close = function() error("luascript: unsupported Lua value: function") end }); local second <close> = setmetatable({}, { __close = function() mock(function() end) end })
 		error("body", 0)
 	end`
 	replacedCloseResult := invokeJSON(t, `{"cases":[{"name":"replaced close mock","args":[{"$mock":"error"}],"error":"unsupported_value"}]}`,

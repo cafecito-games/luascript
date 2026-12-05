@@ -204,8 +204,8 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 	}
 	var argumentError *luascript.HostArgumentError
 	invalidMockArg := errors.As(err, &argumentError)
-	expectedArgumentError := isStandaloneHostArgumentError(err) && test.errorCode != "" &&
-		result.Error != nil && result.Error.Code == test.errorCode &&
+	expectedArgumentError := isStandaloneHostArgumentError(err) && !argumentError.Caught &&
+		test.errorCode != "" && result.Error != nil && result.Error.Code == test.errorCode &&
 		errorCode(argumentError, "") == test.errorCode
 
 	switch {

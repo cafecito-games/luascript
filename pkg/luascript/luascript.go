@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/cafecito-games/luascript/internal/compiler"
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -180,6 +178,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		chunk.unit,
 		envCapacity,
 		overridesGlobalSelf,
+		instance.strict,
 		bridge.globalsBuilder(options.Globals),
 		bridge.decodeResults,
 	)
@@ -221,6 +220,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		chunk.unit,
 		envCapacity,
 		overridesGlobalSelf,
+		instance.strict,
 		bridge.globalsBuilder(options.Globals),
 		buildArguments,
 		bridge.decodeResults,
@@ -303,15 +303,12 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	if bridge.argumentError != nil {
 		var joined []error
-		if err != nil && !isDirectArgumentRuntimeError(err, usage, bridge) {
+		if err != nil && !bridge.machine.LastUncaughtWasArgError() {
 			joined = append(joined, translateVMError(err))
 		}
 		joined = append(joined, bridge.argumentError)
 		if bridge.secondArgumentError != nil {
 			joined = append(joined, bridge.secondArgumentError)
-		}
-		if bridge.subsequentHostCall != "" {
-			joined = append(joined, fmt.Errorf("host function %q called after invalid host argument", bridge.subsequentHostCall))
 		}
 		if len(joined) == 1 {
 			return result, bridge.argumentError
@@ -323,45 +320,6 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	}
 	result.Values = bridge.results
 	return result, nil
-}
-
-func isDirectArgumentRuntimeError(err error, usage vm.Usage, bridge *valueBridge) bool {
-	if bridge.argumentErrorInPcall || bridge.argumentError == nil || bridge.argumentError.Err == nil {
-		return false
-	}
-	var runtimeErr *vm.RuntimeError
-	if !errors.As(err, &runtimeErr) {
-		return false
-	}
-	if !hasMatchingArgumentMessage(runtimeErr.Message, bridge.argumentError.Err.Error(), bridge.argumentErrorLine) {
-		return false
-	}
-	if usage.ExecutionUnits == bridge.argumentErrorCPU {
-		return true
-	}
-	if bridge.argumentErrorCPU <= runtimeErr.BodyExecutionUnits {
-		if runtimeErr.ReplacedInClose {
-			return false
-		}
-		if runtimeErr.BodyExecutionUnits == bridge.argumentErrorCPU {
-			return true
-		}
-	}
-	name := bridge.argumentError.Function
-	if name == "" {
-		name = "<go function>"
-	}
-	expectedFrame := fmt.Sprintf("in function %s (file [Go])", name)
-	firstFrame, _, _ := strings.Cut(runtimeErr.Traceback, "\n")
-	return firstFrame == expectedFrame
-}
-
-func hasMatchingArgumentMessage(message, cause string, expectedLine int) bool {
-	if expectedLine <= 0 {
-		return message == cause
-	}
-	suffix := ":" + strconv.Itoa(expectedLine) + ": " + cause
-	return len(message) > len(suffix) && strings.HasSuffix(message, suffix)
 }
 
 func translateVMError(err error) error {
