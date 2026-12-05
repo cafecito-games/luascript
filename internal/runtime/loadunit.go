@@ -28,6 +28,10 @@ type Code struct {
 	// for RegCount registers, worked out once rather than at every call.
 	regClass, regSize int
 
+	// frameMem is the accounted byte cost of a LuaCont frame for this function
+	// (LuaCont struct plus RegCount register slots), precomputed once.
+	frameMem uint64
+
 	// slotCache holds a hint for each constant-key table access in the
 	// code, by opcode position, which the access reads and updates.  See
 	// slotcache.go.
@@ -202,6 +206,7 @@ func (r *Runtime) LoadLuaUnit(unit *code.Unit, env Value) *Closure {
 			r.RequireArrSize(unsafe.Sizeof(lookupHint{}), len(c.code))
 			c.slotCache = make([]lookupHint, len(c.code))
 			c.regClass, c.regSize = poolClass(int(c.RegCount))
+			c.frameMem = frameMemBytes(c.RegCount)
 			constants[i] = CodeValue(c)
 		default:
 			panic("Unsupported constant type")

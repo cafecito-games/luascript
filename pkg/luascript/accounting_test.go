@@ -14,6 +14,7 @@ func TestExecutionUnitsExactRegression(t *testing.T) {
 		name          string
 		source        string
 		expectedUnits uint64
+		expectedMem   uint64
 		expectedFirst int64
 	}{
 		{
@@ -30,6 +31,7 @@ end
 return sum
 `,
 			expectedUnits: 2568,
+			expectedMem:   120,
 			expectedFirst: 16640800,
 		},
 		{
@@ -42,6 +44,7 @@ end
 return fib(14)
 `,
 			expectedUnits: 10365,
+			expectedMem:   208,
 			expectedFirst: 377,
 		},
 		{
@@ -63,6 +66,7 @@ end
 return total
 `,
 			expectedUnits: 1128,
+			expectedMem:   10736,
 			expectedFirst: 825,
 		},
 		{
@@ -90,6 +94,7 @@ end
 return run(), closed
 `,
 			expectedUnits: 129,
+			expectedMem:   2933,
 			expectedFirst: 120,
 		},
 	}
@@ -113,6 +118,7 @@ return run(), closed
 			require.True(t, ok)
 			assert.Equal(t, tc.expectedFirst, val)
 			assert.Equal(t, tc.expectedUnits, res.Usage.ExecutionUnits)
+			assert.Equal(t, tc.expectedMem, res.Usage.MemoryBytes)
 		})
 	}
 }
@@ -154,4 +160,29 @@ func TestRunawayLoopEnforcesExecutionLimitWithinBasicBlock(t *testing.T) {
 			assert.Equal(t, limit, res.Usage.ExecutionUnits)
 		})
 	}
+}
+
+func TestDeepRecursionEnforcesFrameMemoryLimit(t *testing.T) {
+	chunk, err := luascript.Compile("deep_rec", []byte(`
+local function dive(n)
+  if n == 0 then return 0 end
+  return 1 + dive(n - 1)
+end
+return dive(500)
+`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	const memLimit uint64 = 16 * 1024
+	vm, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: 1_000_000,
+			MaxMemoryBytes:    memLimit,
+		},
+	})
+	require.NoError(t, err)
+
+	res, err := vm.Eval(chunk, luascript.CallOptions{})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
+	assert.LessOrEqual(t, res.Usage.MemoryBytes, memLimit)
 }

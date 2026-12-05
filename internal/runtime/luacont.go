@@ -24,13 +24,20 @@ type LuaCont struct {
 
 var _ Cont = (*LuaCont)(nil)
 
+func frameMemBytes(regCount int16) uint64 {
+	if regCount <= 0 {
+		return uint64(unsafe.Sizeof(LuaCont{}))
+	}
+	return uint64(unsafe.Sizeof(LuaCont{})) + uint64(unsafe.Sizeof(Value{}))*uint64(regCount)
+}
+
 // NewLuaCont returns a new LuaCont from a closure and next, a continuation to
 // push results into.
 func NewLuaCont(t *Thread, clos *Closure, next Cont) *LuaCont {
 	if clos.upvalueIndex < len(clos.Upvalues) {
 		panic("Closure not ready")
 	}
-	t.RequireArrSize(unsafe.Sizeof(Value{}), int(clos.RegCount))
+	t.RequireMem(clos.frameMem)
 	registers := t.regPool.getIn(clos.regClass, clos.regSize, int(clos.RegCount))
 	registers[0] = ContValue(next)
 	// The upvalues the function uses: the box of one it may write or
@@ -44,7 +51,6 @@ func NewLuaCont(t *Thread, clos *Closure, next Cont) *LuaCont {
 		}
 	}
 	cont := t.luaContPool.get()
-	t.RequireSize(unsafe.Sizeof(LuaCont{}))
 	// A continuation from the pool is all zeros, as release left it, and so
 	// is a new one: only the fields that aren't need setting.  Assigning a
 	// whole LuaCont would write every field again.
@@ -78,10 +84,10 @@ func (c *LuaCont) release(r *Runtime) {
 		r.ReleaseMem(c.etcMem)
 		c.etcMem = 0
 	}
+	frameMem := c.frameMem
 	r.regPool.releaseIn(c.regClass, c.regSize, c.registers)
-	r.ReleaseArrSize(unsafe.Sizeof(Value{}), int(c.RegCount))
 	r.luaContPool.release(c)
-	r.ReleaseSize(unsafe.Sizeof(LuaCont{}))
+	r.ReleaseMem(frameMem)
 }
 
 func (c *LuaCont) releaseUnwound(r *Runtime) {

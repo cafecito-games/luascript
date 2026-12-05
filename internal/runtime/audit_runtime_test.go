@@ -1108,6 +1108,7 @@ func TestShortStringValueZeroAllocAndSemantics(t *testing.T) {
 		RegCount: 2,
 	}
 	str2Code.regClass, str2Code.regSize = poolClass(int(str2Code.RegCount))
+	str2Code.frameMem = frameMemBytes(str2Code.RegCount)
 	require.NoError(t, str2Code.verify())
 	clos := NewClosure(r, str2Code)
 	term := NewTerminationWith(nil, 1, false)
