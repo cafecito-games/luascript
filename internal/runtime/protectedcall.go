@@ -37,7 +37,8 @@ type protectedCall struct {
 	closeStackHeight int
 	depth            int
 
-	results []Value // What the function returned
+	results      []Value // What the function returned
+	hasErrorCont bool
 }
 
 var _ Cont = (*protectedCall)(nil)
@@ -63,17 +64,53 @@ func (t *Thread) ProtectedCall(name string, f Value, args []Value, handler Calla
 		depth:            t.protectedCallDepth + 1,
 	}
 	if p.depth > maxProtectedCallDepth {
-		return p.caught(t, errors.New("stack overflow"))
+		return p.fail(t, errors.New("stack overflow"))
 	}
 	c, err := Continue(t, f, p)
 	if err != nil {
-		return p.caught(t, err)
+		return p.fail(t, err)
 	}
 	t.protectedCallDepth = p.depth
 	t.Push(c, args...)
 	_ = t.triggerCall(t, c)
 	return c
 }
+
+func (p *protectedCall) fail(t *Thread, err error) Cont {
+	if p.handler != nil && p.depth <= maxProtectedCallDepth+maxErrorsInMessageHandler {
+		t.RequireSize(unsafe.Sizeof(protectedCallErrorCont{}))
+		p.hasErrorCont = true
+		t.protectedCallDepth = p.depth
+		return &protectedCallErrorCont{next: p, err: err}
+	}
+	return p.caught(t, err)
+}
+
+func (p *protectedCall) release(r *Runtime) {
+	if len(p.results) > 0 {
+		r.ReleaseArrSize(unsafe.Sizeof(Value{}), len(p.results))
+		p.results = nil
+	}
+	if p.hasErrorCont {
+		r.ReleaseSize(unsafe.Sizeof(protectedCallErrorCont{}))
+		p.hasErrorCont = false
+	}
+	r.ReleaseSize(unsafe.Sizeof(protectedCall{}))
+}
+
+type protectedCallErrorCont struct {
+	next *protectedCall
+	err  error
+}
+
+var _ Cont = (*protectedCallErrorCont)(nil)
+
+func (c *protectedCallErrorCont) Next() Cont                        { return c.next }
+func (c *protectedCallErrorCont) Parent() Cont                      { return c.next }
+func (c *protectedCallErrorCont) DebugInfo() *DebugInfo             { return c.next.DebugInfo() }
+func (c *protectedCallErrorCont) Push(*Runtime, Value)              {}
+func (c *protectedCallErrorCont) PushEtc(*Runtime, []Value)         {}
+func (c *protectedCallErrorCont) RunInThread(*Thread) (Cont, error) { return nil, c.err }
 
 // Push implements Cont.Push: p keeps the results of the function until it
 // runs.  They cannot go to the next continuation as they come, because
@@ -96,6 +133,7 @@ func (p *protectedCall) RunInThread(t *Thread) (Cont, error) {
 	_ = t.triggerReturn(t, p)
 	p.next.Push(t.Runtime, BoolValue(true))
 	p.next.PushEtc(t.Runtime, p.results)
+	p.release(t.Runtime)
 	return p.next, nil
 }
 
@@ -109,6 +147,7 @@ func (p *protectedCall) caught(t *Thread, err error) Cont {
 	_ = t.triggerReturn(t, p)
 	p.next.Push(t.Runtime, BoolValue(false))
 	p.next.Push(t.Runtime, ErrorValue(err))
+	p.release(t.Runtime)
 	return p.next
 }
 

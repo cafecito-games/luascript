@@ -119,12 +119,8 @@ func indexError(coll Value) error {
 }
 
 // SetIndex sets the item in a collection for the given key, using the
-// '__newindex' metamethod if appropriate.  SetIndex always consumes CPU if it
-// doesn't return an error.
+// '__newindex' metamethod if appropriate.  SetIndex always consumes CPU.
 func SetIndex(t *Thread, coll Value, idx Value, val Value) error {
-	if idx.IsNil() {
-		return errors.New("index is nil")
-	}
 	t.RequireCPU(1)
 	kind := keyKindOf(idx)
 	tbl, isTable := coll.TryTable()
@@ -136,10 +132,7 @@ func SetIndex(t *Thread, coll Value, idx Value, val Value) error {
 			if tbl.resetString(idx, val) {
 				return nil
 			}
-		} else {
-			if idx.IsNaN() {
-				return errTableIndexIsNaN
-			}
+		} else if !idx.IsNil() && !idx.IsNaN() {
 			if tbl.Reset(idx, val) || tbl.setInArrayRoom(idx, val) {
 				return nil
 			}
@@ -177,6 +170,12 @@ func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind
 				if tbl.frozen {
 					return errTableIsReadOnly
 				}
+				if idx.IsNil() {
+					return errTableIndexIsNil
+				}
+				if idx.IsNaN() {
+					return errTableIndexIsNaN
+				}
 				t.SetTable(tbl, idx, val)
 				return nil
 			}
@@ -197,10 +196,7 @@ func setIndexChain(t *Thread, coll Value, idx Value, val Value, tbl *Table, kind
 			if tbl.resetString(idx, val) {
 				return nil
 			}
-		} else {
-			if idx.IsNaN() {
-				return errTableIndexIsNaN
-			}
+		} else if !idx.IsNil() && !idx.IsNaN() {
 			if tbl.Reset(idx, val) {
 				return nil
 			}
@@ -309,15 +305,26 @@ func Call1(t *Thread, f Value, args ...Value) (Value, error) {
 	return term.Get(0), nil
 }
 
+func isConcatScalar(v Value) bool {
+	switch v.iface.(type) {
+	case string, int64, float64:
+		return true
+	default:
+		return false
+	}
+}
+
 // Concat returns x .. y, possibly calling the '__concat' metamethod.
 func Concat(t *Thread, x, y Value) (Value, error) {
-	var sx, sy string
-	var okx, oky bool
-	if sx, okx = x.ToString(); okx {
-		if sy, oky = y.ToString(); oky {
-			t.RequireBytes(len(sx) + len(sy))
-			return StringValue(sx + sy), nil
-		}
+	okx := isConcatScalar(x)
+	oky := isConcatScalar(y)
+	if okx && oky {
+		sx, _ := x.ToString()
+		sy, _ := y.ToString()
+		totalLen := len(sx) + len(sy)
+		t.RequireCPU(uint64(totalLen/64) + 1)
+		t.RequireBytes(totalLen)
+		return StringValue(sx + sy), nil
 	}
 	res, err, ok := metabin(t, metaConcat, x, y)
 	if ok {
@@ -360,7 +367,7 @@ func plainLen(v Value) (n int64, ok bool) {
 // for.
 func metaLenValue(t *Thread, v Value) (Value, error) {
 	res := NewTerminationWith(t.CurrentCont(), 1, false)
-	err, ok := metacall(t, v, metaLen, []Value{v}, res)
+	err, ok := metacall(t, v, metaLen, []Value{v, v}, res)
 	if ok {
 		if err != nil {
 			return NilValue, err
@@ -409,6 +416,7 @@ func (r *Runtime) SetEnv(t *Table, name string, v Value) {
 // defined by f.  Useful when writing libraries
 func (r *Runtime) SetEnvGoFunc(t *Table, name string, f GoFunctionFunc, nArgs int, hasEtc bool, opts ...GoFunctionOption) *GoFunction {
 	gof := NewGoFunction(f, name, nArgs, hasEtc, opts...)
+	gof.id = r.nextID()
 	r.SetTable(t, StringValue(name), FunctionValue(gof))
 	return gof
 }
@@ -640,7 +648,7 @@ func metabin(t *Thread, f metaID, x Value, y Value) (Value, error, bool) {
 
 func metaun(t *Thread, f metaID, x Value) (Value, error, bool) {
 	res := NewTerminationWith(t.CurrentCont(), 1, false)
-	err, ok := metacall(t, x, f, []Value{x}, res)
+	err, ok := metacall(t, x, f, []Value{x, x}, res)
 	if ok {
 		return res.Get(0), err, true
 	}

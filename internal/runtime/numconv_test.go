@@ -376,3 +376,54 @@ func clampWant(n int64) int {
 	}
 	return int(n)
 }
+
+func TestStringToNumberEdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		wantN int64
+		wantF float64
+		wantT NumberType
+	}{
+		{"invalid leading hex prefix", "0xZZZZ0000000000000001", 0, 0, NaN},
+		{"invalid char in hex prefix", "0x123g0000000000000001", 0, 0, NaN},
+		{"valid long hex wraps mod 2^64", "0x10000000000000001", 1, 0, IsInt},
+		{"valid negative long hex", "-0x10000000000000001", -1, 0, IsInt},
+		{"double sign plus minus int", "+-5", 0, 0, NaN},
+		{"double sign plus plus int", "++5", 0, 0, NaN},
+		{"double sign plus minus float", "+-1.5", 0, 0, NaN},
+		{"double sign minus plus int", "-+5", 0, 0, NaN},
+		{"double sign minus minus int", "--5", 0, 0, NaN},
+		{"bare plus", "+", 0, 0, NaN},
+		{"bare minus", "-", 0, 0, NaN},
+		{"go underscore float", "1_000.5", 0, 0, NaN},
+		{"go underscore int", "1_000", 0, 0, NaN},
+		{"go underscore hex", "0x1_0", 0, 0, NaN},
+		{"go underscore exp", "1e1_0", 0, 0, NaN},
+		{"lua ascii whitespace", " \f\n\r\t\v42 \f\n\r\t\v", 42, 0, IsInt},
+		{"unicode nbsp leading rejected", "\u00a042", 0, 0, NaN},
+		{"unicode nbsp trailing rejected", "42\u00a0", 0, 0, NaN},
+		{"unicode em space rejected", "\u200042", 0, 0, NaN},
+		{"min int64 preserved", "-9223372036854775808", math.MinInt64, 0, IsInt},
+		{"positive hex float", "+0x1.8p1", 0, 3.0, IsFloat},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, f, tp := StringToNumber(tt.input)
+			if n != tt.wantN || f != tt.wantF || tp != tt.wantT {
+				t.Errorf("StringToNumber(%q) = (%d, %g, %d), want (%d, %g, %d)",
+					tt.input, n, f, tp, tt.wantN, tt.wantF, tt.wantT)
+			}
+			n2, f2, tp2 := ToNumber(StringValue(tt.input))
+			if n2 != tt.wantN || f2 != tt.wantF || tp2 != tt.wantT {
+				t.Errorf("ToNumber(%q) = (%d, %g, %d), want (%d, %g, %d)",
+					tt.input, n2, f2, tp2, tt.wantN, tt.wantF, tt.wantT)
+			}
+			_, tp3 := ToNumberValue(StringValue(tt.input))
+			if tp3 != tt.wantT {
+				t.Errorf("ToNumberValue(%q) type = %d, want %d", tt.input, tp3, tt.wantT)
+			}
+		})
+	}
+}

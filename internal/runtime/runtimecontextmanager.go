@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"math/bits"
 	"strings"
 )
 
@@ -24,16 +25,31 @@ type runtimeContextManager struct {
 	// further down its chain were made outside the context.
 	startCont Cont
 
-	trackCpu  bool
-	trackMem  bool
-	stopLevel StopLevel
+	trackCpu     bool
+	trackMem     bool
+	stopLevel    StopLevel
+	cpuFastLimit uint64
+	memFastLimit uint64
+	termErr      ContextTerminationError
 }
 
 var _ RuntimeContext = (*runtimeContextManager)(nil)
 
+func fastLimit(hardLimit uint64, stopLevel StopLevel) uint64 {
+	if stopLevel&HardStop != 0 {
+		return 0
+	}
+	if hardLimit > 0 {
+		return hardLimit
+	}
+	return ^uint64(0)
+}
+
 func (m *runtimeContextManager) initRoot() {
 	*m = runtimeContextManager{
-		status: StatusLive,
+		status:       StatusLive,
+		cpuFastLimit: ^uint64(0),
+		memFastLimit: ^uint64(0),
 	}
 }
 
@@ -52,6 +68,8 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 		status:        StatusLive,
 		trackCpu:      hardLimits.Cpu > 0,
 		trackMem:      hardLimits.Memory > 0,
+		cpuFastLimit:  fastLimit(hardLimits.Cpu, 0),
+		memFastLimit:  fastLimit(hardLimits.Memory, 0),
 	}
 }
 
@@ -93,8 +111,12 @@ func (m *runtimeContextManager) Parent() RuntimeContext {
 
 func (m *runtimeContextManager) SetStopLevel(stopLevel StopLevel) {
 	m.stopLevel |= stopLevel
-	if stopLevel&HardStop != 0 && m.status == StatusLive {
-		m.KillContext()
+	if stopLevel&HardStop != 0 {
+		m.cpuFastLimit = m.usedResources.Cpu
+		m.memFastLimit = m.usedResources.Memory
+		if m.status == StatusLive {
+			m.KillContext()
+		}
 	}
 }
 
@@ -121,7 +143,10 @@ func (m *runtimeContextManager) PushContext(ctx RuntimeContextDef) {
 	}
 	m.trackCpu = m.hardLimits.Cpu > 0 || m.softLimits.Cpu > 0
 	m.trackMem = m.hardLimits.Memory > 0 || m.softLimits.Memory > 0
+	m.cpuFastLimit = fastLimit(m.hardLimits.Cpu, m.stopLevel)
+	m.memFastLimit = fastLimit(m.hardLimits.Memory, m.stopLevel)
 	m.status = StatusLive
+	m.termErr = ContextTerminationError{}
 	m.messageHandler = ctx.MessageHandler
 	m.parent = &parent
 }
@@ -141,13 +166,18 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 }
 
 func (m *runtimeContextManager) RequireCPU(cpuAmount uint64) {
-	if m.trackCpu {
-		m.requireCPU(cpuAmount)
+	if !m.trackCpu {
+		return
 	}
+	if m.cpuFastLimit-m.usedResources.Cpu <= cpuAmount {
+		m.requireCPUSlow(cpuAmount)
+		return
+	}
+	m.usedResources.Cpu += cpuAmount
 }
 
 //go:noinline
-func (m *runtimeContextManager) requireCPU(cpuAmount uint64) {
+func (m *runtimeContextManager) requireCPUSlow(cpuAmount uint64) {
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -156,6 +186,9 @@ func (m *runtimeContextManager) requireCPU(cpuAmount uint64) {
 		cpuUsed = ^uint64(0)
 	}
 	m.usedResources.Cpu = cpuUsed
+	if cpuUsed > m.cpuFastLimit {
+		m.cpuFastLimit = cpuUsed
+	}
 	if atLimit(cpuUsed, m.hardLimits.Cpu) {
 		m.terminateWithKind(TerminationCPULimit, "CPU limit of %d exceeded", m.hardLimits.Cpu)
 	}
@@ -169,13 +202,18 @@ func (m *runtimeContextManager) UnusedCPU() uint64 {
 }
 
 func (m *runtimeContextManager) RequireMem(memAmount uint64) {
-	if m.trackMem {
-		m.requireMem(memAmount)
+	if !m.trackMem {
+		return
 	}
+	if m.memFastLimit-m.usedResources.Memory <= memAmount {
+		m.requireMemSlow(memAmount)
+		return
+	}
+	m.usedResources.Memory += memAmount
 }
 
 //go:noinline
-func (m *runtimeContextManager) requireMem(memAmount uint64) {
+func (m *runtimeContextManager) requireMemSlow(memAmount uint64) {
 	if m.stopLevel&HardStop != 0 {
 		m.KillContext()
 	}
@@ -184,6 +222,9 @@ func (m *runtimeContextManager) requireMem(memAmount uint64) {
 		memUsed = ^uint64(0)
 	}
 	m.usedResources.Memory = memUsed
+	if memUsed > m.memFastLimit {
+		m.memFastLimit = memUsed
+	}
 	if atLimit(memUsed, m.hardLimits.Memory) {
 		m.terminateWithKind(TerminationMemoryLimit, "memory limit of %d exceeded", m.hardLimits.Memory)
 	}
@@ -199,7 +240,12 @@ func (m *runtimeContextManager) RequireArrSize(sz uintptr, n int) (mem uint64) {
 	if n <= 0 {
 		return 0
 	}
-	mem = uint64(sz) * uint64(n)
+	hi, lo := bits.Mul64(uint64(sz), uint64(n))
+	if hi != 0 {
+		mem = ^uint64(0)
+	} else {
+		mem = lo
+	}
 	m.RequireMem(mem)
 	return
 }
@@ -252,7 +298,16 @@ func (m *runtimeContextManager) UnusedMem() uint64 {
 // memory costs scale linearly with output size.
 func (m *runtimeContextManager) LinearUnused(cpuFactor uint64) uint64 {
 	mem := m.UnusedMem()
-	cpu := m.UnusedCPU() * cpuFactor
+	unusedCPU := m.UnusedCPU()
+	var cpu uint64
+	if unusedCPU > 0 && cpuFactor > 0 {
+		hi, lo := bits.Mul64(unusedCPU, cpuFactor)
+		if hi != 0 {
+			cpu = ^uint64(0)
+		} else {
+			cpu = lo
+		}
+	}
 	switch {
 	case cpu == 0:
 		return mem
@@ -267,11 +322,12 @@ func (m *runtimeContextManager) LinearUnused(cpuFactor uint64) uint64 {
 
 // LinearRequire consumes amt memory and amt/cpuFactor CPU units.
 func (m *runtimeContextManager) LinearRequire(cpuFactor uint64, amt uint64) {
-	if m.trackMem {
-		m.usedResources.Memory += amt
+	if cpuFactor > 0 {
+		m.RequireCPU(amt / cpuFactor)
+	} else {
+		m.RequireCPU(amt)
 	}
-	m.RequireCPU(amt / cpuFactor)
-	m.RequireMem(0)
+	m.RequireMem(amt)
 }
 
 // KillContext forcefully terminates the context with "force kill".
@@ -289,8 +345,9 @@ func (m *runtimeContextManager) terminateWithKind(kind TerminationKind, format s
 		return
 	}
 	m.status = StatusKilled
-	panic(ContextTerminationError{
+	m.termErr = ContextTerminationError{
 		message: fmt.Sprintf(format, args...),
 		kind:    kind,
-	})
+	}
+	panic(m.termErr)
 }

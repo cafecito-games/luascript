@@ -57,9 +57,20 @@ func (c *Code) verify() error {
 			if pc+words >= len(c.code) {
 				return fmt.Errorf("opcode %d: call with %d arguments runs past the end of the code", pc, n)
 			}
-			for _, r := range code.ArgRegs(c.code[pc+1:pc+1+words], n) {
-				if err := c.verifyRegisters(r); err != nil {
-					return fmt.Errorf("opcode %d: argument %w", pc, err)
+			for i := range words {
+				w := c.code[pc+1+i]
+				clear := w.ArgClears()
+				remaining := n - 3*i
+				for k, r := range [3]code.Reg{w.GetA(), w.GetB(), w.GetC()} {
+					if k >= remaining {
+						break
+					}
+					if err := c.verifyRegisters(r); err != nil {
+						return fmt.Errorf("opcode %d: argument %w", pc, err)
+					}
+					if clear[k] && r == code.ValueReg(0) {
+						return fmt.Errorf("opcode %d: argument clears continuation register r0", pc)
+					}
 				}
 			}
 			for i := pc + 1; i <= pc+words; i++ {
@@ -174,18 +185,32 @@ func jumpTarget(pc int, op code.Opcode) (int, bool) {
 // literals or operators.
 func (c *Code) verifyOpcode(pc int, op code.Opcode) error {
 	if op.HasType1() {
-		return c.verifyRegisters(op.GetA(), op.GetB(), op.GetC())
+		if err := c.verifyDestRegisters(op.GetA()); err != nil {
+			return err
+		}
+		return c.verifyRegisters(op.GetB(), op.GetC())
 	}
 	switch op.TypePfx() {
 	case code.Type2Pfx:
+		if !op.GetF() {
+			if err := c.verifyDestRegisters(op.GetA()); err != nil {
+				return err
+			}
+			return c.verifyRegisters(op.GetB(), op.GetC())
+		}
 		return c.verifyRegisters(op.GetA(), op.GetB(), op.GetC())
 	case code.Type7Pfx:
 		if err := c.verifyNextJump(pc); err != nil {
 			return err
 		}
 		switch p := op.GetP(); p {
-		case code.OpPrepFor, code.OpAdvFor:
-			return c.verifyRegisters(op.GetA(), op.GetB(), op.GetC())
+		case code.OpPrepFor:
+			return c.verifyDestRegisters(op.GetA(), op.GetB(), op.GetC())
+		case code.OpAdvFor:
+			if err := c.verifyDestRegisters(op.GetA()); err != nil {
+				return err
+			}
+			return c.verifyRegisters(op.GetB(), op.GetC())
 		case code.OpIfEq, code.OpIfLt, code.OpIfLeq:
 			if a := op.GetA(); a > 1 {
 				return fmt.Errorf("predicate with A = %d, not 0 or 1", a)
@@ -198,14 +223,56 @@ func (c *Code) verifyOpcode(pc int, op code.Opcode) error {
 		if err := c.verifyConstant(op.GetK8().ToKIndex()); err != nil {
 			return err
 		}
+		if !op.GetF() {
+			if err := c.verifyDestRegisters(op.GetA()); err != nil {
+				return err
+			}
+			return c.verifyRegisters(op.GetB())
+		}
 		return c.verifyRegisters(op.GetA(), op.GetB())
 	case code.Type6Pfx:
+		if !op.GetF() {
+			if err := c.verifyDestRegisters(op.GetA()); err != nil {
+				return err
+			}
+			return c.verifyRegisters(op.GetB())
+		}
 		return c.verifyRegisters(op.GetA(), op.GetB())
 	case code.Type4Pfx:
 		if !op.HasType4a() {
+			switch unopK := op.GetUnOpK(); unopK {
+			case code.OpCC, code.OpTable, code.OpStr0, code.OpStr1, code.OpBool, code.OpNil, code.OpNewBox:
+			default:
+				return fmt.Errorf("unknown constant operation %d", unopK)
+			}
+			if !op.GetF() {
+				return c.verifyDestRegisters(op.GetA())
+			}
 			return c.verifyRegisters(op.GetA())
 		}
-		return c.verifyRegisters(op.GetA(), op.GetB())
+		switch unop := op.GetUnOp(); unop {
+		case code.OpNeg, code.OpBitNot, code.OpLen, code.OpCont, code.OpTailCont,
+			code.OpId, code.OpLoad, code.OpTruth, code.OpNot:
+			if !op.GetF() {
+				if err := c.verifyDestRegisters(op.GetA()); err != nil {
+					return err
+				}
+				return c.verifyRegisters(op.GetB())
+			}
+			return c.verifyRegisters(op.GetA(), op.GetB())
+		case code.OpMkVarargTable:
+			if err := c.verifyDestRegisters(op.GetB()); err != nil {
+				return err
+			}
+			if !op.GetF() {
+				return c.verifyDestRegisters(op.GetA())
+			}
+			return c.verifyRegisters(op.GetA())
+		case code.OpStore, code.OpUpvalue, code.OpEtcId, code.OpCheckNotDefined:
+			return c.verifyRegisters(op.GetA(), op.GetB())
+		default:
+			return fmt.Errorf("unknown unary operation %d", unop)
+		}
 	case code.Type5Pfx:
 		switch op.GetJ() {
 		case code.OpJump, code.OpJumpIf:
@@ -216,15 +283,39 @@ func (c *Code) verifyOpcode(pc int, op code.Opcode) error {
 		}
 		return c.verifyRegisters(op.GetA())
 	case code.Type3Pfx:
-		if op.GetY().LoadsK() {
-			if err := c.verifyConstant(op.GetKIndex()); err != nil {
+		y := op.GetY()
+		if y.LoadsK() {
+			k := op.GetKIndex()
+			if err := c.verifyConstant(k); err != nil {
 				return err
 			}
+			if y == code.OpClosureK {
+				if codeVal, ok := c.consts[k].TryCode(); !ok || codeVal == nil {
+					return fmt.Errorf("closure constant K%d is not code", k)
+				}
+			}
+		}
+		if !op.GetF() {
+			return c.verifyDestRegisters(op.GetA())
 		}
 		return c.verifyRegisters(op.GetA())
 	default: // Type0Pfx
-		return c.verifyRegisters(op.GetA())
+		return c.verifyDestRegisters(op.GetA())
 	}
+}
+
+// verifyDestRegisters checks that each destination register is within the frame
+// and does not overwrite r0 (which holds the caller's continuation).
+func (c *Code) verifyDestRegisters(regs ...code.Reg) error {
+	for _, r := range regs {
+		if r == code.ValueReg(0) {
+			return fmt.Errorf("register r0 holds the continuation and cannot be overwritten")
+		}
+		if int(r) >= int(c.RegCount) {
+			return fmt.Errorf("register %s outside the frame (%d registers)", r, c.RegCount)
+		}
+	}
+	return nil
 }
 
 // verifyConstant checks that k is an index into the constant table.

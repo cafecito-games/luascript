@@ -82,3 +82,23 @@ func TestGoContEtcPooled(t *testing.T) {
 		}
 	}
 }
+
+func TestRegPoolZeroSizeDisablesPooling(t *testing.T) {
+	p := mkValuePool(0)
+	for _, n := range []int{1, 8, 16, 64, 512, 1024} {
+		s := p.get(n)
+		p.release(s)
+	}
+	for class, free := range p.free {
+		if len(free) != 0 {
+			t.Errorf("WithRegPoolSize(0): class %d retained %d slices, want 0", class, len(free))
+		}
+	}
+
+	r := New(nil, WithRegPoolSize(0))
+	s := r.regPool.get(4)
+	r.regPool.release(s)
+	if len(r.regPool.free[0]) != 0 {
+		t.Errorf("Runtime with WithRegPoolSize(0) retained %d slices, want 0", len(r.regPool.free[0]))
+	}
+}

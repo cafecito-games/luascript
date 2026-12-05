@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"math"
 	"testing"
 )
 
@@ -346,5 +347,267 @@ func TestQueueDoesNotGrowArrayPart(t *testing.T) {
 		if v := tbl.Get(IntValue(i)); v.AsInt() != i {
 			t.Errorf("t[%d] = %v", i, v)
 		}
+	}
+}
+
+func TestMixedTableNextDeleteDuringIteration(t *testing.T) {
+	tbl := NewTable()
+	tbl.Set(IntValue(1), StringValue("a"))
+	tbl.Set(IntValue(2), StringValue("b"))
+	tbl.Set(IntValue(3), StringValue("c"))
+	tbl.Set(StringValue("hashKey"), IntValue(99))
+
+	seen := map[Value]Value{}
+	k := NilValue
+	for {
+		var val Value
+		var ok bool
+		k, val, ok = tbl.Next(k)
+		if !ok {
+			t.Fatalf("Next failed during deletion iteration at key %v", k)
+		}
+		if k.IsNil() {
+			break
+		}
+		seen[k] = val
+		// Delete current element while iterating (including shrinking a.len on last array key).
+		tbl.Set(k, NilValue)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("saw %d entries, want 4: %v", len(seen), seen)
+	}
+	if seen[StringValue("hashKey")] != IntValue(99) {
+		t.Fatalf("hash entry missed after array deletion: %v", seen)
+	}
+}
+
+func TestMixedTableNextNonPositiveFloatKeys(t *testing.T) {
+	tbl := NewTable()
+	tbl.Set(IntValue(0), StringValue("zero"))
+	tbl.Set(IntValue(-1), StringValue("minusOne"))
+	tbl.Set(StringValue("other"), IntValue(7))
+
+	for _, key := range []Value{
+		FloatValue(0.0),
+		FloatValue(math.Copysign(0, -1)),
+		FloatValue(-1.0),
+	} {
+		_, _, ok := tbl.Next(key)
+		if !ok {
+			t.Errorf("Next(%v) failed; expected normalized integer key lookup", key)
+		}
+	}
+}
+
+func TestHashTableChurnCompaction(t *testing.T) {
+	tbl := NewTable()
+	for i := int64(1); i <= 10000; i++ {
+		key := StringValue("key_" + string(rune('a'+i%26)) + "_" + IntValue(i).StringForTest())
+		tbl.Set(key, IntValue(i))
+		tbl.Set(key, NilValue)
+	}
+	if tbl.hashTable != nil && len(tbl.slots) > 8 {
+		t.Fatalf("hash table grew to %d slots under 1-key churn, expected compaction", len(tbl.slots))
+	}
+}
+
+func TestHashTableUpdateExistingKeyDuringIterationDoesNotRehash(t *testing.T) {
+	tbl := NewTableWithCapacity(0, 4)
+	for _, k := range []string{"k1", "k2", "k3", "k4"} {
+		tbl.Set(StringValue(k), IntValue(1))
+	}
+	for _, k := range []string{"k1", "k2", "k3", "k4"} {
+		tbl.Set(StringValue(k), NilValue)
+	}
+	tbl.Set(StringValue("a"), IntValue(1))
+	tbl.Set(StringValue("b"), IntValue(2))
+
+	firstKey, _, ok := tbl.Next(NilValue)
+	if !ok || firstKey.IsNil() {
+		t.Fatalf("Next(nil) = (%v, _, %v)", firstKey, ok)
+	}
+	otherKey := StringValue("b")
+	if firstKey == otherKey {
+		otherKey = StringValue("a")
+	}
+	// Delete current key and update the other existing key via Set (rawset).
+	tbl.Set(firstKey, NilValue)
+	if alloc := tbl.Set(otherKey, IntValue(99)); alloc != 0 {
+		t.Fatalf("updating existing key allocated %d bytes (triggered rehash)", alloc)
+	}
+	secondKey, secondVal, ok := tbl.Next(firstKey)
+	if !ok || secondKey != otherKey || secondVal != IntValue(99) {
+		t.Fatalf("Next(%v) = (%v, %v, %v), want (%v, 99, true)", firstKey, secondKey, secondVal, ok, otherKey)
+	}
+
+	// Updating an existing integer key at arraySize+1 in the hash part during
+	// iteration must update in place rather than growing the array and skipping it.
+	mixed := NewTableWithCapacity(2, 2)
+	mixed.Set(IntValue(3), IntValue(3))
+	mixed.Set(IntValue(4), IntValue(4))
+	mixed.Set(IntValue(1), IntValue(1))
+	mixed.Set(IntValue(4), IntValue(40))
+
+	seen := map[int64]int64{}
+	for k, val, ok := mixed.Next(NilValue); ok && !k.IsNil(); k, val, ok = mixed.Next(k) {
+		seen[k.AsInt()] = val.AsInt()
+		if k == IntValue(4) {
+			if alloc := mixed.Set(IntValue(3), IntValue(30)); alloc != 0 {
+				t.Fatalf("updating existing hash key 3 allocated %d bytes", alloc)
+			}
+		}
+	}
+	if len(seen) != 3 || seen[1] != 1 || seen[3] != 30 || seen[4] != 40 {
+		t.Fatalf("traversal saw %v, want {1:1, 3:30, 4:40}", seen)
+	}
+}
+
+func (v Value) StringForTest() string {
+	s, _ := v.ToString()
+	return s
+}
+
+func TestMixedTableLenBinarySearchHashPart(t *testing.T) {
+	// Populate 10,000 sequential integer keys directly in the hash part.
+	mt := &mixedTable{}
+	for i := int64(1); i <= 10000; i++ {
+		if mt.full() {
+			mt.hashTable = mt.hashTable.grow()
+		}
+		mt.set(IntValue(i), IntValue(i))
+	}
+	if got := mt.len(); got != 10000 {
+		t.Fatalf("mt.len() = %d, want 10000", got)
+	}
+	// Remove a middle key; len() must still return a valid Lua border.
+	mt.removeKey(IntValue(5000))
+	border := mt.len()
+	if border > 0 && mt.get(IntValue(border)).IsNil() {
+		t.Fatalf("invalid border %d: t[%d] is nil", border, border)
+	}
+	if !mt.get(IntValue(border + 1)).IsNil() {
+		t.Fatalf("invalid border %d: t[%d] is non-nil", border, border+1)
+	}
+}
+
+func TestArrayRemoveBoundedScanAndBorder(t *testing.T) {
+	tbl := NewTableWithCapacity(10000, 0)
+	tbl.Set(IntValue(1), IntValue(10))
+	tbl.Set(IntValue(10000), IntValue(20))
+
+	// Removing tail over a large nil hole must remain O(1) and preserve valid border semantics.
+	for range 200 {
+		tbl.Set(IntValue(10000), NilValue)
+		border := tbl.Len()
+		if border != 1 {
+			t.Fatalf("after removing tail, Len() = %d, want 1", border)
+		}
+		if tbl.itemCount() != 1 {
+			t.Fatalf("itemCount() = %d, want 1", tbl.itemCount())
+		}
+		tbl.Set(IntValue(10000), IntValue(20))
+		if tbl.Len() != 10000 {
+			t.Fatalf("after restoring tail, Len() = %d, want 10000", tbl.Len())
+		}
+	}
+}
+
+func TestTableNextChargesCPUAndIsDeterministicAcrossCalls(t *testing.T) {
+	r := New(nil)
+	tbl := r.NewTableWithCapacity(500, 0)
+	r.SetTable(tbl, IntValue(500), StringValue("tail"))
+	tbl.Freeze()
+
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
+	beforeFirst := r.UsedResources().Cpu
+	k, val, ok := r.TableNext(tbl, NilValue)
+	afterFirst := r.UsedResources().Cpu
+	r.PopContext()
+	if !ok || k != IntValue(500) || val != StringValue("tail") {
+		t.Fatalf("first TableNext = (%v, %v, %v), want (500, tail, true)", k, val, ok)
+	}
+	if afterFirst-beforeFirst != 499 {
+		t.Fatalf("expected 499 CPU units for 499 skipped holes, got %d", afterFirst-beforeFirst)
+	}
+
+	// Unmetered Table.Next read between contexts must not alter subsequent metered CPU usage.
+	_, _, _ = tbl.Next(NilValue)
+
+	r.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100000}})
+	beforeSecond := r.UsedResources().Cpu
+	k2, val2, ok2 := r.TableNext(tbl, NilValue)
+	afterSecond := r.UsedResources().Cpu
+	r.PopContext()
+	if !ok2 || k2 != IntValue(500) || val2 != StringValue("tail") {
+		t.Fatalf("second TableNext = (%v, %v, %v), want (500, tail, true)", k2, val2, ok2)
+	}
+	if afterSecond-beforeSecond != afterFirst-beforeFirst {
+		t.Fatalf("CPU charge changed across calls: first=%d, second=%d", afterFirst-beforeFirst, afterSecond-beforeSecond)
+	}
+}
+
+func TestNewTableFromSliceReflectsExternalUpdates(t *testing.T) {
+	backing := []Value{IntValue(1), NilValue}
+	tbl := NewTableFromSlice(backing)
+	if tbl.Len() != 1 {
+		t.Fatalf("initial Len() = %d, want 1", tbl.Len())
+	}
+
+	// Mutating the backing slice directly must remain visible to Get, Len, and Next.
+	backing[1] = IntValue(2)
+	if got := tbl.Get(IntValue(2)); got != IntValue(2) {
+		t.Fatalf("Get(2) = %v, want 2", got)
+	}
+	if tbl.Len() != 2 {
+		t.Fatalf("Len() after external update = %d, want 2", tbl.Len())
+	}
+	seen := map[int64]Value{}
+	for k, val, ok := tbl.Next(NilValue); ok && !k.IsNil(); k, val, ok = tbl.Next(k) {
+		seen[k.AsInt()] = val
+	}
+	if len(seen) != 2 || seen[1] != IntValue(1) || seen[2] != IntValue(2) {
+		t.Fatalf("Next() saw %v, want {1:1, 2:2}", seen)
+	}
+
+	// Deleting key 2, restoring it through the backing slice, growing via key 3,
+	// and deleting keys 1 and 3 must keep key 2 visible to Next().
+	tbl.Set(IntValue(2), NilValue)
+	backing[1] = IntValue(2)
+	tbl.Set(IntValue(3), IntValue(3))
+	tbl.Set(IntValue(1), NilValue)
+	tbl.Set(IntValue(3), NilValue)
+	k, val, ok := tbl.Next(NilValue)
+	if !ok || k != IntValue(2) || val != IntValue(2) {
+		t.Fatalf("after grow+deletes, Next(nil) = (%v, %v, %v), want (2, 2, true)", k, val, ok)
+	}
+}
+
+func TestTableNextEnforcesCPULimitDuringScan(t *testing.T) {
+	r := New(nil)
+	tbl := r.NewTableWithCapacity(100000, 0)
+	r.SetTable(tbl, IntValue(100000), IntValue(1))
+	tbl.Freeze()
+
+	_, err := r.MainThread().CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 2},
+	}, func() error {
+		r.TableNext(tbl, NilValue)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected CPU limit termination during TableNext scan")
+	}
+
+	// An unmetered Table.Next read must not prevent a subsequent identical metered call from hitting the same CPU limit.
+	_, _, _ = tbl.Next(NilValue)
+
+	_, err2 := r.MainThread().CallContext(RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 2},
+	}, func() error {
+		r.TableNext(tbl, NilValue)
+		return nil
+	})
+	if err2 == nil {
+		t.Fatal("expected identical CPU limit termination after intermediate Table.Next read")
 	}
 }

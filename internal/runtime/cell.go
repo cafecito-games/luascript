@@ -14,28 +14,39 @@ import "errors"
 // must be set to 3.  This is achieved by having x live in a Cell, which the
 // function holds in a register and f holds as an upvalue; the load, store
 // and newbox opcodes are the only ones that touch its contents.
+type cellBox struct {
+	val Value
+	id  uint64
+}
+
 type Cell struct {
-	ref *Value
+	box *cellBox
 }
 
 // NewCell returns a new Cell containing the given value.
 func NewCell(v Value) Cell {
-	return Cell{&v}
+	return Cell{box: &cellBox{val: v}}
 }
 
-// newCell returns a new Cell instance containing the given value.
-func newCell(v Value) Cell {
-	return NewCell(v)
+func newCellWithID(id uint64, v Value) Cell {
+	return Cell{box: &cellBox{val: v, id: id}}
 }
 
 // get returns the value that the cell c contains.
 func (c Cell) get() Value {
-	return *c.ref
+	return c.box.val
 }
 
-// set sets the the value contained by c to v.
+// set sets the value contained by c to v.
 func (c Cell) set(v Value) {
-	*c.ref = v
+	c.box.val = v
+}
+
+func (c Cell) cellID() uint64 {
+	if c.box == nil {
+		return 0
+	}
+	return c.box.id
 }
 
 // BoxValue returns a Value holding the box c.  Such a value lives only in

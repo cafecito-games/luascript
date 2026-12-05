@@ -60,7 +60,7 @@ func ErrorValue(err error) Value {
 }
 
 // AddContext returns a new error with the lineno / source fields set if not
-// already set.
+// already set. Levels <= 0 omit file/line context per Lua's error() semantics.
 func (e *Error) AddContext(c Cont, depth int) *Error {
 	if e.lineno != 0 || e.handled {
 		return e
@@ -70,22 +70,35 @@ func (e *Error) AddContext(c Cont, depth int) *Error {
 		source:  "?",
 		message: e.message,
 	}
-	if depth == 0 {
+	if depth <= 0 {
 		return e
 	}
-	if depth > 0 {
-		for depth > 1 && c != nil {
-			c = c.Parent()
-			depth--
-		}
-	} else {
-		for c != nil {
-			if _, ok := c.(*LuaCont); ok {
-				break
-			}
-			c = c.Parent()
-		}
+	for depth > 1 && c != nil {
+		c = c.Parent()
+		depth--
 	}
+	return e.attachContContext(c)
+}
+
+func (e *Error) addNearestLuaContext(c Cont) *Error {
+	if e.lineno != 0 || e.handled {
+		return e
+	}
+	e = &Error{
+		lineno:  -1,
+		source:  "?",
+		message: e.message,
+	}
+	for c != nil {
+		if _, ok := c.(*LuaCont); ok {
+			break
+		}
+		c = c.Parent()
+	}
+	return e.attachContContext(c)
+}
+
+func (e *Error) attachContContext(c Cont) *Error {
 	if c == nil {
 		return e
 	}

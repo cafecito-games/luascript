@@ -63,3 +63,41 @@ func TestComparisons(t *testing.T) {
 		})
 	}
 }
+
+func TestEqualIntAndFloatBoundaries(t *testing.T) {
+	tests := []struct {
+		name string
+		n    int64
+		f    float64
+		want bool
+	}{
+		{"MaxInt64 vs 2^63", math.MaxInt64, math.Ldexp(1, 63), false},
+		{"MaxInt64 vs float64(MaxInt64)", math.MaxInt64, float64(math.MaxInt64), false},
+		{"MinInt64 vs -2^63", math.MinInt64, float64(math.MinInt64), true},
+		{"MinInt64 vs -2^64", math.MinInt64, -math.Ldexp(1, 64), false},
+		{"largest exact int64 float", math.MaxInt64 - 1023, float64(math.MaxInt64 - 1023), true},
+		{"MaxInt64 vs largest exact float", math.MaxInt64, float64(math.MaxInt64 - 1023), false},
+		{"zero vs negative zero", 0, math.Copysign(0, -1), true},
+		{"int vs NaN", 0, math.NaN(), false},
+		{"MaxInt64 vs +Inf", math.MaxInt64, math.Inf(1), false},
+		{"MinInt64 vs -Inf", math.MinInt64, math.Inf(-1), false},
+		{"fraction", 5, 5.5, false},
+		{"exact match", -42, -42.0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := equalIntAndFloat(tt.n, tt.f); got != tt.want {
+				t.Errorf("equalIntAndFloat(%d, %g) = %v, want %v", tt.n, tt.f, got, tt.want)
+			}
+			eq, ok := RawEqual(IntValue(tt.n), FloatValue(tt.f))
+			if !ok || eq != tt.want {
+				t.Errorf("RawEqual(int(%d), float(%g)) = (%v, %v), want (%v, true)", tt.n, tt.f, eq, ok, tt.want)
+			}
+			eqRev, okRev := RawEqual(FloatValue(tt.f), IntValue(tt.n))
+			if !okRev || eqRev != tt.want {
+				t.Errorf("RawEqual(float(%g), int(%d)) = (%v, %v), want (%v, true)", tt.f, tt.n, eqRev, okRev, tt.want)
+			}
+		})
+	}
+}

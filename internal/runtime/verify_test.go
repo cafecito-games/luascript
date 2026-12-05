@@ -79,30 +79,41 @@ func TestVerifyOpcodes(t *testing.T) {
 		{"type2 bad C", code.SetIndex(r0, r0, r2), false},
 		// Type3: only A is a register; N is a literal or a constant index.
 		{"type3 in range", code.LoadInt16(r1, -1), true},
-		{"type3 large literal is not a register", code.LoadInt16(r0, 0x7fff), true},
+		{"type3 large literal is not a register", code.LoadInt16(r1, 0x7fff), true},
 		{"type3 bad A", code.LoadInt16(r2, 0), false},
-		{"type3 constant in range", code.LoadConst(r0, code.KIndex(1)), true},
-		{"type3 constant out of range", code.LoadConst(r0, code.KIndex(2)), false},
-		{"type3 closure constant out of range", code.LoadClosure(r0, code.KIndex(0xffff)), false},
+		{"type3 constant in range", code.LoadConst(r1, code.KIndex(1)), true},
+		{"type3 constant out of range", code.LoadConst(r1, code.KIndex(2)), false},
+		{"type3 closure constant out of range", code.LoadClosure(r1, code.KIndex(0xffff)), false},
+		{"type3 closure constant not code", code.LoadClosure(r1, code.KIndex(0)), false},
+		{"type3 push to r0 allowed", code.LoadInt16(r0, 42) | 1<<27, true},
+		{"type3 load into r0 rejected", code.LoadInt16(r0, 1), false},
 		// Type8: A and B are registers; K is a constant index.
 		{"type8 in range", code.LoadLookupK(r1, r1, 1), true},
 		{"type8 set in range", code.SetIndexK(r0, r1, 0), true},
+		{"type8 load into r0 rejected", code.LoadLookupK(r0, r1, 1), false},
 		{"type8 bad A", code.LoadLookupK(r2, r0, 0), false},
 		{"type8 bad B", code.SetIndexK(r0, r2, 0), false},
-		{"type8 constant out of range", code.LoadLookupK(r0, r0, 2), false},
+		{"type8 constant out of range", code.LoadLookupK(r1, r0, 2), false},
 		// Type4a: A and B are registers.
 		{"type4a in range", code.Transform(code.OpNeg, r1, r0), true},
-		{"type4a bad B", code.Transform(code.OpNeg, r0, r2), false},
+		{"type4a bad B", code.Transform(code.OpNeg, r1, r2), false},
+		{"type4a load into r0 rejected", code.Transform(code.OpNeg, r0, r1), false},
 		{"type4a push", code.Push(r0, r1), true},
 		{"upval in range", code.Upval(r0, r1), true},
 		{"upval out of range", code.Upval(r0, r2), false},
 		{"load in range", code.Load(r1, r0), true},
 		{"store out of range", code.Store(r2, r0), false},
 		{"newbox in range", code.NewBox(r1), true},
+		{"type4a unknown unop", code.Transform(code.UnOp(99), r1, r1), false},
+		{"type4a mkvarargtable into r0 rejected", code.Transform(code.OpMkVarargTable, r1, r0), false},
 		// Type4b: only A is a register; L and Z are literals.
 		{"type4b in range", code.LoadBool(r1, true), true},
-		{"type4b literal is not a register", code.LoadStr1(r0, []byte{0xff}), true},
+		{"type4b literal is not a register", code.LoadStr1(r1, []byte{0xff}), true},
+		{"type4b load into r0 rejected", code.LoadNil(r0), false},
+		{"type4b push to r0 allowed", code.LoadNil(r0) | 1<<27, true},
 		{"type4b bad A", code.LoadNil(r2), false},
+		{"type4b unused OpInt rejected", code.Type4Pfx | code.Opcode(r1)<<16 | code.Opcode(code.OpInt), false},
+		{"type4b unknown unopK rejected", code.Type4Pfx | code.Opcode(r1)<<16 | 99, false},
 		// Type5: A is a register; D is an offset or a height.
 		{"call in range", code.Call(r1), true},
 		{"call bad A", code.TailCall(r2), false},
@@ -112,10 +123,15 @@ func TestVerifyOpcodes(t *testing.T) {
 		{"clpush bad A", code.ClPush(r2), false},
 		// Type6: A and B are registers; M is an index.
 		{"type6 in range", code.LoadEtcLookup(r1, r0, 255), true},
+		{"type6 load into r0 rejected", code.LoadEtcLookup(r0, r1, 0), false},
 		{"type6 bad B", code.FillTable(r0, r2, 0), false},
 		// Type0: only A is a register.
 		{"type0 in range", code.Receive(r1), true},
+		{"type0 into r0 rejected", code.Receive(r0), false},
 		{"type0 bad A", code.ReceiveEtc(r2), false},
+		// Type1 & Type2 overwriting r0 rejected.
+		{"type1 into r0 rejected", code.Combine(code.OpAdd, r0, r1, r1), false},
+		{"type2 load into r0 rejected", code.LoadLookup(r0, r1, r1), false},
 	}
 	// A call's arguments live in the operand words after it.
 	callCases := []struct {
@@ -125,14 +141,17 @@ func TestVerifyOpcodes(t *testing.T) {
 	}{
 		{"call with arguments in range", append([]code.Opcode{code.CallArgs(r0, 4)}, code.ArgWords([]code.Reg{r1, r1, r0, r1}, nil)...), true},
 		{"call with a bad argument", append([]code.Opcode{code.CallArgs(r0, 4)}, code.ArgWords([]code.Reg{r1, r1, r2, r1}, nil)...), false},
+		{"call clearing r0 rejected", append([]code.Opcode{code.CallArgs(r1, 1)}, code.ArgWords([]code.Reg{r0}, []bool{true})...), false},
 		{"jump into the arguments", append(append([]code.Opcode{code.Jump(2), code.CallArgs(r0, 1)}, code.ArgWords([]code.Reg{r1}, nil)...), code.Call(r0)), false},
 		{"jump over the arguments", append(append([]code.Opcode{code.Jump(3), code.CallArgs(r0, 1)}, code.ArgWords([]code.Reg{r1}, nil)...), code.Call(r0)), true},
 		{"argument words are not opcodes", append([]code.Opcode{code.CallArgs(r0, 3)}, code.ArgWords([]code.Reg{r1, r1, r1}, nil)...), true},
 		// Type7: A, B, C are registers, and a jump must follow.
-		{"type7 in range", []code.Opcode{code.PrepForLoop(r0, r1, r1), code.Jump(0)}, true},
-		{"type7 bad C", []code.Opcode{code.AdvForLoop(r0, r0, r2), code.Jump(0)}, false},
-		{"type7 without its jump", []code.Opcode{code.AdvForLoop(r0, r1, r1)}, false},
-		{"type7 followed by something else", []code.Opcode{code.PrepForLoop(r0, r1, r1), code.JumpIf(0, r0)}, false},
+		{"type7 in range", []code.Opcode{code.PrepForLoop(r1, r1, r1), code.Jump(0)}, true},
+		{"type7 prepfor writes r0 rejected", []code.Opcode{code.PrepForLoop(r0, r1, r1), code.Jump(0)}, false},
+		{"type7 advfor writes r0 rejected", []code.Opcode{code.AdvForLoop(r0, r1, r1), code.Jump(0)}, false},
+		{"type7 bad C", []code.Opcode{code.AdvForLoop(r1, r1, r2), code.Jump(0)}, false},
+		{"type7 without its jump", []code.Opcode{code.AdvForLoop(r1, r1, r1)}, false},
+		{"type7 followed by something else", []code.Opcode{code.PrepForLoop(r1, r1, r1), code.JumpIf(0, r0)}, false},
 		// A predicate (Type7 too): B and C are registers, A is 0 or 1, and a
 		// jump must follow.
 		{"predicate in range", []code.Opcode{code.CompareJump(code.OpLt, r1, r0, true), code.Jump(0)}, true},
@@ -183,7 +202,7 @@ func TestVerifyEnd(t *testing.T) {
 		{"call whose arguments run past the end", []code.Opcode{code.CallArgs(r0, 1)}, false},
 		{"predicate whose jump is the last word", []code.Opcode{code.CompareJump(code.OpLt, r1, r0, false), code.Jump(0)}, false},
 		{"predicate with an opcode to step to", []code.Opcode{code.CompareJump(code.OpLt, r1, r0, false), code.Jump(0), code.Call(r0)}, true},
-		{"for loop whose jump is the last word", []code.Opcode{code.AdvForLoop(r0, r1, r1), code.Jump(0)}, false},
+		{"for loop whose jump is the last word", []code.Opcode{code.AdvForLoop(r1, r1, r1), code.Jump(0)}, false},
 	} {
 		err := testCode(c.ops...).verify()
 		if c.ok && err != nil {
@@ -255,12 +274,33 @@ func TestVerifyInvalidRegister(t *testing.T) {
 	bad := &Code{
 		source:   "test",
 		name:     "bad",
-		code:     []code.Opcode{code.Receive(r0), code.LoadNil(r2), code.Call(r0)},
+		code:     []code.Opcode{code.Receive(r1), code.LoadNil(r2), code.Call(r0)},
 		lines:    []int32{1, 1, 1},
 		RegCount: 2,
 	}
 	err := bad.verify()
 	if err == nil || !strings.Contains(err.Error(), "r2") {
 		t.Errorf("got %v, want an error about register r2", err)
+	}
+}
+
+func TestVerifyClosureConstantType(t *testing.T) {
+	nested := &Code{code: []code.Opcode{code.Call(r0)}, RegCount: 1}
+	valid := &Code{
+		code:     []code.Opcode{code.LoadClosure(r1, code.KIndex(0)), code.Call(r0)},
+		RegCount: 2,
+		consts:   []Value{CodeValue(nested)},
+	}
+	if err := valid.verify(); err != nil {
+		t.Fatalf("valid OpClosureK failed: %v", err)
+	}
+
+	nilCode := &Code{
+		code:     []code.Opcode{code.LoadClosure(r1, code.KIndex(0)), code.Call(r0)},
+		RegCount: 2,
+		consts:   []Value{CodeValue(nil)},
+	}
+	if err := nilCode.verify(); err == nil {
+		t.Fatal("expected error for nil *Code constant in OpClosureK")
 	}
 }

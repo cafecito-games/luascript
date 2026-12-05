@@ -23,6 +23,8 @@ func hashScalar(x uint64, seed uintptr) uintptr {
 // on Go runtime internals or heap pointer addresses.
 func hashInterface(i any, seed uintptr) uintptr {
 	switch value := i.(type) {
+	case *Closure:
+		return hashClosure(value, seed)
 	case identifiable:
 		return hashScalar(value.objectID(), seed)
 	case string:
@@ -37,6 +39,18 @@ func hashInterface(i any, seed uintptr) uintptr {
 		// and other non-Lua comparable structs.
 		return hashScalar(hashStringBytes(reflect.TypeOf(i).String()), seed)
 	}
+}
+
+func hashClosure(c *Closure, seed uintptr) uintptr {
+	if c == nil {
+		return hashScalar(0, seed)
+	}
+	h := c.hashKey()
+	for idx, upvalue := range c.Upvalues {
+		h ^= upvalue.cellID() + 0x9e3779b97f4a7c15 + uint64(idx)
+		h = mixUint64(h)
+	}
+	return hashScalar(h, seed)
 }
 
 func hashStringBytes(s string) uint64 {
