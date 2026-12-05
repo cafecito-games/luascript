@@ -206,4 +206,7 @@ func TestErrorFormatting(t *testing.T) {
 		Traceback: "in function leaf (retreat.lua:5)",
 	}
 	assert.Equal(t, "attempt to index nil\nin function leaf (retreat.lua:5)", runtimeErr.Error())
+
+	positional := &luascript.RuntimeError{"callback failed", ""}
+	assert.Equal(t, "callback failed", positional.Error())
 }

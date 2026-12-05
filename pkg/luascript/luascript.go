@@ -391,11 +391,13 @@ func translateObservedError(machine *vm.Machine, err error) error {
 	if observedTrace, sentinelErr := machine.MatchesObservedReturnError(err); sentinelErr != nil {
 		var runtimeErr *RuntimeError
 		if errors.As(translated, &runtimeErr) {
-			runtimeErr.cause = sentinelErr
 			if observedTrace != "" {
 				runtimeErr.Traceback = observedTrace
 			}
-			return runtimeErr
+			return &wrappedRuntimeError{
+				runtime: runtimeErr,
+				cause:   sentinelErr,
+			}
 		}
 		return sentinelErr
 	}

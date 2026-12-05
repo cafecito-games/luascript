@@ -48,7 +48,6 @@ func (compileErr *CompileError) Error() string {
 type RuntimeError struct {
 	Message   string
 	Traceback string
-	cause     error
 }
 
 // HostArgumentError reports a Lua argument that could not cross the strict host callback boundary.
@@ -75,6 +74,19 @@ func (runtimeErr *RuntimeError) Error() string {
 	return runtimeErr.Message
 }
 
-func (runtimeErr *RuntimeError) Unwrap() error {
-	return runtimeErr.cause
+type wrappedRuntimeError struct {
+	runtime *RuntimeError
+	cause   error
+}
+
+func (wrapped *wrappedRuntimeError) Error() string {
+	return wrapped.runtime.Error()
+}
+
+func (wrapped *wrappedRuntimeError) Unwrap() error {
+	return wrapped.runtime
+}
+
+func (wrapped *wrappedRuntimeError) Is(target error) bool {
+	return errors.Is(wrapped.cause, target)
 }

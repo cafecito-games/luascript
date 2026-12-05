@@ -437,6 +437,21 @@ func TestFixturesReportRealErrorAfterCaughtInvalidMockArg(t *testing.T) {
 		assert.Contains(t, codes, "runtime_error")
 		assert.Contains(t, codes, "unexpected_mock_call")
 	})
+
+	t.Run("two caught invalid mock args do not duplicate diagnostics", func(t *testing.T) {
+		script := `return function(m, n)
+			pcall(m, function() end)
+			pcall(n, function() end)
+		end`
+		fixtures := `{"cases":[{"name":"two caught invalid mocks","args":[{"$mock":"m"},{"$mock":"n"}],"returns":[]}]}`
+		result := invokeJSON(t, fixtures, "test", "-e", script, "--cases", "-")
+		require.Equal(t, 1, result.code)
+		require.Len(t, result.Cases, 1)
+		entry := result.Cases[0]
+		assert.False(t, entry.OK)
+		require.Len(t, entry.Diagnostics, 1)
+		assert.Equal(t, "unexpected_mock_call", entry.Diagnostics[0].Code)
+	})
 }
 
 func TestFixturesRejectOversizedCasesInput(t *testing.T) {

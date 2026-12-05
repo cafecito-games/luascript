@@ -262,7 +262,7 @@ func (test *preparedCase) run(instance *luascript.VM, chunk *luascript.Chunk) ca
 			result.Diagnostics = append(result.Diagnostics, *result.Error)
 			result.fail("expected_error", fmt.Sprintf("expected %s, got %s", test.errorCode, result.Error.Code))
 		}
-	case result.Error != nil && !standaloneArgumentError:
+	case result.Error != nil && !hasOnlyHostArgumentErrors(err):
 		result.Diagnostics = append(result.Diagnostics, *result.Error)
 	case result.Returns != nil && !reflect.DeepEqual(test.returns, *result.Returns):
 		result.fail("return_mismatch", fmt.Sprintf("expected %s, got %s", describeValues(test.returns), describeValues(*result.Returns)))
@@ -285,6 +285,27 @@ func isStandaloneHostArgumentError(err error) bool {
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
 		return false
+	}
+	var argErr *luascript.HostArgumentError
+	return errors.As(err, &argErr)
+}
+
+func hasOnlyHostArgumentErrors(err error) bool {
+	if err == nil {
+		return false
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		unwrapped := joined.Unwrap()
+		if len(unwrapped) == 0 {
+			return false
+		}
+		for _, item := range unwrapped {
+			if !hasOnlyHostArgumentErrors(item) {
+				return false
+			}
+		}
+		return true
 	}
 	var argErr *luascript.HostArgumentError
 	return errors.As(err, &argErr)
