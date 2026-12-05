@@ -234,14 +234,60 @@ return a table from Lua or invoke a `Func` callback.
 | `Table(map[string]Value)` / `FrozenTable(...)` | string-keyed table, mutable in-call (writes not visible to host) / read-only |
 | `List([]Value)` / `FrozenList(...)` | 1-indexed sequence, mutable in-call (writes not visible to host) / read-only |
 | `Func(name, HostFunc)` | callable that runs your Go code |
+| `HandleType.New(value)` / `Handle(name, value, methods)` | opaque read-only host object with methods and optional lazy fields |
 
 Returned values come back as `Value` and are read with `AsBool`, `AsInt`,
-`AsFloat`, and `AsString`, dispatching on `Kind()`. `AsTable` and `AsList`
-read detached tables and lists. Use `NewStrictVM` to reject unsupported Lua
-values when returning from a script or passing arguments to a host callback.
+`AsFloat`, `AsString`, and `AsHandle`, dispatching on `Kind()`. `AsTable` and
+`AsList` read detached tables and lists. Use `NewStrictVM` to reject unsupported
+Lua values when returning from a script or passing arguments to a host callback.
 `CallOptions.Globals`
 injects extra values into the fresh per-call `_ENV` when a script expects
 globals rather than arguments.
+
+### Handles and lazy fields
+
+When a script reads only a few fields out of a large host struct (such as an
+entity or per-tick context), wrapping it in a `HandleType` avoids eagerly
+marshaling every field into a `FrozenTable` on every call:
+
+```go
+entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions{
+	Methods: map[string]luascript.HostFunc{
+		"damage": func(call *luascript.HostCall) ([]luascript.Value, error) {
+			entity := call.Receiver().(*Entity)
+			amount, err := call.ArgInt(1)
+			if err != nil {
+				return nil, err
+			}
+			entity.HP -= amount
+			return []luascript.Value{luascript.Int(entity.HP)}, nil
+		},
+	},
+	Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+		entity := call.Receiver().(*Entity)
+		switch field {
+		case "x":
+			return luascript.Int(entity.X), nil
+		case "hp":
+			return luascript.Int(entity.HP), nil
+		default:
+			return luascript.Nil(), nil
+		}
+	},
+})
+```
+
+- **Method precedence:** If both `Methods` and `Index` are set, `Methods` win so
+  a field cannot shadow a method of the same name. When `Index` is omitted,
+  `__index` points directly at the frozen method table with no Go callback
+  indirection.
+- **Quota accounting and safety:** Every `Index` lookup is charged execution
+  units like a `HostFunc`, propagates Go errors and quota limits, returns `nil`
+  for non-string keys, and rejects writes (`__newindex` is read-only).
+- **`pairs` and `#` limitation:** Because lazy fields are resolved on demand and
+  have no backing Lua table, handles cannot be iterated with `pairs()` or
+  measured with `#`. If a script needs iteration or length checks, expose a
+  method or pass a `FrozenTable`/`FrozenList`.
 
 ## CLI
 

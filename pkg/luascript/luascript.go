@@ -600,9 +600,9 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	bridge.results = nil
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
-	bridge.handleMetatables = nil
-	bridge.handleByValue = nil
-	bridge.handleByData = nil
+	clear(bridge.handleMetatables)
+	clear(bridge.handleByValue)
+	clear(bridge.handleByData)
 	bridge.readOnlyNewIndex = nil
 }
 
@@ -688,9 +688,9 @@ func (bridge *valueBridge) clear() {
 	bridge.results = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
-	bridge.handleMetatables = nil
-	bridge.handleByValue = nil
-	bridge.handleByData = nil
+	clear(bridge.handleMetatables)
+	clear(bridge.handleByValue)
+	clear(bridge.handleByData)
 	bridge.readOnlyNewIndex = nil
 }
 

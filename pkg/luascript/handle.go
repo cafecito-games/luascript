@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime/debug"
 	"slices"
+	"unsafe"
 
 	rt "github.com/cafecito-games/luascript/internal/runtime"
+	"github.com/cafecito-games/luascript/internal/vm"
 )
 
 var (
@@ -17,11 +20,32 @@ var (
 	errReadOnlyHandle     = errors.New("attempt to modify a read-only handle")
 )
 
-// HandleType defines an opaque host object type with a fixed, read-only method set.
-// A HandleType is immutable after creation and safe to share across VMs and goroutines.
+// HandleIndexFunc resolves a string field read (handle.field or handle["field"])
+// on a KindHandle value on demand. Returning Nil() (or a zero Value) with a nil
+// error yields Lua nil. Access the receiver's underlying Go value via
+// call.Receiver() or call.ArgHandle(0, typeName).
+type HandleIndexFunc func(call *HostCall, field string) (Value, error)
+
+// HandleTypeOptions configures the methods and optional lazy field resolver for
+// a HandleType.
+//
+// When both Methods and Index are provided, Methods take precedence so a field
+// cannot shadow a method of the same name. When Index is nil, __index points
+// directly at the frozen method table with no Go callback indirection.
+//
+// Lazy handles cannot be iterated with pairs() or measured with the # operator.
+type HandleTypeOptions struct {
+	Methods map[string]HostFunc
+	Index   HandleIndexFunc
+}
+
+// HandleType defines an opaque host object type with a fixed, read-only method
+// set and optional lazy field lookup. A HandleType is immutable after creation
+// and safe to share across VMs and goroutines.
 type HandleType struct {
 	name    string
 	methods []handleMethod
+	index   HandleIndexFunc
 }
 
 type handleMethod struct {
@@ -49,14 +73,15 @@ type HandleValue struct {
 	Value any
 }
 
-// NewHandleType constructs a reusable HandleType with the given type name and method set.
-// Returns an error if name is empty, any method name is empty, or any callback is nil.
-func NewHandleType(name string, methods map[string]HostFunc) (*HandleType, error) {
+// NewHandleType constructs a reusable HandleType with the given type name and
+// options. Returns an error if name is empty, any method name is empty, or any
+// method callback is nil.
+func NewHandleType(name string, options HandleTypeOptions) (*HandleType, error) {
 	if name == "" {
 		return nil, errors.New("luascript: handle type name must not be empty")
 	}
-	sorted := make([]handleMethod, 0, len(methods))
-	for methodName, callback := range methods {
+	sorted := make([]handleMethod, 0, len(options.Methods))
+	for methodName, callback := range options.Methods {
 		if methodName == "" {
 			return nil, errors.New("luascript: handle method name must not be empty")
 		}
@@ -74,6 +99,7 @@ func NewHandleType(name string, methods map[string]HostFunc) (*HandleType, error
 	return &HandleType{
 		name:    name,
 		methods: sorted,
+		index:   options.Index,
 	}, nil
 }
 
@@ -164,7 +190,21 @@ func isComparableHandleValue(value any) bool {
 	if value == nil {
 		return true
 	}
-	return reflect.ValueOf(value).Comparable()
+	valueType := reflect.TypeOf(value)
+	switch valueType.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Complex64, reflect.Complex128,
+		reflect.Chan, reflect.Pointer, reflect.String, reflect.UnsafePointer:
+		return true
+	case reflect.Func, reflect.Map, reflect.Slice:
+		return false
+	default:
+		// Structs and arrays may contain interface fields holding non-comparable dynamic values.
+		return reflect.ValueOf(value).Comparable()
+	}
 }
 
 func (bridge *valueBridge) readOnlyNewIndexFunc() *rt.GoFunction {
@@ -177,12 +217,7 @@ func (bridge *valueBridge) readOnlyNewIndexFunc() *rt.GoFunction {
 	return bridge.readOnlyNewIndex
 }
 
-func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
-	if bridge.handleMetatables != nil {
-		if existing, ok := bridge.handleMetatables[handleType]; ok {
-			return existing
-		}
-	}
+func (bridge *valueBridge) buildHandleMethodTable(handleType *HandleType) *rt.Table {
 	runtimeInstance := bridge.machine.Runtime()
 	methodTable := runtimeInstance.NewTableWithCapacity(0, len(handleType.methods))
 	for _, method := range handleType.methods {
@@ -192,13 +227,103 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 		runtimeInstance.SetTable(methodTable, rt.StringValue(method.name), rt.FunctionValue(goFunction))
 	}
 	methodTable.Freeze()
+	return methodTable
+}
+
+func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, methodTable *rt.Table) *rt.GoFunction {
+	functionName := handleType.name + ".__index"
+	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		var hostCall HostCall
+		defer func() {
+			hostCall.internal.Invalidate()
+			if recovered := recover(); recovered != nil {
+				bridge.machine.CaptureUsage()
+				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+					panic(recovered)
+				}
+				if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+					panic(recovered)
+				}
+				panic(&vm.PanicError{
+					Value: recovered,
+					Stack: debug.Stack(),
+				})
+			}
+		}()
+		rawArgs := continuation.Etc()
+		if len(rawArgs) < 2 {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		rawSelf := rawArgs[0]
+		rawKey := rawArgs[1]
+		key, isString := rawKey.TryString()
+		if !isString {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		if methodTable != nil {
+			if methodValue := methodTable.Get(rawKey); !methodValue.IsNil() {
+				return continuation.PushingNext1(thread.Runtime, methodValue), nil
+			}
+		}
+		userData, isUserData := rawSelf.TryUserData()
+		if !isUserData {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		payload, ok := userData.Value().(runtimeHandlePayload)
+		if !ok || payload.data == nil || payload.data.handleType != handleType {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		thread.RequireCPU(1)
+		hostCall = HostCall{
+			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
+			receiver: payload.data,
+		}
+		result, err := handleType.index(&hostCall, key)
+		hostCall.internal.Invalidate()
+		thread.CheckCanceledSync()
+		if err != nil {
+			thread.RequireMem(uint64(unsafe.Sizeof(err)))
+			bridge.callbackErrors = append(bridge.callbackErrors, err)
+			if !isInsideProtectedCall(continuation) {
+				bridge.machine.MarkPendingReturnError(err)
+			}
+			return nil, err
+		}
+		converted, err := bridge.toRuntimeValue(result, 0, false)
+		if err != nil {
+			if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(continuation) {
+				bridge.machine.MarkPendingReturnError(err)
+			}
+			return nil, err
+		}
+		return continuation.PushingNext1(thread.Runtime, converted), nil
+	})
+}
+
+func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
+	if bridge.handleMetatables != nil {
+		if existing, ok := bridge.handleMetatables[handleType]; ok {
+			return existing
+		}
+	}
+	runtimeInstance := bridge.machine.Runtime()
 
 	meta := runtimeInstance.NewTableWithCapacity(0, 4)
 	typeNameValue := rt.StringValue(handleType.name)
 	runtimeInstance.RequireBytes(len(handleType.name))
 	runtimeInstance.SetTable(meta, metatableNameKey, typeNameValue)
 	runtimeInstance.SetTable(meta, metatableProtectedKey, typeNameValue)
-	runtimeInstance.SetTable(meta, metatableIndexKey, rt.TableValue(methodTable))
+	if handleType.index == nil {
+		methodTable := bridge.buildHandleMethodTable(handleType)
+		runtimeInstance.SetTable(meta, metatableIndexKey, rt.TableValue(methodTable))
+	} else {
+		var methodTable *rt.Table
+		if len(handleType.methods) > 0 {
+			methodTable = bridge.buildHandleMethodTable(handleType)
+		}
+		indexFunc := bridge.newHandleIndexGoFunction(handleType, methodTable)
+		runtimeInstance.SetTable(meta, metatableIndexKey, rt.FunctionValue(indexFunc))
+	}
 	runtimeInstance.SetTable(meta, metatableNewIndexKey, rt.FunctionValue(bridge.readOnlyNewIndexFunc()))
 	meta.Freeze()
 

@@ -82,11 +82,40 @@ func (kind ValueKind) String() string {
 type HostCall struct {
 	internal vm.HostCall
 	args     []Value
+	receiver *handleData
+}
+
+// Receiver returns the underlying Go value of the receiver handle for a handle
+// index callback or handle method call, or nil if no handle receiver is present.
+func (call *HostCall) Receiver() any {
+	if call == nil {
+		return nil
+	}
+	if call.receiver != nil {
+		return call.receiver.value
+	}
+	if len(call.args) > 0 {
+		if handle, ok := call.args[0].AsHandle(); ok {
+			return handle.Value
+		}
+	}
+	return nil
 }
 
 // Args returns a detached copy of all arguments passed from Lua to the host function.
 func (call *HostCall) Args() []Value {
-	if call == nil || len(call.args) == 0 {
+	if call == nil {
+		return nil
+	}
+	if len(call.args) == 0 {
+		if call.receiver != nil && call.receiver.handleType != nil {
+			return []Value{{
+				kind:   KindHandle,
+				frozen: true,
+				text:   call.receiver.handleType.name,
+				ref:    call.receiver,
+			}}
+		}
 		return nil
 	}
 	return slices.Clone(call.args)
@@ -94,7 +123,18 @@ func (call *HostCall) Args() []Value {
 
 // Arg returns argument at zero-based index, or Nil() if out of range.
 func (call *HostCall) Arg(index int) Value {
-	if call == nil || index < 0 || index >= len(call.args) {
+	if call == nil {
+		return Nil()
+	}
+	if index == 0 && len(call.args) == 0 && call.receiver != nil && call.receiver.handleType != nil {
+		return Value{
+			kind:   KindHandle,
+			frozen: true,
+			text:   call.receiver.handleType.name,
+			ref:    call.receiver,
+		}
+	}
+	if index < 0 || index >= len(call.args) {
 		return Nil()
 	}
 	return call.args[index]
