@@ -604,6 +604,22 @@ func TestGlobalsCapacityPrecheckHandlesNilAndNonNilEntries(t *testing.T) {
 	nilMathVal, ok := nilMathResult.First().AsInt()
 	require.True(t, ok)
 	assert.Equal(t, int64(1), nilMathVal)
+
+	// Small environments with injected globals must still enforce tight memory quotas on hash storage.
+	tinyMemVM, err := luascript.NewVM(luascript.VMOptions{
+		Limits: luascript.Limits{
+			MaxSourceBytes:    luascript.DefaultMaxSourceBytes,
+			MaxExecutionUnits: luascript.DefaultMaxExecutionUnits,
+			MaxMemoryBytes:    768,
+		},
+	})
+	require.NoError(t, err)
+	smallGlobals := make(map[string]luascript.Value, 9)
+	for index := range 9 {
+		smallGlobals[string(rune('a'+index))] = luascript.Int(int64(index))
+	}
+	_, err = tinyMemVM.Eval(chunk, luascript.CallOptions{Globals: smallGlobals})
+	require.ErrorIs(t, err, luascript.ErrMemoryLimitExceeded)
 }
 
 func TestPublicAPIHostPanicDuringCloseCleanupPreservesUsage(t *testing.T) {
@@ -960,19 +976,27 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 				return []luascript.Value{luascript.Int(1), deepVal}, nil
 			})
 
-			singleChunk, err := luascript.Compile("single.lua", []byte(`return deepSingle()`), luascript.CompileOptions{})
+			singleChunk, err := luascript.Compile("single.lua", []byte(`local v = deepSingle(); return v`), luascript.CompileOptions{})
 			require.NoError(t, err)
 			_, err = instance.Eval(singleChunk, luascript.CallOptions{
 				Globals: map[string]luascript.Value{"deepSingle": deepSingle},
 			})
 			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var singleRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &singleRuntimeErr)
+			assert.Contains(t, singleRuntimeErr.Traceback, "deepSingle")
+			assert.Contains(t, singleRuntimeErr.Traceback, "single.lua")
 
-			multiChunk, err := luascript.Compile("multi.lua", []byte(`return deepMulti()`), luascript.CompileOptions{})
+			multiChunk, err := luascript.Compile("multi.lua", []byte(`local a, b = deepMulti(); return a, b`), luascript.CompileOptions{})
 			require.NoError(t, err)
 			_, err = instance.Eval(multiChunk, luascript.CallOptions{
 				Globals: map[string]luascript.Value{"deepMulti": deepMulti},
 			})
 			require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+			var multiRuntimeErr *luascript.RuntimeError
+			require.ErrorAs(t, err, &multiRuntimeErr)
+			assert.Contains(t, multiRuntimeErr.Traceback, "deepMulti")
+			assert.Contains(t, multiRuntimeErr.Traceback, "multi.lua")
 
 			// Caught via pcall succeeds with false.
 			caughtChunk, err := luascript.Compile("caught.lua", []byte(`local ok = pcall(deepSingle); return ok`), luascript.CompileOptions{})

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/bits"
 	"slices"
 	"strings"
 
@@ -156,7 +155,6 @@ type Machine struct {
 	stdlib                     *stdlib.Bundle
 	baseEnvEntries             []baseEnvEntry
 	baseEnvKeySet              map[string]struct{}
-	baseEnvSlotCount           int
 	limits                     Limits
 	compiledCode               map[*compiler.Unit]*rt.Code
 	compiledCodeOrder          []*compiler.Unit
@@ -175,7 +173,6 @@ type Machine struct {
 	lastUncaughtReturnError    error
 	observedReturnErrorMessage string
 	activeCodeBlock            *rt.Code
-	activePrebuiltEnv          *rt.Table
 	activeEnvCapacity          int
 	activeSkipBase             func(name string) bool
 	activeBuildGlobals         func(env *rt.Table) error
@@ -210,16 +207,14 @@ func New(limits Limits) *Machine {
 	slices.SortFunc(baseEnvEntries, func(left, right baseEnvEntry) int {
 		return strings.Compare(left.name, right.name)
 	})
-	baseEnvSlotCount := 1 << bits.Len(uint(len(baseEnvEntries)))
 
 	machine := &Machine{
-		runtime:          runtimeInstance,
-		stdlib:           bundle,
-		baseEnvEntries:   baseEnvEntries,
-		baseEnvKeySet:    baseEnvKeySet,
-		baseEnvSlotCount: baseEnvSlotCount,
-		limits:           limits,
-		compiledCode:     make(map[*compiler.Unit]*rt.Code),
+		runtime:        runtimeInstance,
+		stdlib:         bundle,
+		baseEnvEntries: baseEnvEntries,
+		baseEnvKeySet:  baseEnvKeySet,
+		limits:         limits,
+		compiledCode:   make(map[*compiler.Unit]*rt.Code),
 	}
 	machine.observer.machine = machine
 	machine.runInContext = machine.executeInContext
@@ -444,8 +439,7 @@ func (machine *Machine) executeGuarded(
 	machine.activeHostError = nil
 	machine.running = true
 
-	needsEnv := codeBlock.UpvalueCount > 0 || buildGlobals != nil
-	if needsEnv {
+	if codeBlock.UpvalueCount > 0 || buildGlobals != nil {
 		capacity := envCapacity
 		if skipBase == nil {
 			capacity = max(capacity, len(machine.baseEnvEntries)+1)
@@ -453,14 +447,8 @@ func (machine *Machine) executeGuarded(
 			capacity = 0
 		}
 		machine.activeEnvCapacity = capacity
-		if capacity <= machine.baseEnvSlotCount {
-			machine.activePrebuiltEnv = machine.buildCallEnv(capacity, skipBase)
-		} else {
-			machine.activePrebuiltEnv = nil
-		}
 	} else {
 		machine.activeEnvCapacity = 0
-		machine.activePrebuiltEnv = nil
 	}
 
 	defer func() {
@@ -468,7 +456,6 @@ func (machine *Machine) executeGuarded(
 		machine.pendingArgError = false
 		machine.pendingReturnError = nil
 		machine.activeCodeBlock = nil
-		machine.activePrebuiltEnv = nil
 		machine.activeEnvCapacity = 0
 		machine.activeSkipBase = nil
 		machine.activeBuildGlobals = nil
@@ -525,12 +512,7 @@ func (machine *Machine) executeInContext() error {
 
 	var env *rt.Table
 	if machine.activeCodeBlock.UpvalueCount > 0 || machine.activeBuildGlobals != nil {
-		env = machine.activePrebuiltEnv
-		if env != nil {
-			machine.runtime.RequireMem(rt.TableHeaderSize)
-		} else {
-			env = machine.buildCallEnv(machine.activeEnvCapacity, machine.activeSkipBase)
-		}
+		env = machine.buildCallEnv(machine.activeEnvCapacity, machine.activeSkipBase)
 		if machine.activeBuildGlobals != nil {
 			if err := machine.activeBuildGlobals(env); err != nil {
 				machine.activeHostError = err

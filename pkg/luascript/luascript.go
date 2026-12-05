@@ -371,11 +371,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 	if argumentError != nil {
 		var joined []error
 		if err != nil && !bridge.machine.MatchesObservedArgError(err) {
-			if sentinelErr, ok := bridge.machine.MatchesObservedReturnError(err); ok {
-				joined = append(joined, sentinelErr)
-			} else {
-				joined = append(joined, translateVMError(err))
-			}
+			joined = append(joined, translateObservedError(bridge.machine, err))
 		}
 		joined = append(joined, argumentError)
 		if secondArgumentError != nil {
@@ -387,13 +383,23 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, err error) (EvalResult
 		return result, errors.Join(joined...)
 	}
 	if err != nil {
-		if sentinelErr, ok := bridge.machine.MatchesObservedReturnError(err); ok {
-			return result, sentinelErr
-		}
-		return result, translateVMError(err)
+		return result, translateObservedError(bridge.machine, err)
 	}
 	result.Values = results
 	return result, nil
+}
+
+func translateObservedError(machine *vm.Machine, err error) error {
+	translated := translateVMError(err)
+	if sentinelErr, ok := machine.MatchesObservedReturnError(err); ok {
+		var runtimeErr *RuntimeError
+		if errors.As(translated, &runtimeErr) {
+			runtimeErr.cause = sentinelErr
+			return runtimeErr
+		}
+		return sentinelErr
+	}
+	return translated
 }
 
 func translateVMError(err error) error {
