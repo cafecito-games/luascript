@@ -195,9 +195,30 @@ Host callbacks are part of the accounting. Work a script triggers in your Go
 code is charged explicitly with `call.ChargeExecution` and `call.ChargeMemory`,
 so an expensive host function cannot be used to escape the budget.
 
+`Usage.ExecutionUnits` is deterministic within a given `luascript` version: the
+same version, chunk, and inputs always produce identical unit counts. Across
+releases, adding new globals or standard library members can shift unit counts
+slightly (for example, due to environment setup and table hash-probe counts).
+
 `vm.Reset(limits)` returns a VM to a clean state for the next script, which is
 what makes a VM safe to pool. Runtime failures raised by Lua or by a host
 callback arrive as `*luascript.RuntimeError`, with the Lua traceback attached.
+
+### Unchecked bytecode
+
+`VMOptions.UncheckedBytecode` defaults to `false` as defense-in-depth for
+untrusted scripts: every register, opcode, and constant access is bounds-checked
+at runtime.
+
+Embedders running compiler-produced chunks can opt in with
+`UncheckedBytecode: true` for additional throughput on register- and loop-heavy
+workloads. Compiler-produced chunks pass the bytecode verifier at load time
+(backed by fuzz testing in
+[`internal/runtime/verify_fuzz_test.go`](internal/runtime/verify_fuzz_test.go)),
+while serialized binary chunks loaded via `LoadChunk` or `LoadChunkWithOptions`
+always execute bounds-checked regardless of `UncheckedBytecode`. See
+[`benchmarks/BASELINE.md`](benchmarks/BASELINE.md) for both checked and
+unchecked benchmark numbers.
 
 ## Host values
 

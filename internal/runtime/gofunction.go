@@ -1,6 +1,9 @@
 package runtime
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 type GoFunctionFunc func(*Thread, *GoCont) (Cont, error)
 
@@ -14,6 +17,17 @@ type GoFunction struct {
 	hasEtc      bool
 
 	noYieldAcross bool
+}
+
+func goFrameMemBytes(nArgs int) uint64 {
+	if nArgs <= 0 {
+		return uint64(unsafe.Sizeof(GoCont{}))
+	}
+	hi, lo := bits.Mul64(uint64(unsafe.Sizeof(Value{})), uint64(nArgs))
+	if hi != 0 {
+		return ^uint64(0)
+	}
+	return saturatingAdd(uint64(unsafe.Sizeof(GoCont{})), lo)
 }
 
 func (f *GoFunction) objectID() uint64 {
