@@ -128,8 +128,11 @@ func TestNewVMAndReset(t *testing.T) {
 	_, err = instance.Call(nil, luascript.CallOptions{})
 	require.ErrorIs(t, err, luascript.ErrNilChunk)
 
-	// Copying an initialized VM by value must preserve Eval and Call results.
+	// Copying an initialized VM by value must remain comparable and preserve Eval and Call results.
 	stored := *instance
+	if any(stored) != any(*instance) || stored != *instance {
+		t.Fatal("expected copied VM value to compare equal to original")
+	}
 	evalChunk, err := luascript.Compile("stored_eval.lua", []byte("return base + 40"), luascript.CompileOptions{})
 	require.NoError(t, err)
 	evalRes, err := stored.Eval(evalChunk, luascript.CallOptions{

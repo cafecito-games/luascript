@@ -106,14 +106,10 @@ func (result EvalResult) First() Value {
 // VM is a reusable, single-threaded, deterministic, quota-enforced Lua VM.
 // A VM is not safe for concurrent use from multiple goroutines.
 type VM struct {
-	limits           Limits
-	machine          *vm.Machine
-	strict           bool
-	bridge           *valueBridge
-	skipBaseFn       func(name string) bool
-	buildGlobalsFn   func(env *rt.Table) error
-	buildArgumentsFn func(buffer []rt.Value) ([]rt.Value, error)
-	decodeResultsFn  func(rawResults []rt.Value) error
+	limits  Limits
+	machine *vm.Machine
+	strict  bool
+	bridge  *valueBridge
 }
 
 // NewVM constructs a VM with validated resource limits and frozen pure standard libraries.
@@ -147,17 +143,16 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 		machine: machine,
 		strict:  strict,
 	}
-	instance := &VM{
-		limits:           limits,
-		machine:          machine,
-		strict:           strict,
-		bridge:           bridge,
-		skipBaseFn:       bridge.hasPendingGlobal,
-		buildGlobalsFn:   bridge.applyPendingGlobals,
-		buildArgumentsFn: bridge.buildPendingArguments,
-		decodeResultsFn:  bridge.decodeResults,
-	}
-	return instance, nil
+	bridge.skipBaseFn = bridge.hasPendingGlobal
+	bridge.buildGlobalsFn = bridge.applyPendingGlobals
+	bridge.buildArgumentsFn = bridge.buildPendingArguments
+	bridge.decodeResultsFn = bridge.decodeResults
+	return &VM{
+		limits:  limits,
+		machine: machine,
+		strict:  strict,
+		bridge:  bridge,
+	}, nil
 }
 
 // Limits returns the VM's active resource limits.
@@ -196,15 +191,15 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
 	if len(options.Globals) > 0 {
-		skipBase = instance.skipBaseFn
-		buildGlobals = instance.buildGlobalsFn
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
 	}
 	usage, err := instance.machine.Eval(
 		chunk.unit,
 		envCapacity,
 		skipBase,
 		buildGlobals,
-		instance.decodeResultsFn,
+		instance.bridge.decodeResultsFn,
 	)
 	return instance.bridge.finalizeResult(usage, err)
 }
@@ -227,14 +222,14 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	instance.bridge.prepare(options.Globals, arguments)
 	buildArguments := emptyArgumentsBuilder
 	if len(arguments) > 0 {
-		buildArguments = instance.buildArgumentsFn
+		buildArguments = instance.bridge.buildArgumentsFn
 	}
 	envCapacity := envTableLayout(instance.machine, options.Globals)
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
 	if len(options.Globals) > 0 {
-		skipBase = instance.skipBaseFn
-		buildGlobals = instance.buildGlobalsFn
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
 	}
 	usage, err := instance.machine.Call(
 		chunk.unit,
@@ -242,7 +237,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		skipBase,
 		buildGlobals,
 		buildArguments,
-		instance.decodeResultsFn,
+		instance.bridge.decodeResultsFn,
 	)
 	return instance.bridge.finalizeResult(usage, err)
 }

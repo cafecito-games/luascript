@@ -315,4 +315,22 @@ func TestVersionFlagWithJSONAndExtraArgs(t *testing.T) {
 	assert.Equal(t, 2, withExpr.code)
 	assert.Empty(t, withExpr.stdout)
 	assert.Contains(t, withExpr.stderr, "version takes no script or other options")
+
+	withUnknownJSON := invokeCLI("", "--version", "--json", "--unknown")
+	assert.Equal(t, 2, withUnknownJSON.code)
+	assert.Empty(t, withUnknownJSON.stderr)
+	var unknownReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(withUnknownJSON.stdout), &unknownReport))
+	assert.False(t, unknownReport.OK)
+	assert.Equal(t, "version", unknownReport.Command)
+	require.Len(t, unknownReport.Diagnostics, 1)
+	assert.Equal(t, "usage", unknownReport.Diagnostics[0].Code)
+
+	disabledVersionJSON := invokeCLI("", "--version", "--unknown", "--version=false", "--json")
+	assert.Equal(t, 2, disabledVersionJSON.code)
+	assert.Empty(t, disabledVersionJSON.stderr)
+	var disabledReport commandReport
+	require.NoError(t, json.Unmarshal([]byte(disabledVersionJSON.stdout), &disabledReport))
+	assert.False(t, disabledReport.OK)
+	assert.Equal(t, "run", disabledReport.Command)
 }

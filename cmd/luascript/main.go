@@ -66,9 +66,9 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 		flags.PrintDefaults()
 	}
 
-	var jsonRequested bool
+	var jsonRequested, versionRequested bool
 	if legacy {
-		jsonRequested = hasJSONFlag(flags, arguments)
+		jsonRequested, versionRequested = scanLegacyFlags(flags, arguments)
 	} else {
 		arguments, jsonRequested = intersperseFlags(flags, arguments)
 	}
@@ -79,6 +79,9 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 				return 1
 			}
 			return 0
+		}
+		if versionRequested {
+			report.Command = "version"
 		}
 		report.fail("usage", "", err)
 		return renderReport(report, jsonRequested, 2, output, stderr)
@@ -187,21 +190,30 @@ func intersperseFlags(flags *flag.FlagSet, arguments []string) ([]string, bool) 
 	return append(append(reordered, "--"), operands...), jsonRequested
 }
 
-func hasJSONFlag(flags *flag.FlagSet, arguments []string) bool {
-	var jsonRequested bool
+func scanLegacyFlags(flags *flag.FlagSet, arguments []string) (jsonRequested, versionRequested bool) {
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		if argument == "--" || argument == "-" || !strings.HasPrefix(argument, "-") {
 			break
 		}
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(argument, "-"), "-"), "=")
-		if name == "json" {
+		switch name {
+		case "json":
 			if hasValue {
 				if parsed, err := strconv.ParseBool(value); err == nil {
 					jsonRequested = parsed
 				}
 			} else {
 				jsonRequested = true
+			}
+			continue
+		case "version":
+			if hasValue {
+				if parsed, err := strconv.ParseBool(value); err == nil {
+					versionRequested = parsed
+				}
+			} else {
+				versionRequested = true
 			}
 			continue
 		}
@@ -214,7 +226,7 @@ func hasJSONFlag(flags *flag.FlagSet, arguments []string) bool {
 			}
 		}
 	}
-	return jsonRequested
+	return jsonRequested, versionRequested
 }
 
 func execute(command string, opts options, flags *flag.FlagSet, legacy bool, input io.Reader, report *commandReport) int {

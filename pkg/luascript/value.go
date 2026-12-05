@@ -336,6 +336,10 @@ type valueBridge struct {
 	results             []Value
 	pendingGlobals      map[string]Value
 	pendingArguments    []Value
+	skipBaseFn          func(name string) bool
+	buildGlobalsFn      func(env *rt.Table) error
+	buildArgumentsFn    func(buffer []rt.Value) ([]rt.Value, error)
+	decodeResultsFn     func(rawResults []rt.Value) error
 }
 
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int) (rt.Value, error) {
