@@ -41,6 +41,8 @@ var (
 	// ErrStaleHandle is returned when a VM-pooled handle created by VM.NewHandle is
 	// used after its call has ended, after VM.Reset, or with a different VM.
 	ErrStaleHandle = errors.New("luascript: handle is no longer valid")
+	// ErrNotPinnable is returned when VM.Pin is called with a mutable or non-pinnable value.
+	ErrNotPinnable = errors.New("luascript: value cannot be pinned")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.

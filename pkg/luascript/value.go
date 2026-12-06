@@ -285,6 +285,21 @@ type Value struct {
 	ref    any
 }
 
+// PinnedValue is a Value whose immutable Lua representation has been pre-converted
+// for reuse across calls on a specific VM via VM.Pin. Because PinnedValue is an
+// alias for Value, it can be passed anywhere a Value is accepted.
+type PinnedValue = Value
+
+type pinnedValue struct {
+	owner           *valueBridge
+	original        Value
+	runtimeValue    rt.Value
+	subtreeHeight   int
+	cpuCost         uint64
+	memCost         uint64
+	lastChargedCall uint64
+}
+
 // Nil returns a Lua nil value.
 func Nil() Value {
 	return Value{kind: KindNil}
@@ -426,6 +441,9 @@ func (value Value) typeName() string {
 }
 
 func (value Value) marshalsAsNil() bool {
+	if pinned, ok := value.ref.(*pinnedValue); ok && pinned != nil {
+		return pinned.original.marshalsAsNil()
+	}
 	if value.kind == KindNil {
 		return true
 	}
@@ -488,6 +506,8 @@ func (value Value) AsTable() (map[string]Value, bool) {
 		return nil, false
 	}
 	switch data := value.ref.(type) {
+	case *pinnedValue:
+		return data.original.AsTable()
 	case *frozenTableData:
 		copied := make(map[string]Value, len(data.entries))
 		for _, entry := range data.entries {
@@ -508,6 +528,9 @@ func (value Value) AsList() ([]Value, bool) {
 	if value.kind != KindList {
 		return nil, false
 	}
+	if pinned, ok := value.ref.(*pinnedValue); ok && pinned != nil {
+		return pinned.original.AsList()
+	}
 	data, _ := value.ref.(*listData)
 	if data == nil || len(data.items) == 0 {
 		return []Value{}, true
@@ -521,32 +544,37 @@ type cachedRuntimeValue struct {
 }
 
 type valueBridge struct {
-	machine             *vm.Machine
-	strict              bool
-	argumentError       *HostArgumentError
-	secondArgumentError *HostArgumentError
-	callbackErrors      []error
-	results             []Value
-	pendingGlobals      map[string]Value
-	pendingArguments    []Value
-	handleMetatables    map[*HandleType]*rt.Table
-	handleByValue       map[handleIdentityKey]*rt.UserData
-	handleByData        map[*handleData]*rt.UserData
-	handlePool          []*handleData
-	handlePoolUsed      int
-	handleGeneration    uint64
-	userDataPool        []*rt.UserData
-	userDataPoolUsed    int
-	convertedValues     map[any]cachedRuntimeValue
-	readOnlyNewIndex    *rt.GoFunction
-	rootHostCall        *HostCall
-	nestedHostCalls     []*HostCall
-	hostCallDepth       int
-	hostCallArgs        []Value
-	skipBaseFn          func(name string) bool
-	buildGlobalsFn      func(env *rt.Table) error
-	buildArgumentsFn    func(buffer []rt.Value) ([]rt.Value, error)
-	decodeResultsFn     func(rawResults []rt.Value) error
+	machine                         *vm.Machine
+	strict                          bool
+	pinning                         bool
+	callSequence                    uint64
+	argumentError                   *HostArgumentError
+	secondArgumentError             *HostArgumentError
+	callbackErrors                  []error
+	results                         []Value
+	pendingGlobals                  map[string]Value
+	pendingArguments                []Value
+	handleMetatables                map[*HandleType]*cachedHandleMetatable
+	handleByValue                   map[handleIdentityKey]*rt.UserData
+	handleByData                    map[*handleData]*rt.UserData
+	handlePool                      []*handleData
+	handlePoolUsed                  int
+	handleGeneration                uint64
+	userDataPool                    []*rt.UserData
+	userDataPoolUsed                int
+	convertedValues                 map[any]cachedRuntimeValue
+	readOnlyNewIndex                *rt.GoFunction
+	readOnlyNewIndexCPU             uint64
+	readOnlyNewIndexMem             uint64
+	readOnlyNewIndexLastChargedCall uint64
+	rootHostCall                    *HostCall
+	nestedHostCalls                 []*HostCall
+	hostCallDepth                   int
+	hostCallArgs                    []Value
+	skipBaseFn                      func(name string) bool
+	buildGlobalsFn                  func(env *rt.Table) error
+	buildArgumentsFn                func(buffer []rt.Value) ([]rt.Value, error)
+	decodeResultsFn                 func(rawResults []rt.Value) error
 }
 
 const (
@@ -649,6 +677,24 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		return rt.NilValue, 0, ErrNestingTooDeep
 	}
 	runtimeInstance := bridge.machine.Runtime()
+	if pinned, ok := value.ref.(*pinnedValue); ok && pinned != nil {
+		if pinned.owner == bridge {
+			if depth+pinned.subtreeHeight > vm.MaxValueDepth() {
+				return rt.NilValue, 0, ErrNestingTooDeep
+			}
+			if pinned.lastChargedCall != bridge.callSequence {
+				pinned.lastChargedCall = bridge.callSequence
+				if pinned.cpuCost > 0 {
+					runtimeInstance.RequireCPU(pinned.cpuCost)
+				}
+				if pinned.memCost > 0 {
+					runtimeInstance.RequireMem(pinned.memCost)
+				}
+			}
+			return pinned.runtimeValue, pinned.subtreeHeight, nil
+		}
+		return bridge.toRuntimeValueWithHeight(pinned.original, depth, forceFrozen)
+	}
 	switch value.kind {
 	case KindNil:
 		return rt.NilValue, 0, nil
@@ -807,6 +853,9 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		bridge.cacheConvertedValue(data, result, 0)
 		return result, 0, nil
 	case KindHandle:
+		if bridge.pinning {
+			return rt.NilValue, 0, fmt.Errorf("%w: handle values cannot be nested inside a pinned table or list", ErrNotPinnable)
+		}
 		runtimeValue, err := bridge.handleToRuntimeValue(value)
 		return runtimeValue, 0, err
 	case KindUnsupported:

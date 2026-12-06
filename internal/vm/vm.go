@@ -427,6 +427,7 @@ type Machine struct {
 	callPhase                  callPhaseCont
 	suspended                  *suspendedState
 	suspendGeneration          uint64
+	persistentObjectID         uint64
 }
 
 // WithUncheckedBytecode enables the unchecked run loop for verified,
@@ -513,6 +514,7 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 	machine.runInContext = machine.executeInContext
 	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
 	machine.resultTermination = rt.NewTermination(nil, nil, &machine.resultValues)
+	machine.persistentObjectID = runtimeInstance.ObjectIDCounter()
 	machine.Reset(limits)
 	return machine
 }
@@ -758,6 +760,28 @@ func (machine *Machine) Reset(limits Limits) {
 // Runtime exposes the underlying internal runtime for value marshaling.
 func (machine *Machine) Runtime() *rt.Runtime {
 	return machine.runtime
+}
+
+// PersistentObjectIDRemaining returns how many object IDs remain in the
+// reserved pre-call space below perCallObjectIDBase.
+func (machine *Machine) PersistentObjectIDRemaining() uint64 {
+	if machine.persistentObjectID >= perCallObjectIDBase {
+		return 0
+	}
+	return perCallObjectIDBase - machine.persistentObjectID
+}
+
+// WithPersistentObjectIDs executes fn with the runtime's deterministic object ID
+// counter switched to the reserved pre-call space below perCallObjectIDBase,
+// then saves the updated persistent counter and restores the previous counter.
+func (machine *Machine) WithPersistentObjectIDs(fn func()) {
+	savedCounter := machine.runtime.ObjectIDCounter()
+	machine.runtime.ResetObjectIDs(machine.persistentObjectID)
+	defer func() {
+		machine.persistentObjectID = machine.runtime.ObjectIDCounter()
+		machine.runtime.ResetObjectIDs(savedCounter)
+	}()
+	fn()
 }
 
 // NewGoFunction wraps a runtime continuation callback as a compliant, no-yield-across Lua GoFunction.
