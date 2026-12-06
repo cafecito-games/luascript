@@ -537,6 +537,10 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			hasLastKey = false
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
+		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
+		if err != nil {
+			return nil, err
+		}
 		if lookupKey, ok := iterateReferenceLookupKey(convertedKey); ok {
 			lastLookupKey = lookupKey
 			lastHostKey = nextKey
@@ -545,10 +549,6 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			lastLookupKey = nil
 			lastHostKey = Value{}
 			hasLastKey = false
-		}
-		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
-		if err != nil {
-			return nil, err
 		}
 		return continuation.PushingNext(thread.Runtime, convertedKey, convertedValue), nil
 	})
