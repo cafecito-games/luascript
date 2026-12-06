@@ -14,10 +14,15 @@ import (
 
 // DefinitionsOptions configures LuaLS (---@meta) output emitted by RenderDefinitions.
 type DefinitionsOptions struct {
+	// MetaName sets the optional module name emitted on the leading
+	// ---@meta directive (for example "_" to emit "---@meta _").
+	// When empty, bare "---@meta" is emitted.
+	MetaName string
 	// Header overrides the default comment lines emitted after ---@meta.
 	// Lines without a leading "--" are prefixed with "-- ".
 	Header []string
 	// ClassPrefix is prepended to generated LuaLS class and alias names.
+	// Dotted prefixes (including a trailing dot such as "MyHost.") are allowed.
 	// Explicit ClassName overrides are emitted verbatim.
 	ClassPrefix string
 	// OmitMetaHeader suppresses the leading ---@meta directive and header
@@ -41,11 +46,15 @@ type SurfaceEnum struct {
 	Values      []string `json:"values"`
 }
 
-// SurfaceHandle describes an opaque host HandleType rendered as a LuaLS class.
+// SurfaceHandle describes an opaque host HandleType or non-global injected
+// object rendered as a LuaLS class.
 // When HandleType is provided in Go, its declared name (when Name is empty) and
 // method set are merged automatically. Explicit Methods entries enrich those
-// methods with typed signatures and fail closed if they name a method absent
-// from HandleType.
+// methods with typed signatures (including an implicit self parameter) and fail
+// closed if they name a method absent from HandleType.
+// Functions declares plain function-typed members (invoked with "." rather than
+// ":") without an implicit self parameter; dotted names nest under Fields on
+// the same handle.
 type SurfaceHandle struct {
 	Name        string            `json:"name,omitempty"`
 	ClassName   string            `json:"class_name,omitempty"`
@@ -53,6 +62,7 @@ type SurfaceHandle struct {
 	IndexType   string            `json:"index_type,omitempty"`
 	Fields      []SurfaceField    `json:"fields,omitempty"`
 	Methods     []SurfaceFunction `json:"methods,omitempty"`
+	Functions   []SurfaceFunction `json:"functions,omitempty"`
 	HandleType  *HandleType       `json:"-"`
 }
 
@@ -165,6 +175,7 @@ type functionSpec struct {
 	params      []SurfaceParam
 	returns     []SurfaceReturn
 	untyped     bool
+	omitSelf    bool
 }
 
 type emittedClass struct {
@@ -182,8 +193,13 @@ type emittedField struct {
 }
 
 func (renderer *definitionRenderer) build(surface HostSurface) error {
+	if renderer.options.MetaName != "" {
+		if err := validateMetaName(renderer.options.MetaName); err != nil {
+			return fmt.Errorf("luascript: invalid meta name %q: %w", renderer.options.MetaName, err)
+		}
+	}
 	if renderer.options.ClassPrefix != "" {
-		if err := validateLuaIdentifier(renderer.options.ClassPrefix, false); err != nil {
+		if err := validateClassPrefix(renderer.options.ClassPrefix); err != nil {
 			return fmt.Errorf("luascript: invalid class prefix %q: %w", renderer.options.ClassPrefix, err)
 		}
 	}
@@ -203,7 +219,7 @@ func (renderer *definitionRenderer) build(surface HostSurface) error {
 }
 
 func (renderer *definitionRenderer) claimTypeName(name, source string) error {
-	if err := validateLuaIdentifier(name, false); err != nil {
+	if err := validateLuaTypeName(name); err != nil {
 		return fmt.Errorf("luascript: invalid class or alias name %q (%s): %w", name, source, err)
 	}
 	if existing, exists := renderer.claimedName[name]; exists {
@@ -227,7 +243,7 @@ func (renderer *definitionRenderer) uniqueInferredTypeName(base string) string {
 
 func (renderer *definitionRenderer) registerEnums(enums []SurfaceEnum) error {
 	for _, item := range enums {
-		if err := validateLuaIdentifier(item.Name, false); err != nil {
+		if err := validateLuaTypeName(item.Name); err != nil {
 			return fmt.Errorf("luascript: invalid enum name %q: %w", item.Name, err)
 		}
 		if _, exists := renderer.enums[item.Name]; exists {
@@ -237,7 +253,7 @@ func (renderer *definitionRenderer) registerEnums(enums []SurfaceEnum) error {
 			return fmt.Errorf("luascript: enum %q must declare at least one value", item.Name)
 		}
 		values := deduplicateSorted(item.Values)
-		aliasName := renderer.options.ClassPrefix + toPascalCase(item.Name)
+		aliasName := renderer.options.ClassPrefix + toPascalCaseDotted(item.Name)
 		if err := renderer.claimTypeName(aliasName, "enum "+item.Name); err != nil {
 			return err
 		}
@@ -269,7 +285,7 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 		if name == "" {
 			return errors.New("luascript: handle name must not be empty")
 		}
-		if err := validateLuaIdentifier(name, false); err != nil {
+		if err := validateLuaTypeName(name); err != nil {
 			return fmt.Errorf("luascript: invalid handle name %q: %w", name, err)
 		}
 		if _, exists := renderer.handles[name]; exists {
@@ -277,7 +293,7 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 		}
 		className := item.ClassName
 		if className == "" {
-			className = renderer.options.ClassPrefix + toPascalCase(name)
+			className = renderer.options.ClassPrefix + toPascalCaseDotted(name)
 		}
 		if err := renderer.claimTypeName(className, "handle "+name); err != nil {
 			return err
@@ -300,7 +316,7 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 			}
 		}
 
-		methods := make(map[string]*functionSpec, len(item.Methods))
+		methods := make(map[string]*functionSpec, len(item.Methods)+len(item.Functions))
 		for _, method := range item.Methods {
 			if item.HandleType != nil {
 				if _, ok := runtimeMethods[method.Name]; !ok {
@@ -325,6 +341,70 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 				description: method.Description,
 				params:      method.Params,
 				returns:     method.Returns,
+			}
+		}
+
+		for _, fn := range item.Functions {
+			if strings.TrimSpace(fn.Name) == "" {
+				return fmt.Errorf("luascript: handle %q: function name must not be empty", name)
+			}
+			parts := strings.Split(fn.Name, ".")
+			if len(parts) == 1 {
+				if item.HandleType != nil {
+					if _, ok := runtimeMethods[fn.Name]; ok {
+						if err := validateFunctionParamsAndReturns(fn); err != nil {
+							return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
+						}
+						if _, exists := methods[fn.Name]; exists {
+							return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
+						}
+						methods[fn.Name] = &functionSpec{
+							name:        fn.Name,
+							description: fn.Description,
+							params:      fn.Params,
+							returns:     fn.Returns,
+							omitSelf:    true,
+						}
+						continue
+					}
+				}
+				if err := validateFunctionSignature(fn, false); err != nil {
+					return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
+				}
+				if _, exists := methods[fn.Name]; exists {
+					return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
+				}
+				methods[fn.Name] = &functionSpec{
+					name:        fn.Name,
+					description: fn.Description,
+					params:      fn.Params,
+					returns:     fn.Returns,
+					omitSelf:    true,
+				}
+				continue
+			}
+			if item.HandleType != nil {
+				if _, isRuntime := runtimeMethods[fn.Name]; isRuntime {
+					if !hasRecordParentPath(fields, parts) {
+						if err := validateFunctionParamsAndReturns(fn); err != nil {
+							return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
+						}
+						if _, exists := methods[fn.Name]; exists {
+							return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
+						}
+						methods[fn.Name] = &functionSpec{
+							name:        fn.Name,
+							description: fn.Description,
+							params:      fn.Params,
+							returns:     fn.Returns,
+							omitSelf:    true,
+						}
+						continue
+					}
+				}
+			}
+			if err := attachDottedFunction(fields, parts, fn, false); err != nil {
+				return fmt.Errorf("luascript: handle %q: %w", name, err)
 			}
 		}
 
@@ -494,50 +574,90 @@ func (renderer *definitionRenderer) registerFunctions(functions []SurfaceFunctio
 			continue
 		}
 
-		for index, segment := range parts {
-			rejectKeyword := index == 0
-			if err := validateLuaIdentifier(segment, rejectKeyword); err != nil {
-				return fmt.Errorf("luascript: invalid function name %q: segment %q: %w", fn.Name, segment, err)
-			}
-		}
-		if err := validateFunctionParamsAndReturns(fn); err != nil {
-			return fmt.Errorf("luascript: function %q: %w", fn.Name, err)
-		}
-
-		current, exists := renderer.rootFields[parts[0]]
-		if !exists {
-			return fmt.Errorf("luascript: function %q: parent field %q does not exist", fn.Name, parts[0])
-		}
-		if !current.canHostMethods() {
-			return fmt.Errorf("luascript: function %q: parent field %q is not a record", fn.Name, parts[0])
-		}
-		for index := 1; index < len(parts)-1; index++ {
-			segment := parts[index]
-			next, ok := current.children[segment]
-			if !ok {
-				return fmt.Errorf("luascript: function %q: parent field %q does not exist", fn.Name, strings.Join(parts[:index+1], "."))
-			}
-			if !next.canHostMethods() {
-				return fmt.Errorf("luascript: function %q: parent field %q is not a record", fn.Name, strings.Join(parts[:index+1], "."))
-			}
-			current = next
-		}
-
-		methodName := parts[len(parts)-1]
-		if _, exists := current.methods[methodName]; exists {
-			return fmt.Errorf("luascript: duplicate function %q", fn.Name)
-		}
-		current.methods[methodName] = &functionSpec{
-			name:        methodName,
-			description: fn.Description,
-			params:      fn.Params,
-			returns:     fn.Returns,
+		if err := attachDottedFunction(renderer.rootFields, parts, fn, true); err != nil {
+			return fmt.Errorf("luascript: %w", err)
 		}
 	}
 	return nil
 }
 
+func hasRecordParentPath(roots map[string]*recordNode, parts []string) bool {
+	if len(parts) < 2 {
+		return false
+	}
+	current, exists := roots[parts[0]]
+	if !exists || !current.canHostMethods() {
+		return false
+	}
+	for index := 1; index < len(parts)-1; index++ {
+		next, ok := current.children[parts[index]]
+		if !ok || !next.canHostMethods() {
+			return false
+		}
+		current = next
+	}
+	return true
+}
+
+func attachDottedFunction(roots map[string]*recordNode, parts []string, fn SurfaceFunction, rejectFirstKeyword bool) error {
+	for index, segment := range parts {
+		rejectKeyword := rejectFirstKeyword && index == 0
+		if err := validateLuaIdentifier(segment, rejectKeyword); err != nil {
+			return fmt.Errorf("invalid function name %q: segment %q: %w", fn.Name, segment, err)
+		}
+	}
+	if err := validateFunctionParamsAndReturns(fn); err != nil {
+		return fmt.Errorf("function %q: %w", fn.Name, err)
+	}
+
+	current, exists := roots[parts[0]]
+	if !exists {
+		return fmt.Errorf("function %q: parent field %q does not exist", fn.Name, parts[0])
+	}
+	if !current.canHostMethods() {
+		return fmt.Errorf("function %q: parent field %q is not a record", fn.Name, parts[0])
+	}
+	for index := 1; index < len(parts)-1; index++ {
+		segment := parts[index]
+		next, ok := current.children[segment]
+		if !ok {
+			return fmt.Errorf("function %q: parent field %q does not exist", fn.Name, strings.Join(parts[:index+1], "."))
+		}
+		if !next.canHostMethods() {
+			return fmt.Errorf("function %q: parent field %q is not a record", fn.Name, strings.Join(parts[:index+1], "."))
+		}
+		current = next
+	}
+
+	methodName := parts[len(parts)-1]
+	if _, exists := current.methods[methodName]; exists {
+		return fmt.Errorf("duplicate function %q", fn.Name)
+	}
+	current.methods[methodName] = &functionSpec{
+		name:        methodName,
+		description: fn.Description,
+		params:      fn.Params,
+		returns:     fn.Returns,
+	}
+	return nil
+}
+
 func (renderer *definitionRenderer) validateShadowingConflicts() error {
+	for _, handleName := range sortedMapKeys(renderer.handles) {
+		handleItem := renderer.handles[handleName]
+		for _, fieldName := range sortedMapKeys(handleItem.fields) {
+			node := handleItem.fields[fieldName]
+			if _, shadowed := handleItem.methods[fieldName]; shadowed {
+				if node.hasNestedMethods() {
+					return fmt.Errorf("luascript: handle %q: function %q cannot shadow field %q that hosts nested functions", handleName, fieldName, fieldName)
+				}
+				continue
+			}
+			if err := validateNodeShadowingConflicts(node, handleName+"."+fieldName); err != nil {
+				return err
+			}
+		}
+	}
 	for _, globalName := range sortedMapKeys(renderer.rootFields) {
 		node := renderer.rootFields[globalName]
 		if _, shadowed := renderer.rootFuncs[globalName]; shadowed {
@@ -622,7 +742,11 @@ func validateFunctionParamsAndReturns(fn SurfaceFunction) error {
 func (renderer *definitionRenderer) render() ([]byte, error) {
 	var builder bytes.Buffer
 	if !renderer.options.OmitMetaHeader {
-		builder.WriteString("---@meta\n\n")
+		if renderer.options.MetaName != "" {
+			fmt.Fprintf(&builder, "---@meta %s\n\n", renderer.options.MetaName)
+		} else {
+			builder.WriteString("---@meta\n\n")
+		}
 		if len(renderer.options.Header) > 0 {
 			for _, rawLine := range renderer.options.Header {
 				normalized := strings.ReplaceAll(rawLine, "\r\n", "\n")
@@ -710,7 +834,7 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 	for _, funcName := range sortedMapKeys(renderer.rootFuncs) {
 		fn := renderer.rootFuncs[funcName]
 		var supporting []emittedClass
-		returnTypes, err := renderer.resolveReturns(fn.returns, renderer.options.ClassPrefix+toPascalCase(funcName), &supporting)
+		returnTypes, err := renderer.resolveReturns(fn.returns, renderer.options.ClassPrefix+toPascalCaseForPrefix(renderer.options.ClassPrefix, funcName), &supporting)
 		if err != nil {
 			return nil, err
 		}
@@ -849,7 +973,7 @@ func (renderer *definitionRenderer) resolveFieldType(node *recordNode, parentPre
 	if node.hasStructure() {
 		className := node.className
 		if className == "" {
-			className = parentPrefix + toPascalCase(node.name)
+			className = parentPrefix + toPascalCaseForPrefix(parentPrefix, node.name)
 			if node.isListElement {
 				className += "Item"
 			}
@@ -884,9 +1008,13 @@ func (renderer *definitionRenderer) resolveFieldType(node *recordNode, parentPre
 }
 
 func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, ownerClassName, selfType string, supporting *[]emittedClass) (string, error) {
+	effectiveSelfType := selfType
+	if fn.omitSelf {
+		effectiveSelfType = ""
+	}
 	if fn.untyped {
-		if selfType != "" {
-			return fmt.Sprintf("fun(self: %s, ...: any): ...", selfType), nil
+		if effectiveSelfType != "" {
+			return fmt.Sprintf("fun(self: %s, ...: any): ...", effectiveSelfType), nil
 		}
 		return "fun(...: any): ...", nil
 	}
@@ -897,8 +1025,8 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 	}
 
 	var params []string
-	if selfType != "" && (len(fn.params) == 0 || fn.params[0].Name != "self") {
-		params = append(params, fmt.Sprintf("self: %s", selfType))
+	if effectiveSelfType != "" && (len(fn.params) == 0 || fn.params[0].Name != "self") {
+		params = append(params, fmt.Sprintf("self: %s", effectiveSelfType))
 	}
 	for _, param := range fn.params {
 		if param.Variadic {
@@ -1547,6 +1675,67 @@ var luaKeywords = map[string]struct{}{
 	"true":     {},
 	"until":    {},
 	"while":    {},
+}
+
+func toPascalCaseSegment(segment string) string {
+	converted := toPascalCase(segment)
+	if converted == "" {
+		return segment
+	}
+	if converted[0] >= '0' && converted[0] <= '9' {
+		return "_" + converted
+	}
+	return converted
+}
+
+func toPascalCaseForPrefix(prefix, identifier string) string {
+	if prefix == "" || strings.HasSuffix(prefix, ".") {
+		return toPascalCaseSegment(identifier)
+	}
+	return toPascalCase(identifier)
+}
+
+func toPascalCaseDotted(identifier string) string {
+	if !strings.Contains(identifier, ".") {
+		return toPascalCaseSegment(identifier)
+	}
+	segments := strings.Split(identifier, ".")
+	for index, segment := range segments {
+		segments[index] = toPascalCaseSegment(segment)
+	}
+	return strings.Join(segments, ".")
+}
+
+func validateMetaName(name string) error {
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return errors.New("meta name must not contain whitespace or control characters")
+		}
+	}
+	return nil
+}
+
+func validateClassPrefix(prefix string) error {
+	trimmed := strings.TrimSuffix(prefix, ".")
+	if trimmed == "" {
+		return errors.New("prefix must contain an identifier before trailing dot")
+	}
+	return validateLuaTypeName(trimmed)
+}
+
+func validateLuaTypeName(name string) error {
+	if name == "" {
+		return errors.New("identifier must not be empty")
+	}
+	for segment := range strings.SplitSeq(name, ".") {
+		if segment == "" {
+			return errors.New("must not contain leading, trailing, or consecutive dots")
+		}
+		if err := validateLuaIdentifier(segment, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateLuaIdentifier(name string, rejectKeyword bool) error {
