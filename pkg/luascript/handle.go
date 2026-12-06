@@ -167,6 +167,18 @@ func (handleType *HandleType) Name() string {
 	return handleType.name
 }
 
+// MethodNames returns a sorted copy of the method names registered on this HandleType.
+func (handleType *HandleType) MethodNames() []string {
+	if handleType == nil || len(handleType.methods) == 0 {
+		return nil
+	}
+	names := make([]string, len(handleType.methods))
+	for index, method := range handleType.methods {
+		names[index] = method.name
+	}
+	return names
+}
+
 // New wraps value as a KindHandle Value of this HandleType.
 func (handleType *HandleType) New(value any) Value {
 	if handleType == nil {

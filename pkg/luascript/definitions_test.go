@@ -1,0 +1,503 @@
+package luascript_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func TestRenderDefinitionsCoreSemantics(t *testing.T) {
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"hp": func(*luascript.HostCall) ([]luascript.Value, error) {
+				return nil, nil
+			},
+			"take_damage": func(*luascript.HostCall) ([]luascript.Value, error) {
+				return nil, nil
+			},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hp", "take_damage"}, mobHandle.MethodNames())
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{
+				Name:        "Faction",
+				Description: "Entity allegiance.",
+				Values:      []string{"neutral", "ally", "enemy", "ally"},
+			},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				Description: "Live mob handle.",
+				HandleType:  mobHandle,
+				Fields: []luascript.SurfaceField{
+					{Name: "id", Type: "string"},
+					{Name: "faction", Type: "Faction"},
+				},
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name:        "take_damage",
+						Description: "Apply damage and return remaining HP.",
+						Params: []luascript.SurfaceParam{
+							{Name: "amount", Type: "int32"},
+							{Name: "source", Type: "string | nil", Optional: true},
+						},
+						Returns: []luascript.SurfaceReturn{
+							{Type: "int64"},
+						},
+					},
+				},
+			},
+		},
+		Fields: []luascript.SurfaceField{
+			{
+				Name: "blackboard",
+				Fields: []luascript.SurfaceField{
+					{
+						Name: "custom",
+						Fields: []luascript.SurfaceField{
+							{Name: "get", Type: "any"},
+							{Name: "count", Type: "int32|int64"},
+						},
+					},
+					{
+						Name: "items",
+						Type: "list<table>",
+						Fields: []luascript.SurfaceField{
+							{Name: "name", Type: "string"},
+							{Name: "weight", Type: "float64"},
+						},
+					},
+					{Name: "owner", Type: "Mob | nil", Optional: true},
+				},
+			},
+			{Name: "tick", Type: "int64"},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{
+				Name: "blackboard.custom.get",
+				Params: []luascript.SurfaceParam{
+					{Name: "key", Type: "string"},
+					{Name: "fallback", Type: "int32 | int64 | nil"},
+				},
+				Returns: []luascript.SurfaceReturn{
+					{Type: "any"},
+				},
+			},
+			{
+				Name: "observe",
+				Params: []luascript.SurfaceParam{
+					{Name: "ref", Type: "string"},
+				},
+				Returns: []luascript.SurfaceReturn{
+					{
+						Type:      "table | nil",
+						ClassName: "Observed",
+						Fields: []luascript.SurfaceField{
+							{Name: "id", Type: "string"},
+							{Name: "hp", Type: "int32"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	// Valid Lua 5.5 syntax.
+	_, err = luascript.Compile("host.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	// Enum rendered as ---@alias with deduplicated, sorted values.
+	assert.Contains(t, output, "---@alias Faction")
+	assert.Contains(t, output, `---| "ally"`)
+	assert.Contains(t, output, `---| "enemy"`)
+	assert.Contains(t, output, `---| "neutral"`)
+
+	// Handle class includes both explicit typed method and discovered HandleType method.
+	assert.Contains(t, output, "---@class Mob")
+	assert.Contains(t, output, "---@field faction Faction")
+	assert.Contains(t, output, "---@field id string")
+	assert.Contains(t, output, "---@field hp fun(self: Mob, ...: any): ...")
+	assert.Contains(t, output, "---@field take_damage fun(self: Mob, amount: integer, source?: string): integer # Apply damage and return remaining HP.")
+
+	// Nested record classes emitted before enclosing classes.
+	customClassPos := indexOf(t, output, "---@class BlackboardCustom\n")
+	itemsClassPos := indexOf(t, output, "---@class BlackboardItemsItem\n")
+	blackboardClassPos := indexOf(t, output, "---@class Blackboard\n")
+	assert.Less(t, customClassPos, blackboardClassPos, "nested class must be emitted before enclosing class")
+	assert.Less(t, itemsClassPos, blackboardClassPos, "inline list element class must be emitted before enclosing class")
+
+	// Method shadows same-named field, union deduplicated, optional/nullable ? drops | nil.
+	assert.Contains(t, output, "---@field count integer\n")
+	assert.Contains(t, output, "---@field get fun(key: string, fallback?: integer): any\n")
+	assert.NotContains(t, output, "---@field get any\n")
+	assert.Contains(t, output, "---@field items BlackboardItemsItem[]\n")
+	assert.Contains(t, output, "---@field owner? Mob\n")
+
+	// Structured return value class emitted before function that returns it.
+	observedClassPos := indexOf(t, output, "---@class Observed\n")
+	observeFuncPos := indexOf(t, output, "function observe(ref) end\n")
+	assert.Less(t, observedClassPos, observeFuncPos)
+	assert.Contains(t, output, "---@return Observed | nil\n")
+}
+
+func TestRenderDefinitionsDeterminism(t *testing.T) {
+	surfaceA := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "ZEnum", Values: []string{"b", "a"}},
+			{Name: "AEnum", Values: []string{"y", "x"}},
+		},
+		Fields: []luascript.SurfaceField{
+			{
+				Name: "ctx",
+				Fields: []luascript.SurfaceField{
+					{Name: "z", Type: "int32"},
+					{Name: "a", Type: "string"},
+				},
+			},
+			{Name: "alpha", Type: "bool"},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{Name: "ctx.zeta", Returns: []luascript.SurfaceReturn{{Type: "nil"}}},
+			{Name: "ctx.alpha", Returns: []luascript.SurfaceReturn{{Type: "bool"}}},
+			{Name: "emit", Params: []luascript.SurfaceParam{{Name: "msg", Type: "string"}}},
+		},
+	}
+
+	surfaceB := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "AEnum", Values: []string{"x", "y"}},
+			{Name: "ZEnum", Values: []string{"a", "b"}},
+		},
+		Fields: []luascript.SurfaceField{
+			{Name: "alpha", Type: "bool"},
+			{
+				Name: "ctx",
+				Fields: []luascript.SurfaceField{
+					{Name: "a", Type: "string"},
+					{Name: "z", Type: "int32"},
+				},
+			},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{Name: "emit", Params: []luascript.SurfaceParam{{Name: "msg", Type: "string"}}},
+			{Name: "ctx.alpha", Returns: []luascript.SurfaceReturn{{Type: "bool"}}},
+			{Name: "ctx.zeta", Returns: []luascript.SurfaceReturn{{Type: "nil"}}},
+		},
+	}
+
+	first, err := luascript.RenderDefinitions(surfaceA, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	second, err := luascript.RenderDefinitions(surfaceB, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, string(first), string(second))
+}
+
+func TestRenderDefinitionsFailClosed(t *testing.T) {
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"hp": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		surface luascript.HostSurface
+		wantErr string
+	}{
+		{
+			name: "missing_parent_field",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{Name: "blackboard.custom.get"},
+				},
+			},
+			wantErr: "does not exist",
+		},
+		{
+			name: "missing_nested_parent_field",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "blackboard", Fields: []luascript.SurfaceField{{Name: "tick", Type: "int64"}}},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{Name: "blackboard.custom.get"},
+				},
+			},
+			wantErr: "does not exist",
+		},
+		{
+			name: "nest_under_primitive_field",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "tick", Type: "int64"},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{Name: "tick.reset"},
+				},
+			},
+			wantErr: "not a record",
+		},
+		{
+			name: "handle_method_not_on_handle_type",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						HandleType: mobHandle,
+						Methods: []luascript.SurfaceFunction{
+							{Name: "fly"},
+						},
+					},
+				},
+			},
+			wantErr: "does not exist on handle type",
+		},
+		{
+			name: "handle_name_mismatch",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						Name:       "Enemy",
+						HandleType: mobHandle,
+					},
+				},
+			},
+			wantErr: "does not match HandleType",
+		},
+		{
+			name: "keyword_param_name",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:   "log",
+						Params: []luascript.SurfaceParam{{Name: "end", Type: "string"}},
+					},
+				},
+			},
+			wantErr: "keyword",
+		},
+		{
+			name: "duplicate_class_name",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "a", ClassName: "Shared", Fields: []luascript.SurfaceField{{Name: "x", Type: "int32"}}},
+					{Name: "b", ClassName: "Shared", Fields: []luascript.SurfaceField{{Name: "y", Type: "int32"}}},
+				},
+			},
+			wantErr: "duplicate",
+		},
+		{
+			name: "fields_on_non_table_type",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "bad", Type: "string", Fields: []luascript.SurfaceField{{Name: "x", Type: "int32"}}},
+				},
+			},
+			wantErr: "not a table",
+		},
+		{
+			name: "element_fields_on_non_list_type",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "bad", Type: "table", ElementFields: []luascript.SurfaceField{{Name: "x", Type: "int32"}}},
+				},
+			},
+			wantErr: "not a list of tables",
+		},
+		{
+			name: "both_fields_and_element_fields",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{
+						Name:          "bad",
+						Fields:        []luascript.SurfaceField{{Name: "x", Type: "int32"}},
+						ElementFields: []luascript.SurfaceField{{Name: "y", Type: "int32"}},
+					},
+				},
+			},
+			wantErr: "cannot specify both",
+		},
+		{
+			name: "shadow_structured_global_field",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "ctx", Fields: []luascript.SurfaceField{{Name: "id", Type: "string"}}},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{Name: "ctx"},
+				},
+			},
+			wantErr: "cannot shadow structured",
+		},
+		{
+			name: "variadic_not_last",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name: "log",
+						Params: []luascript.SurfaceParam{
+							{Variadic: true, Type: "any"},
+							{Name: "tail", Type: "string"},
+						},
+					},
+				},
+			},
+			wantErr: "variadic parameter must be the last",
+		},
+		{
+			name: "empty_enum_values",
+			surface: luascript.HostSurface{
+				Enums: []luascript.SurfaceEnum{{Name: "Empty"}},
+			},
+			wantErr: "at least one value",
+		},
+		{
+			name: "invalid_return_name",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "f",
+						Returns: []luascript.SurfaceReturn{{Name: "bad name", Type: "string"}},
+					},
+				},
+			},
+			wantErr: "return #1 name",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := luascript.RenderDefinitions(tc.surface, luascript.DefinitionsOptions{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestRenderDefinitionsTypeMappingsAndOptions(t *testing.T) {
+	lazyHandle, err := luascript.NewHandleType("Inventory", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"count": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+		Index: func(*luascript.HostCall, string) (luascript.Value, error) { return luascript.Nil(), nil },
+		IndexInt: func(*luascript.HostCall, int64) (luascript.Value, error) {
+			return luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "Kind", Values: []string{"item", "weapon"}},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{HandleType: lazyHandle, IndexType: "string"},
+		},
+		Fields: []luascript.SurfaceField{
+			{Name: "log", Type: "function"},
+			{Name: "store", Type: "table"},
+			{
+				Name: "types",
+				Fields: []luascript.SurfaceField{
+					{Name: "ints", Type: "list<int8 | int16 | int32 | int64 | uint32>"},
+					{Name: "mixed", Type: "list<int32 | string>"},
+					{Name: "floats", Type: "[]float32"},
+					{Name: "dict", Type: "map<string, int32|int64>"},
+					{Name: "gomap", Type: "map[string]list<Kind>"},
+					{Name: "inv", Type: "Inventory"},
+				},
+			},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{
+				Name: "log",
+				Params: []luascript.SurfaceParam{
+					{Name: "level", Type: "string?"},
+					{Name: "only_nil", Type: "nil", Optional: true},
+					{Variadic: true, Type: "any"},
+				},
+			},
+			{
+				Name: "store.list",
+				Returns: []luascript.SurfaceReturn{
+					{
+						Type:      "list<table> | nil",
+						ClassName: "StoreEntry",
+						ElementFields: []luascript.SurfaceField{
+							{Name: "key", Type: "string"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{
+		Header:      []string{"Custom header line 1\nCustom header line 2"},
+		ClassPrefix: "Host",
+	})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("host.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	assert.Contains(t, output, "-- Custom header line 1\n-- Custom header line 2\n")
+	assert.Contains(t, output, "---@alias HostKind\n")
+	assert.Contains(t, output, "---@class HostInventory\n")
+	assert.Contains(t, output, "---@field [string] any\n")
+	assert.Contains(t, output, "---@field [integer] string\n")
+	assert.Contains(t, output, "---@field count fun(self: HostInventory, ...: any): ...\n")
+
+	assert.Contains(t, output, "---@class HostTypes\n")
+	assert.Contains(t, output, "---@field ints integer[]\n")
+	assert.Contains(t, output, "---@field mixed (integer | string)[]\n")
+	assert.Contains(t, output, "---@field floats number[]\n")
+	assert.Contains(t, output, "---@field dict table<string, integer>\n")
+	assert.Contains(t, output, "---@field gomap table<string, HostKind[]>\n")
+	assert.Contains(t, output, "---@field inv HostInventory\n")
+
+	// store was declared as bare table and promoted to HostStore by store.list.
+	assert.Contains(t, output, "---@class StoreEntry\n")
+	assert.Contains(t, output, "---@class HostStore\n")
+	assert.Contains(t, output, "---@field list fun(): StoreEntry[] | nil\n")
+
+	// Top-level function shadows top-level leaf field log.
+	assert.NotContains(t, output, "log = nil\n")
+	assert.Contains(t, output, "---@param level? string\n")
+	assert.Contains(t, output, "---@param only_nil? nil\n")
+	assert.Contains(t, output, "---@param ... any\n")
+	assert.Contains(t, output, "function log(level, only_nil, ...) end\n")
+
+	// Empty surface with OmitMetaHeader produces empty output.
+	empty, err := luascript.RenderDefinitions(luascript.HostSurface{}, luascript.DefinitionsOptions{
+		OmitMetaHeader: true,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}
+
+func indexOf(t *testing.T, haystack, needle string) int {
+	t.Helper()
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if haystack[i:i+len(needle)] == needle {
+			return i
+		}
+	}
+	t.Fatalf("expected %q to appear in output:\n%s", needle, haystack)
+	return -1
+}

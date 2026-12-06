@@ -1,0 +1,1438 @@
+package luascript
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// DefinitionsOptions configures LuaLS (---@meta) output emitted by RenderDefinitions.
+type DefinitionsOptions struct {
+	// Header overrides the default comment lines emitted after ---@meta.
+	// Lines without a leading "--" are prefixed with "-- ".
+	Header []string
+	// ClassPrefix is prepended to generated LuaLS class and alias names.
+	// Explicit ClassName overrides are emitted verbatim.
+	ClassPrefix string
+	// OmitMetaHeader suppresses the leading ---@meta directive and header
+	// comments so the output can be appended to another meta file.
+	OmitMetaHeader bool
+}
+
+// HostSurface describes host-injected Lua globals, functions, enums, and handle
+// types to render as LuaLS (---@meta) type definitions.
+type HostSurface struct {
+	Fields    []SurfaceField    `json:"fields,omitempty"`
+	Functions []SurfaceFunction `json:"functions,omitempty"`
+	Enums     []SurfaceEnum     `json:"enums,omitempty"`
+	Handles   []SurfaceHandle   `json:"handles,omitempty"`
+}
+
+// SurfaceEnum describes a string literal union rendered as a LuaLS ---@alias.
+type SurfaceEnum struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Values      []string `json:"values"`
+}
+
+// SurfaceHandle describes an opaque host HandleType rendered as a LuaLS class.
+// When HandleType is provided in Go, its declared name (when Name is empty) and
+// method set are merged automatically. Explicit Methods entries enrich those
+// methods with typed signatures and fail closed if they name a method absent
+// from HandleType.
+type SurfaceHandle struct {
+	Name        string            `json:"name,omitempty"`
+	ClassName   string            `json:"class_name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	IndexType   string            `json:"index_type,omitempty"`
+	Fields      []SurfaceField    `json:"fields,omitempty"`
+	Methods     []SurfaceFunction `json:"methods,omitempty"`
+	HandleType  *HandleType       `json:"-"`
+}
+
+// SurfaceField describes a host global variable or nested record field.
+// When Fields is non-empty on a non-list field, the field receives its own
+// LuaLS class emitted before its enclosing class or global declaration.
+// When ElementFields is non-empty (or Fields is non-empty on a list<table>
+// field), an element class is emitted and the field types as `<ElementClass>[]`.
+type SurfaceField struct {
+	Name          string         `json:"name"`
+	Type          string         `json:"type,omitempty"`
+	Description   string         `json:"description,omitempty"`
+	Optional      bool           `json:"optional,omitempty"`
+	ClassName     string         `json:"class_name,omitempty"`
+	Fields        []SurfaceField `json:"fields,omitempty"`
+	ElementFields []SurfaceField `json:"element_fields,omitempty"`
+}
+
+// SurfaceFunction describes a host global function, dotted record method
+// (such as "blackboard.custom.get"), or handle method.
+type SurfaceFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Params      []SurfaceParam  `json:"params,omitempty"`
+	Returns     []SurfaceReturn `json:"returns,omitempty"`
+}
+
+// SurfaceParam describes a single parameter of a host function or handle method.
+type SurfaceParam struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Description string `json:"description,omitempty"`
+	Optional    bool   `json:"optional,omitempty"`
+	Variadic    bool   `json:"variadic,omitempty"`
+}
+
+// SurfaceReturn describes a single return value of a host function or handle method.
+// When Fields or ElementFields is non-empty, a dedicated LuaLS class is emitted
+// before the referencing function or class.
+type SurfaceReturn struct {
+	Name          string         `json:"name,omitempty"`
+	Type          string         `json:"type,omitempty"`
+	Description   string         `json:"description,omitempty"`
+	Nullable      bool           `json:"nullable,omitempty"`
+	ClassName     string         `json:"class_name,omitempty"`
+	Fields        []SurfaceField `json:"fields,omitempty"`
+	ElementFields []SurfaceField `json:"element_fields,omitempty"`
+}
+
+// RenderDefinitions renders a deterministic LuaLS (---@meta) definition file
+// describing the supplied HostSurface.
+func RenderDefinitions(surface HostSurface, options DefinitionsOptions) ([]byte, error) {
+	renderer := &definitionRenderer{
+		options:     options,
+		symbolTypes: make(map[string]string),
+		claimedName: make(map[string]string),
+		rootFields:  make(map[string]*recordNode),
+		rootFuncs:   make(map[string]*functionSpec),
+		handles:     make(map[string]*handleSpec),
+		enums:       make(map[string]*enumSpec),
+	}
+	if err := renderer.build(surface); err != nil {
+		return nil, err
+	}
+	return renderer.render()
+}
+
+type definitionRenderer struct {
+	options     DefinitionsOptions
+	symbolTypes map[string]string
+	claimedName map[string]string
+	rootFields  map[string]*recordNode
+	rootFuncs   map[string]*functionSpec
+	handles     map[string]*handleSpec
+	enums       map[string]*enumSpec
+}
+
+type enumSpec struct {
+	name        string
+	aliasName   string
+	description string
+	values      []string
+}
+
+type handleSpec struct {
+	name            string
+	className       string
+	description     string
+	indexType       string
+	hasStringIndex  bool
+	hasIntegerIndex bool
+	fields          map[string]*recordNode
+	methods         map[string]*functionSpec
+}
+
+type recordNode struct {
+	name          string
+	typeExpr      string
+	description   string
+	optional      bool
+	className     string
+	isListElement bool
+	children      map[string]*recordNode
+	methods       map[string]*functionSpec
+}
+
+type functionSpec struct {
+	name        string
+	description string
+	params      []SurfaceParam
+	returns     []SurfaceReturn
+	untyped     bool
+}
+
+type emittedClass struct {
+	name        string
+	description string
+	fields      []emittedField
+}
+
+type emittedField struct {
+	name        string
+	optional    bool
+	typeExpr    string
+	description string
+}
+
+func (renderer *definitionRenderer) build(surface HostSurface) error {
+	if err := renderer.registerEnums(surface.Enums); err != nil {
+		return err
+	}
+	if err := renderer.registerHandles(surface.Handles); err != nil {
+		return err
+	}
+	if err := renderer.registerRootFields(surface.Fields); err != nil {
+		return err
+	}
+	if err := renderer.registerFunctions(surface.Functions); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (renderer *definitionRenderer) claimTypeName(name, source string) error {
+	if err := validateLuaIdentifier(name, false); err != nil {
+		return fmt.Errorf("luascript: invalid class or alias name %q (%s): %w", name, source, err)
+	}
+	if existing, exists := renderer.claimedName[name]; exists {
+		return fmt.Errorf("luascript: duplicate LuaLS type name %q (used by %s and %s)", name, existing, source)
+	}
+	renderer.claimedName[name] = source
+	return nil
+}
+
+func (renderer *definitionRenderer) registerEnums(enums []SurfaceEnum) error {
+	for _, item := range enums {
+		if err := validateLuaIdentifier(item.Name, false); err != nil {
+			return fmt.Errorf("luascript: invalid enum name %q: %w", item.Name, err)
+		}
+		if _, exists := renderer.enums[item.Name]; exists {
+			return fmt.Errorf("luascript: duplicate enum %q", item.Name)
+		}
+		if len(item.Values) == 0 {
+			return fmt.Errorf("luascript: enum %q must declare at least one value", item.Name)
+		}
+		values := deduplicateSorted(item.Values)
+		aliasName := renderer.options.ClassPrefix + toPascalCase(item.Name)
+		if err := renderer.claimTypeName(aliasName, "enum "+item.Name); err != nil {
+			return err
+		}
+		renderer.enums[item.Name] = &enumSpec{
+			name:        item.Name,
+			aliasName:   aliasName,
+			description: item.Description,
+			values:      values,
+		}
+		renderer.symbolTypes[item.Name] = aliasName
+	}
+	return nil
+}
+
+func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) error {
+	for _, item := range handles {
+		name := item.Name
+		if item.HandleType != nil {
+			handleTypeName := item.HandleType.Name()
+			if handleTypeName == "" {
+				return errors.New("luascript: handle type name must not be empty")
+			}
+			if name == "" {
+				name = handleTypeName
+			} else if name != handleTypeName {
+				return fmt.Errorf("luascript: handle name %q does not match HandleType %q", name, handleTypeName)
+			}
+		}
+		if name == "" {
+			return errors.New("luascript: handle name must not be empty")
+		}
+		if err := validateLuaIdentifier(name, false); err != nil {
+			return fmt.Errorf("luascript: invalid handle name %q: %w", name, err)
+		}
+		if _, exists := renderer.handles[name]; exists {
+			return fmt.Errorf("luascript: duplicate handle %q", name)
+		}
+		className := item.ClassName
+		if className == "" {
+			className = renderer.options.ClassPrefix + toPascalCase(name)
+		}
+		if err := renderer.claimTypeName(className, "handle "+name); err != nil {
+			return err
+		}
+
+		fields, err := buildRecordChildren(item.Fields, "handle "+name)
+		if err != nil {
+			return err
+		}
+
+		methods := make(map[string]*functionSpec, len(item.Methods))
+		for _, method := range item.Methods {
+			if strings.Contains(method.Name, ".") {
+				return fmt.Errorf("luascript: handle %q method %q must not be dotted", name, method.Name)
+			}
+			if err := validateFunctionSignature(method, false); err != nil {
+				return fmt.Errorf("luascript: handle %q method %q: %w", name, method.Name, err)
+			}
+			if _, exists := methods[method.Name]; exists {
+				return fmt.Errorf("luascript: handle %q has duplicate method %q", name, method.Name)
+			}
+			if existingField, shadowed := fields[method.Name]; shadowed && existingField.hasStructure() {
+				return fmt.Errorf("luascript: handle %q method %q cannot shadow structured field %q", name, method.Name, method.Name)
+			}
+			methods[method.Name] = &functionSpec{
+				name:        method.Name,
+				description: method.Description,
+				params:      method.Params,
+				returns:     method.Returns,
+			}
+		}
+
+		var hasStringIndex, hasIntegerIndex bool
+		if item.HandleType != nil {
+			hasStringIndex = item.HandleType.index != nil
+			hasIntegerIndex = item.HandleType.indexInt != nil
+			runtimeMethods := make(map[string]struct{}, len(item.HandleType.methods))
+			for _, runtimeMethod := range item.HandleType.methods {
+				runtimeMethods[runtimeMethod.name] = struct{}{}
+			}
+			for methodName := range methods {
+				if _, ok := runtimeMethods[methodName]; !ok {
+					return fmt.Errorf("luascript: method %q does not exist on handle type %q", methodName, name)
+				}
+			}
+			for _, runtimeMethod := range item.HandleType.methods {
+				if _, ok := methods[runtimeMethod.name]; !ok {
+					if existingField, shadowed := fields[runtimeMethod.name]; shadowed && existingField.hasStructure() {
+						return fmt.Errorf("luascript: handle %q method %q cannot shadow structured field %q", name, runtimeMethod.name, runtimeMethod.name)
+					}
+					methods[runtimeMethod.name] = &functionSpec{
+						name:    runtimeMethod.name,
+						untyped: true,
+					}
+				}
+			}
+		}
+
+		renderer.handles[name] = &handleSpec{
+			name:            name,
+			className:       className,
+			description:     item.Description,
+			indexType:       item.IndexType,
+			hasStringIndex:  hasStringIndex,
+			hasIntegerIndex: hasIntegerIndex,
+			fields:          fields,
+			methods:         methods,
+		}
+		renderer.symbolTypes[name] = className
+	}
+	return nil
+}
+
+func (renderer *definitionRenderer) registerRootFields(fields []SurfaceField) error {
+	for _, field := range fields {
+		if err := validateLuaIdentifier(field.Name, true); err != nil {
+			return fmt.Errorf("luascript: invalid global field name %q: %w", field.Name, err)
+		}
+		if _, exists := renderer.rootFields[field.Name]; exists {
+			return fmt.Errorf("luascript: duplicate global field %q", field.Name)
+		}
+		node, err := buildRecordNode(field, field.Name)
+		if err != nil {
+			return err
+		}
+		renderer.rootFields[field.Name] = node
+	}
+	return nil
+}
+
+func buildRecordChildren(fields []SurfaceField, scope string) (map[string]*recordNode, error) {
+	children := make(map[string]*recordNode, len(fields))
+	for _, field := range fields {
+		if err := validateLuaIdentifier(field.Name, false); err != nil {
+			return nil, fmt.Errorf("luascript: invalid field name %q in %s: %w", field.Name, scope, err)
+		}
+		if _, exists := children[field.Name]; exists {
+			return nil, fmt.Errorf("luascript: duplicate field %q in %s", field.Name, scope)
+		}
+		node, err := buildRecordNode(field, scope+"."+field.Name)
+		if err != nil {
+			return nil, err
+		}
+		children[field.Name] = node
+	}
+	return children, nil
+}
+
+func buildRecordNode(field SurfaceField, path string) (*recordNode, error) {
+	if len(field.Fields) > 0 && len(field.ElementFields) > 0 {
+		return nil, fmt.Errorf("luascript: field %q cannot specify both fields and element_fields", path)
+	}
+	node := &recordNode{
+		name:        field.Name,
+		typeExpr:    strings.TrimSpace(field.Type),
+		description: field.Description,
+		optional:    field.Optional,
+		className:   strings.TrimSpace(field.ClassName),
+		children:    make(map[string]*recordNode),
+		methods:     make(map[string]*functionSpec),
+	}
+	switch {
+	case len(field.ElementFields) > 0:
+		if node.typeExpr == "" {
+			node.typeExpr = "list<table>"
+		} else if !isListOfTableType(node.typeExpr) {
+			return nil, fmt.Errorf("luascript: field %q specifies element_fields but type %q is not a list of tables", path, node.typeExpr)
+		}
+		node.isListElement = true
+		children, err := buildRecordChildren(field.ElementFields, path)
+		if err != nil {
+			return nil, err
+		}
+		node.children = children
+	case len(field.Fields) > 0:
+		if node.typeExpr != "" && !isListOfTableType(node.typeExpr) && !containsTableType(node.typeExpr) {
+			return nil, fmt.Errorf("luascript: field %q specifies fields but type %q is not a table or list of tables", path, node.typeExpr)
+		}
+		node.isListElement = isListOfTableType(node.typeExpr)
+		children, err := buildRecordChildren(field.Fields, path)
+		if err != nil {
+			return nil, err
+		}
+		node.children = children
+	}
+	return node, nil
+}
+
+func (node *recordNode) hasStructure() bool {
+	return len(node.children) > 0 || len(node.methods) > 0
+}
+
+func (node *recordNode) canHostMethods() bool {
+	if node.isListElement {
+		return false
+	}
+	if len(node.children) > 0 || len(node.methods) > 0 {
+		return true
+	}
+	if node.typeExpr == "" {
+		return true
+	}
+	members := splitTopLevel(node.typeExpr, '|')
+	for _, member := range members {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(member), "?"))
+		switch strings.ToLower(trimmed) {
+		case "table", "object", "record":
+			return true
+		}
+	}
+	return false
+}
+
+func (renderer *definitionRenderer) registerFunctions(functions []SurfaceFunction) error {
+	for _, fn := range functions {
+		if strings.TrimSpace(fn.Name) == "" {
+			return errors.New("luascript: function name must not be empty")
+		}
+		parts := strings.Split(fn.Name, ".")
+		if len(parts) == 1 {
+			if err := validateFunctionSignature(fn, true); err != nil {
+				return fmt.Errorf("luascript: function %q: %w", fn.Name, err)
+			}
+			if _, exists := renderer.rootFuncs[fn.Name]; exists {
+				return fmt.Errorf("luascript: duplicate function %q", fn.Name)
+			}
+			if existingField, shadowed := renderer.rootFields[fn.Name]; shadowed && existingField.hasStructure() {
+				return fmt.Errorf("luascript: function %q cannot shadow structured global field %q", fn.Name, fn.Name)
+			}
+			renderer.rootFuncs[fn.Name] = &functionSpec{
+				name:        fn.Name,
+				description: fn.Description,
+				params:      fn.Params,
+				returns:     fn.Returns,
+			}
+			continue
+		}
+
+		for index, segment := range parts {
+			rejectKeyword := index == 0
+			if err := validateLuaIdentifier(segment, rejectKeyword); err != nil {
+				return fmt.Errorf("luascript: invalid function name %q: segment %q: %w", fn.Name, segment, err)
+			}
+		}
+		if err := validateFunctionParamsAndReturns(fn); err != nil {
+			return fmt.Errorf("luascript: function %q: %w", fn.Name, err)
+		}
+
+		current, exists := renderer.rootFields[parts[0]]
+		if !exists {
+			return fmt.Errorf("luascript: function %q: parent field %q does not exist", fn.Name, parts[0])
+		}
+		if !current.canHostMethods() {
+			return fmt.Errorf("luascript: function %q: parent field %q is not a record", fn.Name, parts[0])
+		}
+		for index := 1; index < len(parts)-1; index++ {
+			segment := parts[index]
+			next, ok := current.children[segment]
+			if !ok {
+				return fmt.Errorf("luascript: function %q: parent field %q does not exist", fn.Name, strings.Join(parts[:index+1], "."))
+			}
+			if !next.canHostMethods() {
+				return fmt.Errorf("luascript: function %q: parent field %q is not a record", fn.Name, strings.Join(parts[:index+1], "."))
+			}
+			current = next
+		}
+
+		methodName := parts[len(parts)-1]
+		if _, exists := current.methods[methodName]; exists {
+			return fmt.Errorf("luascript: duplicate function %q", fn.Name)
+		}
+		if existingField, shadowed := current.children[methodName]; shadowed && existingField.hasStructure() {
+			return fmt.Errorf("luascript: function %q cannot shadow structured field %q", fn.Name, fn.Name)
+		}
+		current.methods[methodName] = &functionSpec{
+			name:        methodName,
+			description: fn.Description,
+			params:      fn.Params,
+			returns:     fn.Returns,
+		}
+	}
+	return nil
+}
+
+func validateFunctionSignature(fn SurfaceFunction, rejectKeywordName bool) error {
+	if err := validateLuaIdentifier(fn.Name, rejectKeywordName); err != nil {
+		return err
+	}
+	return validateFunctionParamsAndReturns(fn)
+}
+
+func validateFunctionParamsAndReturns(fn SurfaceFunction) error {
+	seenParams := make(map[string]struct{}, len(fn.Params))
+	for index, param := range fn.Params {
+		if param.Variadic {
+			if index != len(fn.Params)-1 {
+				return errors.New("variadic parameter must be the last parameter")
+			}
+			continue
+		}
+		if err := validateLuaIdentifier(param.Name, true); err != nil {
+			return fmt.Errorf("parameter #%d (%q): %w", index+1, param.Name, err)
+		}
+		if _, duplicate := seenParams[param.Name]; duplicate {
+			return fmt.Errorf("duplicate parameter %q", param.Name)
+		}
+		seenParams[param.Name] = struct{}{}
+	}
+	for index, ret := range fn.Returns {
+		if ret.Name != "" {
+			if err := validateLuaIdentifier(ret.Name, false); err != nil {
+				return fmt.Errorf("return #%d name %q: %w", index+1, ret.Name, err)
+			}
+		}
+		if len(ret.Fields) > 0 && len(ret.ElementFields) > 0 {
+			return fmt.Errorf("return #%d cannot specify both fields and element_fields", index+1)
+		}
+		if len(ret.ElementFields) > 0 && ret.Type != "" && !isListOfTableType(ret.Type) {
+			return fmt.Errorf("return #%d specifies element_fields but type %q is not a list of tables", index+1, ret.Type)
+		}
+		if len(ret.Fields) > 0 && ret.Type != "" && !isListOfTableType(ret.Type) && !containsTableType(ret.Type) {
+			return fmt.Errorf("return #%d specifies fields but type %q is not a table or list of tables", index+1, ret.Type)
+		}
+	}
+	return nil
+}
+
+func (renderer *definitionRenderer) render() ([]byte, error) {
+	var builder bytes.Buffer
+	if !renderer.options.OmitMetaHeader {
+		builder.WriteString("---@meta\n\n")
+		if len(renderer.options.Header) > 0 {
+			for _, rawLine := range renderer.options.Header {
+				normalized := strings.ReplaceAll(rawLine, "\r\n", "\n")
+				for line := range strings.SplitSeq(normalized, "\n") {
+					if strings.HasPrefix(line, "--") {
+						builder.WriteString(line)
+					} else if line == "" {
+						builder.WriteString("--")
+					} else {
+						builder.WriteString("-- ")
+						builder.WriteString(line)
+					}
+					builder.WriteByte('\n')
+				}
+			}
+		} else {
+			builder.WriteString("-- Generated by luascript.\n")
+			builder.WriteString("-- LuaLS type definitions for host-injected globals.\n")
+		}
+	}
+
+	writeSectionGap := func() {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+	}
+
+	// 1. Enums
+	for _, enumName := range sortedMapKeys(renderer.enums) {
+		enumItem := renderer.enums[enumName]
+		writeSectionGap()
+		writeDocComment(&builder, enumItem.description)
+		fmt.Fprintf(&builder, "---@alias %s\n", enumItem.aliasName)
+		for _, value := range enumItem.values {
+			fmt.Fprintf(&builder, "---| %s\n", strconv.Quote(value))
+		}
+	}
+
+	// 2. Handles (with any supporting nested/return classes emitted before each handle)
+	for _, handleName := range sortedMapKeys(renderer.handles) {
+		handleItem := renderer.handles[handleName]
+		var supporting []emittedClass
+		handleClass, err := renderer.buildHandleClass(handleItem, &supporting)
+		if err != nil {
+			return nil, err
+		}
+		for _, classDef := range supporting {
+			writeSectionGap()
+			writeClass(&builder, classDef)
+		}
+		writeSectionGap()
+		writeClass(&builder, handleClass)
+	}
+
+	// 3. Global fields (record classes emitted before enclosing classes and globals)
+	for _, globalName := range sortedMapKeys(renderer.rootFields) {
+		if _, shadowed := renderer.rootFuncs[globalName]; shadowed {
+			continue
+		}
+		node := renderer.rootFields[globalName]
+		var supporting []emittedClass
+		typeExpr, optional, isRecord, err := renderer.resolveFieldType(node, renderer.options.ClassPrefix, &supporting)
+		if err != nil {
+			return nil, err
+		}
+		for _, classDef := range supporting {
+			writeSectionGap()
+			writeClass(&builder, classDef)
+		}
+		writeSectionGap()
+		writeDocComment(&builder, node.description)
+		if optional && !hasNilUnionMember(typeExpr) {
+			typeExpr = typeExpr + " | nil"
+		}
+		fmt.Fprintf(&builder, "---@type %s\n", typeExpr)
+		if isRecord {
+			fmt.Fprintf(&builder, "%s = {}\n", globalName)
+		} else {
+			fmt.Fprintf(&builder, "%s = nil\n", globalName)
+		}
+	}
+
+	// 4. Global functions (structured return classes emitted before each function)
+	for _, funcName := range sortedMapKeys(renderer.rootFuncs) {
+		fn := renderer.rootFuncs[funcName]
+		var supporting []emittedClass
+		returnTypes, err := renderer.resolveReturns(fn.returns, renderer.options.ClassPrefix+toPascalCase(funcName), &supporting)
+		if err != nil {
+			return nil, err
+		}
+		for _, classDef := range supporting {
+			writeSectionGap()
+			writeClass(&builder, classDef)
+		}
+		writeSectionGap()
+		writeDocComment(&builder, fn.description)
+		var paramDecl []string
+		for _, param := range fn.params {
+			if param.Variadic {
+				paramType := renderer.mapType(param.Type, "", false)
+				if paramType == "" {
+					paramType = "any"
+				}
+				fmt.Fprintf(&builder, "---@param ... %s", paramType)
+				writeInlineComment(&builder, param.Description)
+				builder.WriteByte('\n')
+				paramDecl = append(paramDecl, "...")
+				continue
+			}
+			paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+			namePart := param.Name
+			if optional {
+				namePart += "?"
+			}
+			fmt.Fprintf(&builder, "---@param %s %s", namePart, paramType)
+			writeInlineComment(&builder, param.Description)
+			builder.WriteByte('\n')
+			paramDecl = append(paramDecl, param.Name)
+		}
+		for index, returnType := range returnTypes {
+			fmt.Fprintf(&builder, "---@return %s", returnType)
+			if fn.returns[index].Name != "" {
+				builder.WriteByte(' ')
+				builder.WriteString(fn.returns[index].Name)
+			}
+			writeInlineComment(&builder, fn.returns[index].Description)
+			builder.WriteByte('\n')
+		}
+		fmt.Fprintf(&builder, "function %s(%s) end\n", fn.name, strings.Join(paramDecl, ", "))
+	}
+
+	return builder.Bytes(), nil
+}
+
+func (renderer *definitionRenderer) buildHandleClass(handleItem *handleSpec, supporting *[]emittedClass) (emittedClass, error) {
+	fields, err := renderer.buildClassMembers(handleItem.className, handleItem.fields, handleItem.methods, handleItem.className, supporting)
+	if err != nil {
+		return emittedClass{}, err
+	}
+	if handleItem.hasStringIndex && len(handleItem.fields) == 0 {
+		fields = append(fields, emittedField{
+			name:     "[string]",
+			typeExpr: "any",
+		})
+	}
+	if handleItem.indexType != "" || handleItem.hasIntegerIndex {
+		indexType := "any"
+		if handleItem.indexType != "" {
+			indexType = renderer.mapType(handleItem.indexType, "", false)
+		}
+		fields = append(fields, emittedField{
+			name:     "[integer]",
+			typeExpr: indexType,
+		})
+	}
+	return emittedClass{
+		name:        handleItem.className,
+		description: handleItem.description,
+		fields:      fields,
+	}, nil
+}
+
+func (renderer *definitionRenderer) buildRecordClass(className, description string, children map[string]*recordNode, methods map[string]*functionSpec, supporting *[]emittedClass) (emittedClass, error) {
+	fields, err := renderer.buildClassMembers(className, children, methods, "", supporting)
+	if err != nil {
+		return emittedClass{}, err
+	}
+	return emittedClass{
+		name:        className,
+		description: description,
+		fields:      fields,
+	}, nil
+}
+
+func (renderer *definitionRenderer) buildClassMembers(
+	ownerClassName string,
+	children map[string]*recordNode,
+	methods map[string]*functionSpec,
+	selfType string,
+	supporting *[]emittedClass,
+) ([]emittedField, error) {
+	memberNames := make(map[string]struct{}, len(children)+len(methods))
+	for name := range children {
+		memberNames[name] = struct{}{}
+	}
+	for name := range methods {
+		memberNames[name] = struct{}{}
+	}
+	sortedNames := sortedMapKeys(memberNames)
+
+	result := make([]emittedField, 0, len(sortedNames))
+	for _, memberName := range sortedNames {
+		if method, isMethod := methods[memberName]; isMethod {
+			signature, err := renderer.formatMethodSignature(method, ownerClassName, selfType, supporting)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, emittedField{
+				name:        memberName,
+				typeExpr:    signature,
+				description: method.description,
+			})
+			continue
+		}
+		child := children[memberName]
+		typeExpr, optional, _, err := renderer.resolveFieldType(child, ownerClassName, supporting)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, emittedField{
+			name:        memberName,
+			optional:    optional,
+			typeExpr:    typeExpr,
+			description: child.description,
+		})
+	}
+	return result, nil
+}
+
+func (renderer *definitionRenderer) resolveFieldType(node *recordNode, parentPrefix string, supporting *[]emittedClass) (typeExpr string, optional bool, isRecord bool, err error) {
+	if node.hasStructure() {
+		className := node.className
+		if className == "" {
+			className = parentPrefix + toPascalCase(node.name)
+			if node.isListElement {
+				className += "Item"
+			}
+		}
+		if err := renderer.claimTypeName(className, "field "+node.name); err != nil {
+			return "", false, false, err
+		}
+		classDef, err := renderer.buildRecordClass(className, node.description, node.children, node.methods, supporting)
+		if err != nil {
+			return "", false, false, err
+		}
+		*supporting = append(*supporting, classDef)
+
+		if node.isListElement {
+			mapped, isOptional := renderer.mapFieldType(node.typeExpr, className, node.optional)
+			return mapped, isOptional, false, nil
+		}
+		if node.typeExpr == "" {
+			return className, node.optional, true, nil
+		}
+		mapped, isOptional := renderer.mapFieldType(node.typeExpr, className, node.optional)
+		return mapped, isOptional, true, nil
+	}
+
+	rawType := node.typeExpr
+	if rawType == "" {
+		rawType = "any"
+	}
+	mapped, isOptional := renderer.mapFieldType(rawType, "", node.optional)
+	return mapped, isOptional, false, nil
+}
+
+func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, ownerClassName, selfType string, supporting *[]emittedClass) (string, error) {
+	if fn.untyped {
+		if selfType != "" {
+			return fmt.Sprintf("fun(self: %s, ...: any): ...", selfType), nil
+		}
+		return "fun(...: any): ...", nil
+	}
+
+	returnTypes, err := renderer.resolveReturns(fn.returns, ownerClassName+toPascalCase(fn.name), supporting)
+	if err != nil {
+		return "", err
+	}
+
+	var params []string
+	if selfType != "" && (len(fn.params) == 0 || fn.params[0].Name != "self") {
+		params = append(params, fmt.Sprintf("self: %s", selfType))
+	}
+	for _, param := range fn.params {
+		if param.Variadic {
+			paramType := renderer.mapType(param.Type, "", false)
+			if paramType == "" {
+				paramType = "any"
+			}
+			params = append(params, fmt.Sprintf("...: %s", paramType))
+			continue
+		}
+		paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+		if optional {
+			params = append(params, fmt.Sprintf("%s?: %s", param.Name, paramType))
+		} else {
+			params = append(params, fmt.Sprintf("%s: %s", param.Name, paramType))
+		}
+	}
+
+	signature := fmt.Sprintf("fun(%s)", strings.Join(params, ", "))
+	if len(returnTypes) > 0 {
+		signature += ": " + strings.Join(returnTypes, ", ")
+	}
+	return signature, nil
+}
+
+func (renderer *definitionRenderer) resolveReturns(returns []SurfaceReturn, namePrefix string, supporting *[]emittedClass) ([]string, error) {
+	result := make([]string, 0, len(returns))
+	for index, ret := range returns {
+		typeExpr, err := renderer.resolveSingleReturn(ret, index, len(returns), namePrefix, supporting)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, typeExpr)
+	}
+	return result, nil
+}
+
+func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index, total int, namePrefix string, supporting *[]emittedClass) (string, error) {
+	rawType := strings.TrimSpace(ret.Type)
+	var inlineFields []SurfaceField
+	isListElement := false
+
+	switch {
+	case len(ret.ElementFields) > 0:
+		inlineFields = ret.ElementFields
+		isListElement = true
+		if rawType == "" {
+			rawType = "list<table>"
+		}
+	case len(ret.Fields) > 0:
+		inlineFields = ret.Fields
+		isListElement = isListOfTableType(rawType)
+	}
+
+	replaceTable := ""
+	if len(inlineFields) > 0 {
+		className := strings.TrimSpace(ret.ClassName)
+		if className == "" {
+			suffix := "Result"
+			if isListElement {
+				suffix = "Item"
+			}
+			if ret.Name != "" {
+				className = namePrefix + toPascalCase(ret.Name)
+			} else if total > 1 {
+				className = namePrefix + suffix + strconv.Itoa(index+1)
+			} else {
+				className = namePrefix + suffix
+			}
+		}
+		if err := renderer.claimTypeName(className, "return "+namePrefix); err != nil {
+			return "", err
+		}
+		children, err := buildRecordChildren(inlineFields, className)
+		if err != nil {
+			return "", err
+		}
+		classDef, err := renderer.buildRecordClass(className, ret.Description, children, nil, supporting)
+		if err != nil {
+			return "", err
+		}
+		*supporting = append(*supporting, classDef)
+		replaceTable = className
+		if rawType == "" {
+			rawType = className
+		}
+	}
+
+	if rawType == "" {
+		rawType = "any"
+	}
+	if ret.Nullable {
+		rawType += " | nil"
+	}
+	return renderer.mapType(rawType, replaceTable, false), nil
+}
+
+func (renderer *definitionRenderer) mapParamType(rawType string, optional bool) (string, bool) {
+	if strings.TrimSpace(rawType) == "" {
+		return "any", optional
+	}
+	members := renderer.expandUnionMembers(rawType, "")
+	hasNil := slices.Contains(members, "nil")
+	isOptional := optional || hasNil
+	if isOptional {
+		members = dropNilIfNonEmpty(members)
+	}
+	return strings.Join(members, " | "), isOptional
+}
+
+func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, optional bool) (string, bool) {
+	members := renderer.expandUnionMembers(rawType, replaceTable)
+	hasNil := slices.Contains(members, "nil")
+	isOptional := optional || hasNil
+	if isOptional {
+		members = dropNilIfNonEmpty(members)
+	}
+	return strings.Join(members, " | "), isOptional
+}
+
+func (renderer *definitionRenderer) mapType(rawType, replaceTable string, dropNil bool) string {
+	if strings.TrimSpace(rawType) == "" {
+		return "any"
+	}
+	members := renderer.expandUnionMembers(rawType, replaceTable)
+	if dropNil {
+		members = dropNilIfNonEmpty(members)
+	}
+	return strings.Join(members, " | ")
+}
+
+func (renderer *definitionRenderer) expandUnionMembers(rawType, replaceTable string) []string {
+	parts := splitTopLevel(rawType, '|')
+	var result []string
+	seen := make(map[string]struct{}, len(parts))
+	addUnique := func(member string) {
+		if member == "" {
+			return
+		}
+		if _, exists := seen[member]; exists {
+			return
+		}
+		seen[member] = struct{}{}
+		result = append(result, member)
+	}
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		nullable := false
+		if strings.HasSuffix(part, "?") && !isQuotedLiteral(part) {
+			nullable = true
+			part = strings.TrimSpace(strings.TrimSuffix(part, "?"))
+		}
+		mapped := renderer.mapSingleType(part, replaceTable)
+		for _, sub := range splitTopLevel(mapped, '|') {
+			addUnique(strings.TrimSpace(sub))
+		}
+		if nullable {
+			addUnique("nil")
+		}
+	}
+	if len(result) == 0 {
+		return []string{"any"}
+	}
+	return result
+}
+
+func (renderer *definitionRenderer) mapSingleType(rawType, replaceTable string) string {
+	trimmed := strings.TrimSpace(rawType)
+	if trimmed == "" {
+		return "any"
+	}
+	if isQuotedLiteral(trimmed) {
+		if strings.HasPrefix(trimmed, "'") && strings.HasSuffix(trimmed, "'") && len(trimmed) >= 2 {
+			return strconv.Quote(trimmed[1 : len(trimmed)-1])
+		}
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "fun(") {
+		return trimmed
+	}
+
+	// Unwrap matching outer parentheses.
+	if strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")") && hasMatchingEnclosingDelimiters(trimmed, '(', ')') {
+		inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		return renderer.mapType(inner, replaceTable, false)
+	}
+
+	// list<T> or array<T>
+	if inner, ok := unwrapGeneric(trimmed, "list"); ok {
+		return formatArrayType(renderer.mapType(inner, replaceTable, false))
+	}
+	if inner, ok := unwrapGeneric(trimmed, "array"); ok {
+		return formatArrayType(renderer.mapType(inner, replaceTable, false))
+	}
+
+	// Go slice []T
+	if strings.HasPrefix(trimmed, "[]") {
+		inner := strings.TrimSpace(trimmed[2:])
+		return formatArrayType(renderer.mapType(inner, replaceTable, false))
+	}
+
+	// LuaLS T[]
+	if strings.HasSuffix(trimmed, "[]") {
+		inner := strings.TrimSpace(trimmed[:len(trimmed)-2])
+		return formatArrayType(renderer.mapType(inner, replaceTable, false))
+	}
+
+	// map<K, V> or table<K, V>
+	if inner, ok := unwrapGeneric(trimmed, "map"); ok {
+		return renderer.mapTableGeneric(inner, replaceTable)
+	}
+	if inner, ok := unwrapGeneric(trimmed, "table"); ok {
+		return renderer.mapTableGeneric(inner, replaceTable)
+	}
+
+	// Go map[K]V
+	if strings.HasPrefix(trimmed, "map[") {
+		if keyType, valueType, ok := splitGoMapType(trimmed); ok {
+			mappedKey := renderer.mapType(keyType, "", false)
+			mappedValue := renderer.mapType(valueType, replaceTable, false)
+			return fmt.Sprintf("table<%s, %s>", mappedKey, mappedValue)
+		}
+	}
+
+	// Declared enum or handle reference.
+	if resolved, ok := renderer.symbolTypes[trimmed]; ok {
+		return resolved
+	}
+
+	switch strings.ToLower(trimmed) {
+	case "nil", "null", "void":
+		return "nil"
+	case "bool", "boolean":
+		return "boolean"
+	case "int", "int8", "int16", "int32", "int64",
+		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+		"byte", "rune", "integer":
+		return "integer"
+	case "float32", "float64", "float", "number":
+		return "number"
+	case "string":
+		return "string"
+	case "table", "object", "record":
+		if replaceTable != "" {
+			return replaceTable
+		}
+		return "table"
+	case "any", "interface{}", "unknown", "value":
+		return "any"
+	case "func", "function":
+		return "function"
+	case "thread", "coroutine":
+		return "thread"
+	case "userdata", "handle":
+		return "userdata"
+	default:
+		return trimmed
+	}
+}
+
+func (renderer *definitionRenderer) mapTableGeneric(inner, replaceTable string) string {
+	parts := splitTopLevel(inner, ',')
+	if len(parts) != 2 {
+		return "table"
+	}
+	mappedKey := renderer.mapType(parts[0], "", false)
+	mappedValue := renderer.mapType(parts[1], replaceTable, false)
+	return fmt.Sprintf("table<%s, %s>", mappedKey, mappedValue)
+}
+
+func formatArrayType(elementType string) string {
+	if len(splitTopLevel(elementType, '|')) > 1 {
+		return "(" + elementType + ")[]"
+	}
+	return elementType + "[]"
+}
+
+func containsTableType(rawType string) bool {
+	for _, member := range splitTopLevel(rawType, '|') {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(member), "?"))
+		switch strings.ToLower(trimmed) {
+		case "table", "object", "record":
+			return true
+		}
+	}
+	return false
+}
+
+func isListOfTableType(rawType string) bool {
+	if strings.TrimSpace(rawType) == "" {
+		return false
+	}
+	for _, member := range splitTopLevel(rawType, '|') {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(member), "?"))
+		var inner string
+		switch {
+		case strings.HasPrefix(trimmed, "[]"):
+			inner = strings.TrimSpace(trimmed[2:])
+		case strings.HasSuffix(trimmed, "[]"):
+			inner = strings.TrimSpace(trimmed[:len(trimmed)-2])
+		default:
+			var ok bool
+			if inner, ok = unwrapGeneric(trimmed, "list"); !ok {
+				inner, ok = unwrapGeneric(trimmed, "array")
+			}
+			if !ok {
+				continue
+			}
+		}
+		for _, elem := range splitTopLevel(inner, '|') {
+			elem = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(elem), "?"))
+			switch strings.ToLower(elem) {
+			case "table", "object", "record":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unwrapGeneric(rawType, prefix string) (string, bool) {
+	if len(rawType) <= len(prefix)+2 {
+		return "", false
+	}
+	if !strings.EqualFold(rawType[:len(prefix)], prefix) {
+		return "", false
+	}
+	rest := rawType[len(prefix):]
+	if !strings.HasPrefix(rest, "<") || !strings.HasSuffix(rest, ">") {
+		return "", false
+	}
+	if !hasMatchingEnclosingDelimiters(rest, '<', '>') {
+		return "", false
+	}
+	return strings.TrimSpace(rest[1 : len(rest)-1]), true
+}
+
+func splitGoMapType(rawType string) (keyType, valueType string, ok bool) {
+	if !strings.HasPrefix(rawType, "map[") {
+		return "", "", false
+	}
+	depth := 0
+	for index := 3; index < len(rawType); index++ {
+		switch rawType[index] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				keyType = strings.TrimSpace(rawType[4:index])
+				valueType = strings.TrimSpace(rawType[index+1:])
+				return keyType, valueType, keyType != "" && valueType != ""
+			}
+		}
+	}
+	return "", "", false
+}
+
+func hasMatchingEnclosingDelimiters(text string, openChar, closeChar byte) bool {
+	if len(text) < 2 || text[0] != openChar || text[len(text)-1] != closeChar {
+		return false
+	}
+	depth := 0
+	var quote byte
+	for index := 0; index < len(text); index++ {
+		ch := text[index]
+		if quote != 0 {
+			if ch == '\\' && index+1 < len(text) {
+				index++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		switch ch {
+		case openChar:
+			depth++
+		case closeChar:
+			depth--
+			if depth == 0 && index < len(text)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+func splitTopLevel(text string, separator byte) []string {
+	var parts []string
+	start := 0
+	angleDepth := 0
+	parenDepth := 0
+	bracketDepth := 0
+	var quote byte
+	for index := 0; index < len(text); index++ {
+		ch := text[index]
+		if quote != 0 {
+			if ch == '\\' && index+1 < len(text) {
+				index++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '<':
+			angleDepth++
+		case '>':
+			if angleDepth > 0 {
+				angleDepth--
+			}
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		default:
+			if ch == separator && angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+				parts = append(parts, text[start:index])
+				start = index + 1
+			}
+		}
+	}
+	parts = append(parts, text[start:])
+	return parts
+}
+
+func isQuotedLiteral(text string) bool {
+	if len(text) < 2 {
+		return false
+	}
+	return (text[0] == '"' && text[len(text)-1] == '"') || (text[0] == '\'' && text[len(text)-1] == '\'')
+}
+
+func dropNilIfNonEmpty(members []string) []string {
+	filtered := make([]string, 0, len(members))
+	for _, member := range members {
+		if member != "nil" {
+			filtered = append(filtered, member)
+		}
+	}
+	if len(filtered) == 0 {
+		return []string{"nil"}
+	}
+	return filtered
+}
+
+func hasNilUnionMember(typeExpr string) bool {
+	for _, member := range splitTopLevel(typeExpr, '|') {
+		if strings.TrimSpace(member) == "nil" {
+			return true
+		}
+	}
+	return false
+}
+
+func writeClass(builder *bytes.Buffer, classDef emittedClass) {
+	writeDocComment(builder, classDef.description)
+	fmt.Fprintf(builder, "---@class %s\n", classDef.name)
+	for _, field := range classDef.fields {
+		name := field.name
+		if field.optional {
+			name += "?"
+		}
+		fmt.Fprintf(builder, "---@field %s %s", name, field.typeExpr)
+		writeFieldDescription(builder, field.description)
+		builder.WriteByte('\n')
+	}
+}
+
+func writeDocComment(builder *bytes.Buffer, description string) {
+	if strings.TrimSpace(description) == "" {
+		return
+	}
+	normalized := strings.ReplaceAll(description, "\r\n", "\n")
+	for line := range strings.SplitSeq(normalized, "\n") {
+		if line == "" {
+			builder.WriteString("---\n")
+		} else {
+			builder.WriteString("---")
+			builder.WriteString(line)
+			builder.WriteByte('\n')
+		}
+	}
+}
+
+func writeFieldDescription(builder *bytes.Buffer, description string) {
+	cleaned := singleLineDescription(description)
+	if cleaned == "" {
+		return
+	}
+	builder.WriteString(" # ")
+	builder.WriteString(cleaned)
+}
+
+func writeInlineComment(builder *bytes.Buffer, description string) {
+	cleaned := singleLineDescription(description)
+	if cleaned == "" {
+		return
+	}
+	builder.WriteByte(' ')
+	builder.WriteString(cleaned)
+}
+
+func singleLineDescription(description string) string {
+	trimmed := strings.TrimSpace(description)
+	if trimmed == "" {
+		return ""
+	}
+	trimmed = strings.ReplaceAll(trimmed, "\r\n", " ")
+	trimmed = strings.ReplaceAll(trimmed, "\n", " ")
+	return trimmed
+}
+
+func toPascalCase(identifier string) string {
+	var builder strings.Builder
+	capitalizeNext := true
+	for _, r := range identifier {
+		if r == '_' || r == '-' || r == '.' || unicode.IsSpace(r) {
+			capitalizeNext = true
+			continue
+		}
+		if capitalizeNext {
+			builder.WriteRune(unicode.ToUpper(r))
+			capitalizeNext = false
+		} else {
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
+}
+
+var luaKeywords = map[string]struct{}{
+	"and":      {},
+	"break":    {},
+	"do":       {},
+	"else":     {},
+	"elseif":   {},
+	"end":      {},
+	"false":    {},
+	"for":      {},
+	"function": {},
+	"goto":     {},
+	"if":       {},
+	"in":       {},
+	"local":    {},
+	"nil":      {},
+	"not":      {},
+	"or":       {},
+	"repeat":   {},
+	"return":   {},
+	"then":     {},
+	"true":     {},
+	"until":    {},
+	"while":    {},
+}
+
+func validateLuaIdentifier(name string, rejectKeyword bool) error {
+	if name == "" {
+		return errors.New("identifier must not be empty")
+	}
+	for index, r := range name {
+		if index == 0 {
+			if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && r != '_' {
+				return errors.New("must start with an ASCII letter or underscore")
+			}
+			continue
+		}
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return errors.New("must contain only ASCII letters, digits, or underscores")
+		}
+	}
+	if rejectKeyword {
+		if _, isKeyword := luaKeywords[name]; isKeyword {
+			return fmt.Errorf("%q is a reserved Lua keyword", name)
+		}
+	}
+	return nil
+}
+
+func deduplicateSorted(values []string) []string {
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
+}
+
+func sortedMapKeys[K cmp.Ordered, V any](values map[K]V) []K {
+	keys := make([]K, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
