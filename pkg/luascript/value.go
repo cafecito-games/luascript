@@ -474,6 +474,11 @@ func (value Value) AsList() ([]Value, bool) {
 	return slices.Clone(data.items), true
 }
 
+type cachedRuntimeValue struct {
+	value         rt.Value
+	subtreeHeight int
+}
+
 type valueBridge struct {
 	machine             *vm.Machine
 	strict              bool
@@ -486,6 +491,7 @@ type valueBridge struct {
 	handleMetatables    map[*HandleType]*rt.Table
 	handleByValue       map[handleIdentityKey]*rt.UserData
 	handleByData        map[*handleData]*rt.UserData
+	convertedValues     map[any]cachedRuntimeValue
 	readOnlyNewIndex    *rt.GoFunction
 	skipBaseFn          func(name string) bool
 	buildGlobalsFn      func(env *rt.Table) error
@@ -493,33 +499,75 @@ type valueBridge struct {
 	decodeResultsFn     func(rawResults []rt.Value) error
 }
 
+const (
+	conversionCacheEntryBytes = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(cachedRuntimeValue{}))
+	iterateKeyEntryBytes      = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
+)
+
+func (bridge *valueBridge) cacheConvertedValue(key any, runtimeValue rt.Value, subtreeHeight int) {
+	runtimeInstance := bridge.machine.Runtime()
+	if len(bridge.convertedValues) == 0 {
+		if runtimeInstance != nil {
+			runtimeInstance.RequireMem(decodedTableHeaderBytes)
+		}
+		if bridge.convertedValues == nil {
+			bridge.convertedValues = make(map[any]cachedRuntimeValue)
+		}
+	}
+	if _, exists := bridge.convertedValues[key]; !exists && runtimeInstance != nil {
+		runtimeInstance.RequireMem(conversionCacheEntryBytes)
+	}
+	bridge.convertedValues[key] = cachedRuntimeValue{
+		value:         runtimeValue,
+		subtreeHeight: subtreeHeight,
+	}
+}
+
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bool) (rt.Value, error) {
+	runtimeValue, _, err := bridge.toRuntimeValueWithHeight(value, depth, forceFrozen)
+	return runtimeValue, err
+}
+
+func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forceFrozen bool) (rt.Value, int, error) {
 	if depth > vm.MaxValueDepth() {
-		return rt.NilValue, ErrNestingTooDeep
+		return rt.NilValue, 0, ErrNestingTooDeep
 	}
 	runtimeInstance := bridge.machine.Runtime()
 	switch value.kind {
 	case KindNil:
-		return rt.NilValue, nil
+		return rt.NilValue, 0, nil
 	case KindBool:
-		return rt.BoolValue(value.scalar != 0), nil
+		return rt.BoolValue(value.scalar != 0), 0, nil
 	case KindInt:
-		return rt.IntValue(int64(value.scalar)), nil
+		return rt.IntValue(int64(value.scalar)), 0, nil
 	case KindFloat:
-		return rt.FloatValue(math.Float64frombits(value.scalar)), nil
+		return rt.FloatValue(math.Float64frombits(value.scalar)), 0, nil
 	case KindString:
 		runtimeInstance.RequireBytes(len(value.text))
-		return rt.StringValue(value.text), nil
+		return rt.StringValue(value.text), 0, nil
 	case KindTable:
-		if frozen, ok := value.ref.(*frozenTableData); ok {
+		isFrozen := value.frozen || forceFrozen
+		if isFrozen && value.ref != nil {
+			if cached, ok := bridge.convertedValues[value.ref]; ok {
+				if depth+cached.subtreeHeight > vm.MaxValueDepth() {
+					return rt.NilValue, 0, ErrNestingTooDeep
+				}
+				return cached.value, cached.subtreeHeight, nil
+			}
+		}
+		if frozen, ok := value.ref.(*frozenTableData); ok && frozen != nil {
 			if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(frozen.entries)) >= unusedCPU {
 				runtimeInstance.RequireCPU(unusedCPU)
 			}
 			table := runtimeInstance.NewTableWithCapacity(0, frozen.nonNilCount)
+			subtreeHeight := 0
 			for _, entry := range frozen.entries {
-				runtimeVal, err := bridge.toRuntimeValue(entry.value, depth+1, true)
+				runtimeVal, childHeight, err := bridge.toRuntimeValueWithHeight(entry.value, depth+1, true)
 				if err != nil {
-					return rt.NilValue, err
+					return rt.NilValue, 0, err
+				}
+				if childHeight+1 > subtreeHeight {
+					subtreeHeight = childHeight + 1
 				}
 				if !runtimeVal.IsNil() {
 					if keyLen, ok := entry.key.TryStringLen(); ok {
@@ -529,9 +577,10 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 				runtimeInstance.SetTable(table, entry.key, runtimeVal)
 			}
 			table.Freeze()
-			return rt.TableValue(table), nil
+			result := rt.TableValue(table)
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
+			return result, subtreeHeight, nil
 		}
-		isFrozen := forceFrozen || value.frozen
 		var fields map[string]Value
 		if data, ok := value.ref.(*tableData); ok && data != nil {
 			fields = data.fields
@@ -544,6 +593,7 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		}
 		nonNilCount := countNonNilFields(fields)
 		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
+		subtreeHeight := 0
 		if len(fields) > 0 {
 			// Sort keys so table layout and nested object IDs are 100% deterministic.
 			var keyBuffer [16]string
@@ -556,9 +606,12 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 			}
 			slices.Sort(keys)
 			for _, key := range keys {
-				entry, err := bridge.toRuntimeValue(fields[key], depth+1, isFrozen)
+				entry, childHeight, err := bridge.toRuntimeValueWithHeight(fields[key], depth+1, isFrozen)
 				if err != nil {
-					return rt.NilValue, err
+					return rt.NilValue, 0, err
+				}
+				if childHeight+1 > subtreeHeight {
+					subtreeHeight = childHeight + 1
 				}
 				if !entry.IsNil() {
 					runtimeInstance.RequireBytes(len(key))
@@ -569,9 +622,21 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		if isFrozen {
 			table.Freeze()
 		}
-		return rt.TableValue(table), nil
+		result := rt.TableValue(table)
+		if isFrozen && value.ref != nil {
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
+		}
+		return result, subtreeHeight, nil
 	case KindList:
-		isFrozen := forceFrozen || value.frozen
+		isFrozen := value.frozen || forceFrozen
+		if isFrozen && value.ref != nil {
+			if cached, ok := bridge.convertedValues[value.ref]; ok {
+				if depth+cached.subtreeHeight > vm.MaxValueDepth() {
+					return rt.NilValue, 0, ErrNestingTooDeep
+				}
+				return cached.value, cached.subtreeHeight, nil
+			}
+		}
 		var items []Value
 		if data, ok := value.ref.(*listData); ok && data != nil {
 			items = data.items
@@ -603,29 +668,43 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		if table == nil {
 			table = runtimeInstance.NewTable()
 		}
+		subtreeHeight := 0
 		for index, item := range items {
-			entry, err := bridge.toRuntimeValue(item, depth+1, isFrozen)
+			entry, childHeight, err := bridge.toRuntimeValueWithHeight(item, depth+1, isFrozen)
 			if err != nil {
-				return rt.NilValue, err
+				return rt.NilValue, 0, err
+			}
+			if childHeight+1 > subtreeHeight {
+				subtreeHeight = childHeight + 1
 			}
 			runtimeInstance.SetTable(table, rt.IntValue(int64(index+1)), entry)
 		}
 		if isFrozen {
 			table.Freeze()
 		}
-		return rt.TableValue(table), nil
+		result := rt.TableValue(table)
+		if isFrozen && value.ref != nil {
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
+		}
+		return result, subtreeHeight, nil
 	case KindFunc:
 		data, _ := value.ref.(*funcData)
 		if data == nil || data.callback == nil {
-			return rt.NilValue, nil
+			return rt.NilValue, 0, nil
 		}
-		return rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback)), nil
+		if cached, ok := bridge.convertedValues[data]; ok {
+			return cached.value, 0, nil
+		}
+		result := rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback))
+		bridge.cacheConvertedValue(data, result, 0)
+		return result, 0, nil
 	case KindHandle:
-		return bridge.handleToRuntimeValue(value)
+		runtimeValue, err := bridge.handleToRuntimeValue(value)
+		return runtimeValue, 0, err
 	case KindUnsupported:
-		return rt.NilValue, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
+		return rt.NilValue, 0, fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
 	default:
-		return rt.NilValue, fmt.Errorf("unsupported value kind: %v", value.kind)
+		return rt.NilValue, 0, fmt.Errorf("unsupported value kind: %v", value.kind)
 	}
 }
 

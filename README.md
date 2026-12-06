@@ -313,7 +313,11 @@ Go values cross into Lua through `luascript.Value` constructors, and tables come
 in two kinds: `Table`/`List` may be mutated by the script, `FrozenTable`/
 `FrozenList` raise a runtime error on any write. Mutations to a `Table`/`List`
 are confined to that call and are never visible to the host — to get data back,
-return a table from Lua or invoke a `Func` callback.
+return a table from Lua or invoke a `Func` callback. Non-empty `FrozenTable`,
+`FrozenList`, and `Func` values are cached per call so repeated reads of the
+same `Value` (for example, through a lazy handle field in a loop) convert once
+and compare equal (`==`) within that call, while mutable tables/lists and empty
+frozen tables stay distinct and no state persists across calls.
 
 | Constructor | Lua value |
 |---|---|
@@ -364,21 +368,22 @@ entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions
 })
 ```
 
-- **Method precedence:** If both `Methods` and `Index` are set, `Methods` win so
-  a field cannot shadow a method of the same name. When `Index` is omitted,
-  `__index` points directly at the frozen method table with no Go callback
-  indirection.
-- **Quota accounting and safety:** Every `Index` lookup is charged execution
-  units like a `HostFunc`, propagates Go errors and quota limits, returns `nil`
-  for non-string keys, and rejects writes (`__newindex` is read-only).
+- **Method precedence:** If `Methods` is set alongside `Index` or `IndexInt`,
+  `Methods` win so a field cannot shadow a method of the same name. When both
+  `Index` and `IndexInt` are omitted, `__index` points directly at the frozen
+  method table with no Go callback indirection.
+- **Quota accounting and safety:** Every `Index`, `IndexInt`, `Len`, and
+  `Iterate` step is charged execution units like a `HostFunc`, propagates Go
+  errors and quota limits, returns `nil` for unhandled key types, and rejects
+  writes (`__newindex` is read-only).
 - **Identity and type checks:** Two handles for the same Go value compare equal
   in Lua and hash consistently, using the deterministic object-ID scheme rather
   than pointer addresses. Read one back with `Value.AsHandle`, and type-check one
   inside a method with `HostCall.ArgHandle`.
-- **`pairs` and `#` limitation:** Because lazy fields are resolved on demand and
-  have no backing Lua table, handles cannot be iterated with `pairs()` or
-  measured with `#`. If a script needs iteration or length checks, expose a
-  method or pass a `FrozenTable`/`FrozenList`.
+- **Collection handles:** Set `IndexInt` for integer indexing (`h[1]` and
+  `ipairs(h)`), `Len` for `#h` (omitted when unset so `#h` still errors), and
+  `Iterate` for `pairs(h)`. `Iterate` callbacks must yield keys in a
+  deterministic order (such as sorted map keys) to preserve replay determinism.
 
 ## CLI
 
