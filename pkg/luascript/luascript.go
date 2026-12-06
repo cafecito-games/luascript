@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unsafe"
@@ -271,6 +272,113 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 // Limits returns the VM's active resource limits.
 func (instance *VM) Limits() Limits {
 	return instance.limits
+}
+
+// Pin converts value once and returns a PinnedValue reused across subsequent
+// calls on this VM. Pinned values must be immutable (primitives, FrozenTable,
+// FrozenList, Func, or KindHandle) and any pinned Func callbacks must not
+// capture per-call state. Mutable Table and List values are rejected with
+// ErrNotPinnable. Pinning a KindHandle caches its HandleType metatable on the
+// VM while keeping handle receivers per-call.
+//
+// Pinned structures survive VM.Reset and remain allocated for the lifetime of
+// the VM, increasing peak VM memory by the size of the pinned structures. On
+// each call that references a pinned value, its first reference charges the
+// same deterministic execution-unit and memory cost as converting it once.
+func (instance *VM) Pin(value Value) (PinnedValue, error) {
+	if instance.machine.IsRunning() {
+		return Nil(), &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return Nil(), ErrVMSuspended
+	}
+	if existing, ok := value.ref.(*pinnedValue); ok && existing != nil {
+		if existing.owner == instance.bridge {
+			return value, nil
+		}
+		value = existing.original
+	}
+
+	switch value.kind {
+	case KindNil, KindBool, KindInt, KindFloat, KindString:
+		return value, nil
+	case KindTable, KindList:
+		if !value.frozen {
+			return Nil(), fmt.Errorf("%w: mutable %s cannot be pinned", ErrNotPinnable, value.kind)
+		}
+	case KindFunc:
+		if value.marshalsAsNil() {
+			return value, nil
+		}
+	case KindHandle:
+		data, _ := value.ref.(*handleData)
+		if data == nil {
+			return value, nil
+		}
+		if data.isStale(value.scalar) || (data.pool != nil && data.pool != instance.bridge) {
+			return Nil(), ErrStaleHandle
+		}
+		if data.handleType == nil {
+			return value, nil
+		}
+		if _, exists := instance.bridge.handleMetatables[data.handleType]; !exists {
+			if instance.machine.PersistentObjectIDRemaining() == 0 {
+				return Nil(), fmt.Errorf("%w: persistent object ID space exhausted", ErrNotPinnable)
+			}
+			runtimeInstance := instance.machine.Runtime()
+			runtimeInstance.ResetRoot(rt.RuntimeResources{Cpu: math.MaxUint64, Memory: math.MaxUint64}, 0)
+			instance.bridge.pinning = true
+			instance.bridge.handleMetatable(data.handleType)
+			instance.bridge.pinning = false
+			runtimeInstance.ResetRoot(rt.RuntimeResources{}, 0)
+		}
+		return value, nil
+	case KindUnsupported:
+		return Nil(), fmt.Errorf("%w: %s", ErrUnsupportedValue, value.typeName())
+	default:
+		return Nil(), fmt.Errorf("%w: unsupported value kind %v", ErrNotPinnable, value.kind)
+	}
+
+	if instance.machine.PersistentObjectIDRemaining() == 0 {
+		return Nil(), fmt.Errorf("%w: persistent object ID space exhausted", ErrNotPinnable)
+	}
+
+	bridge := instance.bridge
+	runtimeInstance := instance.machine.Runtime()
+	runtimeInstance.ResetRoot(rt.RuntimeResources{Cpu: math.MaxUint64, Memory: math.MaxUint64}, 0)
+	clear(bridge.convertedValues)
+	bridge.callSequence++
+	bridge.pinning = true
+	var (
+		runtimeVal    rt.Value
+		subtreeHeight int
+		convErr       error
+	)
+	instance.machine.WithPersistentObjectIDs(func() {
+		runtimeVal, subtreeHeight, convErr = bridge.toRuntimeValueWithHeight(value, 0, false)
+	})
+	bridge.pinning = false
+	used := runtimeInstance.TotalUsedResources()
+	clear(bridge.convertedValues)
+	runtimeInstance.ResetRoot(rt.RuntimeResources{}, 0)
+	if convErr != nil {
+		return Nil(), convErr
+	}
+
+	pinned := &pinnedValue{
+		owner:         bridge,
+		original:      value,
+		runtimeValue:  runtimeVal,
+		subtreeHeight: subtreeHeight,
+		cpuCost:       used.Cpu,
+		memCost:       used.Memory,
+	}
+	return Value{
+		kind:   value.kind,
+		frozen: value.frozen,
+		text:   value.text,
+		ref:    pinned,
+	}, nil
 }
 
 // Reset clears per-run state and applies new resource limits for the next call.
@@ -595,13 +703,13 @@ func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
 }
 
 func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) {
+	bridge.callSequence++
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
 	bridge.results = nil
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
-	clear(bridge.handleMetatables)
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
@@ -609,7 +717,6 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 		bridge.userDataPool[index].Clear()
 	}
 	bridge.userDataPoolUsed = 0
-	bridge.readOnlyNewIndex = nil
 	bridge.resetHostCallPool()
 }
 
@@ -696,7 +803,6 @@ func (bridge *valueBridge) clear() {
 	bridge.results = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
-	clear(bridge.handleMetatables)
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
@@ -715,7 +821,6 @@ func (bridge *valueBridge) clear() {
 	if bridge.handleGeneration == 0 {
 		bridge.handleGeneration = 1
 	}
-	bridge.readOnlyNewIndex = nil
 	bridge.resetHostCallPool()
 }
 

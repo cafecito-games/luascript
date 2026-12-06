@@ -79,6 +79,14 @@ type HandleType struct {
 	indexInt  HandleIndexIntFunc
 	len       HandleLenFunc
 	iterate   HandleIterateFunc
+	ephemeral bool
+}
+
+type cachedHandleMetatable struct {
+	meta            *rt.Table
+	cpuCost         uint64
+	memCost         uint64
+	lastChargedCall uint64
 }
 
 type handleMethod struct {
@@ -237,6 +245,7 @@ func Handle(name string, value any, methods map[string]HostFunc) Value {
 		name:      name,
 		nameValue: rt.StringValue(name),
 		methods:   sorted,
+		ephemeral: true,
 	}
 	return handleType.New(value)
 }
@@ -295,13 +304,34 @@ func isComparableHandleValue(value any) bool {
 }
 
 func (bridge *valueBridge) readOnlyNewIndexFunc() *rt.GoFunction {
+	runtimeInstance := bridge.machine.Runtime()
 	if bridge.readOnlyNewIndex != nil {
+		if !bridge.pinning && bridge.readOnlyNewIndexLastChargedCall != bridge.callSequence {
+			bridge.readOnlyNewIndexLastChargedCall = bridge.callSequence
+			if bridge.readOnlyNewIndexCPU > 0 {
+				runtimeInstance.RequireCPU(bridge.readOnlyNewIndexCPU)
+			}
+			if bridge.readOnlyNewIndexMem > 0 {
+				runtimeInstance.RequireMem(bridge.readOnlyNewIndexMem)
+			}
+		}
 		return bridge.readOnlyNewIndex
 	}
-	bridge.readOnlyNewIndex = bridge.machine.NewGoFunction("__newindex", func(_ *rt.Thread, _ *rt.GoCont) (rt.Cont, error) {
-		return nil, errReadOnlyHandle
+	before := runtimeInstance.TotalUsedResources()
+	var fn *rt.GoFunction
+	bridge.machine.WithPersistentObjectIDs(func() {
+		fn = bridge.machine.NewGoFunction("__newindex", func(_ *rt.Thread, _ *rt.GoCont) (rt.Cont, error) {
+			return nil, errReadOnlyHandle
+		})
 	})
-	return bridge.readOnlyNewIndex
+	after := runtimeInstance.TotalUsedResources()
+	bridge.readOnlyNewIndex = fn
+	bridge.readOnlyNewIndexCPU = after.Cpu - before.Cpu
+	bridge.readOnlyNewIndexMem = after.Memory - before.Memory
+	if !bridge.pinning {
+		bridge.readOnlyNewIndexLastChargedCall = bridge.callSequence
+	}
+	return fn
 }
 
 func (bridge *valueBridge) buildHandleMethodTable(handleType *HandleType) *rt.Table {
@@ -621,12 +651,7 @@ func (bridge *valueBridge) newHandlePairsGoFunction(handleType *HandleType) *rt.
 	})
 }
 
-func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
-	if bridge.handleMetatables != nil {
-		if existing, ok := bridge.handleMetatables[handleType]; ok {
-			return existing
-		}
-	}
+func (bridge *valueBridge) buildHandleMetatable(handleType *HandleType, readOnly *rt.GoFunction) *rt.Table {
 	runtimeInstance := bridge.machine.Runtime()
 
 	metaCapacity := 4
@@ -651,7 +676,7 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 		indexFunc := bridge.newHandleIndexGoFunction(handleType, methodTable)
 		runtimeInstance.SetTable(meta, metatableIndexKey, rt.FunctionValue(indexFunc))
 	}
-	runtimeInstance.SetTable(meta, metatableNewIndexKey, rt.FunctionValue(bridge.readOnlyNewIndexFunc()))
+	runtimeInstance.SetTable(meta, metatableNewIndexKey, rt.FunctionValue(readOnly))
 	if handleType.len != nil {
 		lenFunc := bridge.newHandleLenGoFunction(handleType)
 		runtimeInstance.SetTable(meta, metatableLenKey, rt.FunctionValue(lenFunc))
@@ -661,11 +686,47 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 		runtimeInstance.SetTable(meta, metatablePairsKey, rt.FunctionValue(pairsFunc))
 	}
 	meta.Freeze()
+	return meta
+}
 
-	if bridge.handleMetatables == nil {
-		bridge.handleMetatables = make(map[*HandleType]*rt.Table)
+func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
+	readOnly := bridge.readOnlyNewIndexFunc()
+	if entry, ok := bridge.handleMetatables[handleType]; ok {
+		if !bridge.pinning && entry.lastChargedCall != bridge.callSequence {
+			entry.lastChargedCall = bridge.callSequence
+			runtimeInstance := bridge.machine.Runtime()
+			if entry.cpuCost > 0 {
+				runtimeInstance.RequireCPU(entry.cpuCost)
+			}
+			if entry.memCost > 0 {
+				runtimeInstance.RequireMem(entry.memCost)
+			}
+		}
+		return entry.meta
 	}
-	bridge.handleMetatables[handleType] = meta
+	if (handleType.ephemeral && !bridge.pinning) || bridge.machine.PersistentObjectIDRemaining() == 0 {
+		return bridge.buildHandleMetatable(handleType, readOnly)
+	}
+	runtimeInstance := bridge.machine.Runtime()
+	before := runtimeInstance.TotalUsedResources()
+	var meta *rt.Table
+	bridge.machine.WithPersistentObjectIDs(func() {
+		meta = bridge.buildHandleMetatable(handleType, readOnly)
+	})
+	after := runtimeInstance.TotalUsedResources()
+	lastCharged := bridge.callSequence
+	if bridge.pinning {
+		lastCharged = 0
+	}
+	if bridge.handleMetatables == nil {
+		bridge.handleMetatables = make(map[*HandleType]*cachedHandleMetatable)
+	}
+	bridge.handleMetatables[handleType] = &cachedHandleMetatable{
+		meta:            meta,
+		cpuCost:         after.Cpu - before.Cpu,
+		memCost:         after.Memory - before.Memory,
+		lastChargedCall: lastCharged,
+	}
 	return meta
 }
 

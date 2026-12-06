@@ -1,6 +1,7 @@
 package luascript_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/cafecito-games/luascript/pkg/luascript"
@@ -313,4 +314,287 @@ func BenchmarkHostCallsFlatAllocs(b *testing.B) {
 			}
 		})
 	}
+}
+
+type benchLeafContext struct {
+	hp        int64
+	maxHP     int64
+	hasTarget bool
+	distance  int64
+	tick      int64
+	hostCalls int
+}
+
+const benchLeafTableSource = `
+	return function(ctx, blackboard, callbacks, args, debugFlag)
+		if not ctx.has_target then
+			return "failure"
+		end
+		local hp = ctx.hp
+		local maxHP = ctx.max_hp
+		local distance = ctx.distance
+		local tick = ctx.tick
+		if hp <= args.retreat_hp and maxHP > 0 and distance < args.desired_distance then
+			callbacks.move_away(args.desired_distance)
+			callbacks.log_action(tick)
+			return "running"
+		end
+		if distance > args.melee_range then
+			callbacks.move_closer(args.melee_range)
+			callbacks.log_action(tick)
+			return "running"
+		end
+		return "success"
+	end
+`
+
+const benchLeafHandleMethodSource = `
+	return function(ctx, blackboard, actions, args, debugFlag)
+		if not ctx.has_target then
+			return "failure"
+		end
+		local hp = ctx.hp
+		local maxHP = ctx.max_hp
+		local distance = ctx.distance
+		local tick = ctx.tick
+		if hp <= args.retreat_hp and maxHP > 0 and distance < args.desired_distance then
+			actions:move_away(args.desired_distance)
+			actions:log_action(tick)
+			return "running"
+		end
+		if distance > args.melee_range then
+			actions:move_closer(args.melee_range)
+			actions:log_action(tick)
+			return "running"
+		end
+		return "success"
+	end
+`
+
+func buildBenchCallbackTable(hostCalls *int) luascript.Value {
+	fields := make(map[string]luascript.Value, 30)
+	fields["move_away"] = luascript.Func("move_away", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+		*hostCalls++
+		return []luascript.Value{luascript.Bool(true)}, nil
+	})
+	fields["move_closer"] = luascript.Func("move_closer", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+		*hostCalls++
+		return []luascript.Value{luascript.Bool(true)}, nil
+	})
+	fields["log_action"] = luascript.Func("log_action", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+		*hostCalls++
+		return []luascript.Value{luascript.Bool(true)}, nil
+	})
+	for index := range 27 {
+		name := fmt.Sprintf("action_%02d", index)
+		fields[name] = luascript.Func(name, func(_ *luascript.HostCall) ([]luascript.Value, error) {
+			*hostCalls++
+			return []luascript.Value{luascript.Bool(true)}, nil
+		})
+	}
+	return luascript.FrozenTable(fields)
+}
+
+func buildBenchActionHandleType(b *testing.B) *luascript.HandleType {
+	b.Helper()
+	methods := make(map[string]luascript.HostFunc, 30)
+	increment := func(call *luascript.HostCall) ([]luascript.Value, error) {
+		state := call.Receiver().(*benchLeafContext)
+		state.hostCalls++
+		return []luascript.Value{luascript.Bool(true)}, nil
+	}
+	methods["move_away"] = increment
+	methods["move_closer"] = increment
+	methods["log_action"] = increment
+	for index := range 27 {
+		methods[fmt.Sprintf("action_%02d", index)] = increment
+	}
+	actionType, err := luascript.NewHandleType("Actions", luascript.HandleTypeOptions{
+		Methods: methods,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return actionType
+}
+
+func BenchmarkUzirLeafTickShape(b *testing.B) {
+	tableChunk, err := luascript.Compile("lua:retreat", []byte(benchLeafTableSource), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	methodChunk, err := luascript.Compile("lua:retreat", []byte(benchLeafHandleMethodSource), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	contextHandleType, err := luascript.NewHandleType("Context", luascript.HandleTypeOptions{
+		Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+			state := call.Receiver().(*benchLeafContext)
+			switch field {
+			case "hp":
+				return luascript.Int(state.hp), nil
+			case "max_hp":
+				return luascript.Int(state.maxHP), nil
+			case "has_target":
+				return luascript.Bool(state.hasTarget), nil
+			case "distance":
+				return luascript.Int(state.distance), nil
+			case "tick":
+				return luascript.Int(state.tick), nil
+			default:
+				return luascript.Nil(), nil
+			}
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	blackboardHandleType, err := luascript.NewHandleType("Blackboard", luascript.HandleTypeOptions{
+		Index: func(_ *luascript.HostCall, _ string) (luascript.Value, error) {
+			return luascript.Nil(), nil
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	actionHandleType := buildBenchActionHandleType(b)
+
+	args := luascript.FrozenTable(map[string]luascript.Value{
+		"retreat_hp":       luascript.Int(30),
+		"desired_distance": luascript.Int(6),
+		"melee_range":      luascript.Int(1),
+	})
+	tickLimits := luascript.Limits{
+		MaxSourceBytes:    16 * 1024,
+		MaxExecutionUnits: 100_000,
+		MaxMemoryBytes:    128 * 1024,
+	}
+	state := &benchLeafContext{
+		hp:        80,
+		maxHP:     100,
+		hasTarget: true,
+		distance:  3,
+		tick:      42,
+	}
+
+	b.Run("Unpinned", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			hostCalls := 0
+			callbacks := buildBenchCallbackTable(&hostCalls)
+			if resetErr := instance.Reset(tickLimits); resetErr != nil {
+				b.Fatal(resetErr)
+			}
+			if _, callErr := instance.Call(tableChunk, luascript.CallOptions{},
+				contextHandleType.New(state), blackboardHandleType.New(state),
+				callbacks, args, luascript.Bool(false),
+			); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
+
+	b.Run("PinnedTable", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		hostCalls := 0
+		pinnedCallbacks, pinErr := instance.Pin(buildBenchCallbackTable(&hostCalls))
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		pinnedArgs, pinErr := instance.Pin(args)
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			hostCalls = 0
+			if resetErr := instance.Reset(tickLimits); resetErr != nil {
+				b.Fatal(resetErr)
+			}
+			if _, callErr := instance.Call(tableChunk, luascript.CallOptions{},
+				contextHandleType.New(state), blackboardHandleType.New(state),
+				pinnedCallbacks, pinnedArgs, luascript.Bool(false),
+			); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
+
+	b.Run("PinnedHandleMethods", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		if _, pinErr := instance.Pin(contextHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		if _, pinErr := instance.Pin(blackboardHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		if _, pinErr := instance.Pin(actionHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		pinnedArgs, pinErr := instance.Pin(args)
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			state.hostCalls = 0
+			if resetErr := instance.Reset(tickLimits); resetErr != nil {
+				b.Fatal(resetErr)
+			}
+			if _, callErr := instance.Call(methodChunk, luascript.CallOptions{},
+				contextHandleType.New(state), blackboardHandleType.New(state),
+				actionHandleType.New(state), pinnedArgs, luascript.Bool(false),
+			); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
+
+	b.Run("PinnedHandleMethodsPooled", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		if _, pinErr := instance.Pin(contextHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		if _, pinErr := instance.Pin(blackboardHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		if _, pinErr := instance.Pin(actionHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		pinnedArgs, pinErr := instance.Pin(args)
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			state.hostCalls = 0
+			if resetErr := instance.Reset(tickLimits); resetErr != nil {
+				b.Fatal(resetErr)
+			}
+			if _, callErr := instance.Call(methodChunk, luascript.CallOptions{},
+				instance.NewHandle(contextHandleType, state), instance.NewHandle(blackboardHandleType, state),
+				instance.NewHandle(actionHandleType, state), pinnedArgs, luascript.Bool(false),
+			); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
 }
