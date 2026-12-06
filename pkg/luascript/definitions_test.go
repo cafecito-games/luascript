@@ -792,6 +792,291 @@ func TestRenderDefinitionsInferredFieldDisambiguation(t *testing.T) {
 	assert.Contains(t, output, "---@type MobScanResult22\nmob_scan_result2 = {}\n")
 }
 
+func TestRenderDefinitionsDottedNamesSelflessFunctionsAndMetaName(t *testing.T) {
+	liveHandle, err := luascript.NewHandleType("MyHost.LiveHandle", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"bound_emit": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"colon_ping": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{
+				Name:        "MyHost.Decision",
+				Description: "Leaf tick result.",
+				Values:      []string{"success", "failure", "running"},
+			},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				Name:        "Context",
+				ClassName:   "MyHost.Context",
+				Description: "Injected leaf context.",
+				Fields: []luascript.SurfaceField{
+					{Name: "tick", Type: "int64"},
+					{
+						Name:      "blackboard",
+						ClassName: "MyHost.Blackboard",
+						Fields: []luascript.SurfaceField{
+							{Name: "get", Type: "any"},
+							{Name: "count", Type: "int32"},
+						},
+					},
+				},
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name:    "colon_call",
+						Params:  []luascript.SurfaceParam{{Name: "flag", Type: "bool"}},
+						Returns: []luascript.SurfaceReturn{{Type: "MyHost.Decision"}},
+					},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:        "emit",
+						Description: "Emit an event.",
+						Params:      []luascript.SurfaceParam{{Name: "name", Type: "string"}},
+						Returns:     []luascript.SurfaceReturn{{Type: "bool"}},
+					},
+					{
+						Name:   "observe",
+						Params: []luascript.SurfaceParam{{Name: "ref", Type: "string"}},
+						Returns: []luascript.SurfaceReturn{
+							{
+								Type:      "table | nil",
+								ClassName: "MyHost.Observed",
+								Fields:    []luascript.SurfaceField{{Name: "id", Type: "string"}},
+							},
+						},
+					},
+					{
+						Name:    "blackboard.get",
+						Params:  []luascript.SurfaceParam{{Name: "key", Type: "string"}},
+						Returns: []luascript.SurfaceReturn{{Type: "any"}},
+					},
+				},
+			},
+			{
+				HandleType: liveHandle,
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "bound_emit",
+						Params:  []luascript.SurfaceParam{{Name: "event", Type: "string"}},
+						Returns: []luascript.SurfaceReturn{{Type: "bool"}},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{
+		MetaName: "_",
+	})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("dotted.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	assert.True(t, len(output) >= len("---@meta _\n\n") && output[:len("---@meta _\n\n")] == "---@meta _\n\n")
+	assert.Contains(t, output, "---@alias MyHost.Decision\n")
+
+	// Nested classes emitted before enclosing dotted handle class; no spurious global emitted.
+	blackboardPos := indexOf(t, output, "---@class MyHost.Blackboard\n")
+	observedPos := indexOf(t, output, "---@class MyHost.Observed\n")
+	contextPos := indexOf(t, output, "---@class MyHost.Context\n")
+	assert.Less(t, blackboardPos, contextPos)
+	assert.Less(t, observedPos, contextPos)
+	assert.NotContains(t, output, "Context = {}")
+	assert.NotContains(t, output, "blackboard = {}")
+
+	// Dotted handle methods have self, handle functions do not.
+	assert.Contains(t, output, "---@field colon_call fun(self: MyHost.Context, flag: boolean): MyHost.Decision\n")
+	assert.Contains(t, output, "---@field emit fun(name: string): boolean # Emit an event.\n")
+	assert.Contains(t, output, "---@field observe fun(ref: string): MyHost.Observed | nil\n")
+	assert.Contains(t, output, "---@field blackboard MyHost.Blackboard\n")
+	assert.Contains(t, output, "---@field get fun(key: string): any\n")
+	assert.NotContains(t, output, "---@field get any\n")
+
+	// Live HandleType with dotted name: bound_emit uses Functions (no self) and is not duplicated as untyped method.
+	assert.Contains(t, output, "---@class MyHost.LiveHandle\n")
+	assert.Contains(t, output, "---@field bound_emit fun(event: string): boolean\n")
+	assert.NotContains(t, output, "---@field bound_emit fun(self: MyHost.LiveHandle")
+	assert.Contains(t, output, "---@field colon_ping fun(self: MyHost.LiveHandle, ...: any): ...\n")
+}
+
+func TestRenderDefinitionsDottedClassPrefix(t *testing.T) {
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "Decision", Values: []string{"ok"}},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				Name: "Context",
+				Fields: []luascript.SurfaceField{
+					{Name: "state", Fields: []luascript.SurfaceField{{Name: "hp", Type: "int32"}}},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "inspect",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "ok", Type: "bool"}}}},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{
+		ClassPrefix: "MyHost.",
+	})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("prefix.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	assert.Contains(t, output, "---@alias MyHost.Decision\n")
+	assert.Contains(t, output, "---@class MyHost.Context\n")
+	assert.Contains(t, output, "---@class MyHost.ContextState\n")
+	assert.Contains(t, output, "---@class MyHost.ContextInspectResult\n")
+}
+
+func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		surface luascript.HostSurface
+		options luascript.DefinitionsOptions
+		wantErr string
+	}{
+		{
+			name: "leading_dot_class_name",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{{Name: "ctx", ClassName: ".MyHost.Context"}},
+			},
+			wantErr: "leading, trailing, or consecutive dots",
+		},
+		{
+			name: "trailing_dot_class_name",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{{Name: "ctx", ClassName: "MyHost.Context."}},
+			},
+			wantErr: "leading, trailing, or consecutive dots",
+		},
+		{
+			name: "doubled_dot_class_name",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{{Name: "ctx", ClassName: "MyHost..Context"}},
+			},
+			wantErr: "leading, trailing, or consecutive dots",
+		},
+		{
+			name: "digit_segment_class_name",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{{Name: "ctx", ClassName: "MyHost.123"}},
+			},
+			wantErr: "ASCII letter or underscore",
+		},
+		{
+			name: "invalid_class_prefix_dot_only",
+			options: luascript.DefinitionsOptions{
+				ClassPrefix: ".",
+			},
+			wantErr: "invalid class prefix",
+		},
+		{
+			name: "invalid_class_prefix_double_dot",
+			options: luascript.DefinitionsOptions{
+				ClassPrefix: "MyHost..",
+			},
+			wantErr: "invalid class prefix",
+		},
+		{
+			name: "invalid_meta_name_space",
+			options: luascript.DefinitionsOptions{
+				MetaName: "bad name",
+			},
+			wantErr: "invalid meta name",
+		},
+		{
+			name: "invalid_meta_name_newline_even_when_omitted",
+			options: luascript.DefinitionsOptions{
+				MetaName:       "_\nfoo",
+				OmitMetaHeader: true,
+			},
+			wantErr: "invalid meta name",
+		},
+		{
+			name: "duplicate_handle_method_and_function",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						Name:      "Context",
+						Methods:   []luascript.SurfaceFunction{{Name: "emit"}},
+						Functions: []luascript.SurfaceFunction{{Name: "emit"}},
+					},
+				},
+			},
+			wantErr: "duplicate function",
+		},
+		{
+			name: "duplicate_handle_function",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						Name: "Context",
+						Functions: []luascript.SurfaceFunction{
+							{Name: "emit"},
+							{Name: "emit"},
+						},
+					},
+				},
+			},
+			wantErr: "duplicate function",
+		},
+		{
+			name: "handle_dotted_function_missing_parent",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						Name:      "Context",
+						Functions: []luascript.SurfaceFunction{{Name: "missing.get"}},
+					},
+				},
+			},
+			wantErr: "does not exist",
+		},
+		{
+			name: "handle_function_shadows_field_with_nested_function",
+			surface: luascript.HostSurface{
+				Handles: []luascript.SurfaceHandle{
+					{
+						Name:   "Context",
+						Fields: []luascript.SurfaceField{{Name: "bb", Type: "table"}},
+						Functions: []luascript.SurfaceFunction{
+							{Name: "bb"},
+							{Name: "bb.get"},
+						},
+					},
+				},
+			},
+			wantErr: "hosts nested functions",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := luascript.RenderDefinitions(tc.surface, tc.options)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
 func indexOf(t *testing.T, haystack, needle string) int {
 	t.Helper()
 	for i := 0; i+len(needle) <= len(haystack); i++ {

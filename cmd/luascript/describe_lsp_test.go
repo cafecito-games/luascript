@@ -312,6 +312,38 @@ func TestDescribeDefinitionsWithSurface(t *testing.T) {
 	require.NoError(t, err, "combined stdlib + host definitions must compile as valid Lua 5.5")
 }
 
+func TestDescribeSurfaceDottedHandleAndSelflessFunctions(t *testing.T) {
+	surfaceJSON := `{
+  "enums": [
+    {"name": "MyHost.Decision", "values": ["success", "failure"]}
+  ],
+  "handles": [
+    {
+      "name": "Context",
+      "class_name": "MyHost.Context",
+      "fields": [
+        {"name": "tick", "type": "int64"}
+      ],
+      "functions": [
+        {
+          "name": "emit",
+          "params": [{"name": "name", "type": "string"}],
+          "returns": [{"type": "bool"}]
+        }
+      ]
+    }
+  ]
+}`
+
+	res := invokeCLI(surfaceJSON, "describe", "--definitions", "--surface", "-")
+	require.Zero(t, res.code, res.stderr)
+	assert.Empty(t, res.stderr)
+	assert.Contains(t, res.stdout, "---@alias MyHost.Decision\n")
+	assert.Contains(t, res.stdout, "---@class MyHost.Context\n")
+	assert.Contains(t, res.stdout, "---@field emit fun(name: string): boolean\n")
+	assert.NotContains(t, res.stdout, "Context = {}")
+}
+
 func TestDescribeSurfaceValidationErrors(t *testing.T) {
 	// --surface without --definitions is a usage error (exit 2).
 	for _, args := range [][]string{
