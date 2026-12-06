@@ -650,3 +650,48 @@ func TestHandleIteratePreservesTableAndFuncKeyIdentity(t *testing.T) {
 		assert.Equal(t, luascript.Int(600), res.Values[1])
 	}
 }
+
+func TestHandleIteratePreservesHandleKeyIdentity(t *testing.T) {
+	itemType, err := luascript.NewHandleType("ItemKey", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
+	argHandle := itemType.New("id")
+	firstKey := itemType.New("id")
+	secondKey := itemType.New("second")
+
+	collectionType, err := luascript.NewHandleType("HandleKeyedCollection", luascript.HandleTypeOptions{
+		Iterate: func(_ *luascript.HostCall, previousKey luascript.Value) (luascript.Value, luascript.Value, error) {
+			switch {
+			case previousKey.IsNil():
+				return firstKey, luascript.Int(10), nil
+			case previousKey == firstKey:
+				return secondKey, luascript.Int(20), nil
+			default:
+				return luascript.Nil(), luascript.Nil(), nil
+			}
+		},
+	})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("handle_keys_pairs.lua", []byte(`
+		return function(seed, collection)
+			local count = 0
+			local total = 0
+			for key, value in pairs(collection) do
+				count = count + 1
+				total = total + value
+			end
+			return count, total
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	res, err := instance.Call(chunk, luascript.CallOptions{}, argHandle, collectionType.New(struct{}{}))
+	require.NoError(t, err)
+	require.Len(t, res.Values, 2)
+	assert.Equal(t, luascript.Int(2), res.Values[0])
+	assert.Equal(t, luascript.Int(30), res.Values[1])
+}

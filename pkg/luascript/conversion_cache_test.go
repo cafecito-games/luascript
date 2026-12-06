@@ -478,6 +478,32 @@ func TestConversionCacheRespectsNestingLimit(t *testing.T) {
 	require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
 }
 
+func TestConversionCacheDoesNotAliasMutableTableInFrozenListStrictRoundTrip(t *testing.T) {
+	row := luascript.Table(map[string]luascript.Value{
+		"name": luascript.String("alpha"),
+	})
+	rows := luascript.FrozenList([]luascript.Value{row, row})
+
+	chunk, err := luascript.Compile("strict_roundtrip.lua", []byte(`
+		return function(list)
+			return list, list[1] == list[2]
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	strictVM, err := luascript.NewStrictVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	res, err := strictVM.Call(chunk, luascript.CallOptions{}, rows)
+	require.NoError(t, err)
+	require.Len(t, res.Values, 2)
+	assert.Equal(t, luascript.Bool(false), res.Values[1])
+
+	decoded, ok := res.Values[0].AsList()
+	require.True(t, ok)
+	require.Len(t, decoded, 2)
+}
+
 func BenchmarkConversionCacheAbilitiesLoop(b *testing.B) {
 	chunk, err := luascript.Compile("bench_abilities_loop.lua", []byte(`
 		return function(ctx)
