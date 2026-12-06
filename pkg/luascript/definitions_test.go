@@ -619,6 +619,73 @@ func TestRenderDefinitionsReviewRegressions(t *testing.T) {
 	assert.Contains(t, output, "---@type (fun(): string)[]\n")
 }
 
+func TestRenderDefinitionsRound2Regressions(t *testing.T) {
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"get/status":      func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"get\u00a0status": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "table", Values: []string{"ok"}},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: mobHandle,
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name: "get/status",
+						Returns: []luascript.SurfaceReturn{
+							{
+								Fields: []luascript.SurfaceField{{Name: "id", Type: "string"}},
+							},
+						},
+					},
+				},
+			},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{
+				Name: "observe",
+				Returns: []luascript.SurfaceReturn{
+					{
+						ClassName: "Observed",
+						Fields:    []luascript.SurfaceField{{Name: "id", Type: "string"}},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{
+		ClassPrefix: "Host",
+	})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("round2.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	// Enum named "table" must not hijack inferred structured return Observed.
+	assert.Contains(t, output, "---@alias HostTable\n")
+	assert.Contains(t, output, "---@class Observed\n")
+	assert.Contains(t, output, "---@return Observed\n")
+	assert.NotContains(t, output, "---@return HostTable\n")
+
+	// Method key with slash generates valid PascalCase return class and bracketed field key.
+	assert.Contains(t, output, "---@class HostMobGetStatusResult\n")
+	assert.Contains(t, output, "---@field [\"get/status\"] fun(self: HostMob): HostMobGetStatusResult\n")
+
+	// Non-ASCII method key uses Lua braced unicode escape \u{a0}, not Go's \u00a0.
+	assert.Contains(t, output, `---@field ["get\u{a0}status"] fun(self: HostMob, ...: any): ...`+"\n")
+	assert.NotContains(t, output, `\u00a0`)
+}
+
 func indexOf(t *testing.T, haystack, needle string) int {
 	t.Helper()
 	for i := 0; i+len(needle) <= len(haystack); i++ {

@@ -645,7 +645,7 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 		writeDocComment(&builder, enumItem.description)
 		fmt.Fprintf(&builder, "---@alias %s\n", enumItem.aliasName)
 		for _, value := range enumItem.values {
-			fmt.Fprintf(&builder, "---| %s\n", strconv.Quote(value))
+			fmt.Fprintf(&builder, "---| %s\n", quoteLuaString(value))
 		}
 	}
 
@@ -968,11 +968,14 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 		}
 		*supporting = append(*supporting, classDef)
 		replaceTable = className
-		if rawType == "" {
-			rawType = "table"
-		}
 	}
 
+	if len(inlineFields) > 0 && rawType == "" {
+		if ret.Nullable {
+			return replaceTable + " | nil", nil
+		}
+		return replaceTable, nil
+	}
 	if rawType == "" {
 		rawType = "any"
 	}
@@ -1061,7 +1064,7 @@ func (renderer *definitionRenderer) mapSingleType(rawType, replaceTable string) 
 	}
 	if isQuotedLiteral(trimmed) {
 		if strings.HasPrefix(trimmed, "'") && strings.HasSuffix(trimmed, "'") && len(trimmed) >= 2 {
-			return strconv.Quote(trimmed[1 : len(trimmed)-1])
+			return quoteLuaString(trimmed[1 : len(trimmed)-1])
 		}
 		return trimmed
 	}
@@ -1109,6 +1112,15 @@ func (renderer *definitionRenderer) mapSingleType(rawType, replaceTable string) 
 			mappedKey := renderer.mapType(keyType, "", false)
 			mappedValue := renderer.mapType(valueType, replaceTable, false)
 			return fmt.Sprintf("table<%s, %s>", mappedKey, mappedValue)
+		}
+	}
+
+	// When substituting an inline record/element class, table/object/record
+	// takes precedence over any user-declared enum or handle of the same name.
+	if replaceTable != "" {
+		switch strings.ToLower(trimmed) {
+		case "table", "object", "record":
+			return replaceTable
 		}
 	}
 
@@ -1367,7 +1379,7 @@ func writeClass(builder *bytes.Buffer, classDef emittedClass) {
 	for _, field := range classDef.fields {
 		name := field.name
 		if !field.isIndexer && validateLuaIdentifier(name, false) != nil {
-			name = "[" + strconv.Quote(name) + "]"
+			name = "[" + quoteLuaString(name) + "]"
 		}
 		if field.optional {
 			name += "?"
@@ -1435,17 +1447,58 @@ func toPascalCase(identifier string) string {
 	var builder strings.Builder
 	capitalizeNext := true
 	for _, r := range identifier {
-		if r == '_' || r == '-' || r == '.' || unicode.IsSpace(r) {
+		isLetter := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && !isDigit {
 			capitalizeNext = true
 			continue
 		}
-		if capitalizeNext {
+		if capitalizeNext && isLetter {
 			builder.WriteRune(unicode.ToUpper(r))
 			capitalizeNext = false
 		} else {
 			builder.WriteRune(r)
+			capitalizeNext = false
 		}
 	}
+	return builder.String()
+}
+
+func quoteLuaString(value string) string {
+	var builder strings.Builder
+	builder.Grow(len(value) + 2)
+	builder.WriteByte('"')
+	for _, r := range value {
+		switch r {
+		case '\\':
+			builder.WriteString(`\\`)
+		case '"':
+			builder.WriteString(`\"`)
+		case '\a':
+			builder.WriteString(`\a`)
+		case '\b':
+			builder.WriteString(`\b`)
+		case '\f':
+			builder.WriteString(`\f`)
+		case '\n':
+			builder.WriteString(`\n`)
+		case '\r':
+			builder.WriteString(`\r`)
+		case '\t':
+			builder.WriteString(`\t`)
+		case '\v':
+			builder.WriteString(`\v`)
+		default:
+			if r >= 0x20 && r <= 0x7e {
+				builder.WriteRune(r)
+			} else if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&builder, `\x%02x`, r)
+			} else {
+				fmt.Fprintf(&builder, `\u{%x}`, r)
+			}
+		}
+	}
+	builder.WriteByte('"')
 	return builder.String()
 }
 
