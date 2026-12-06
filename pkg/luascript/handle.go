@@ -72,17 +72,19 @@ type HandleTypeOptions struct {
 // A HandleType is immutable after creation and safe to share across VMs and
 // goroutines.
 type HandleType struct {
-	name     string
-	methods  []handleMethod
-	index    HandleIndexFunc
-	indexInt HandleIndexIntFunc
-	len      HandleLenFunc
-	iterate  HandleIterateFunc
+	name      string
+	nameValue rt.Value
+	methods   []handleMethod
+	index     HandleIndexFunc
+	indexInt  HandleIndexIntFunc
+	len       HandleLenFunc
+	iterate   HandleIterateFunc
 }
 
 type handleMethod struct {
-	name     string
-	callback HostFunc
+	name      string
+	nameValue rt.Value
+	callback  HostFunc
 }
 
 type handleData struct {
@@ -121,20 +123,22 @@ func NewHandleType(name string, options HandleTypeOptions) (*HandleType, error) 
 			return nil, fmt.Errorf("luascript: handle method %q callback must not be nil", methodName)
 		}
 		sorted = append(sorted, handleMethod{
-			name:     methodName,
-			callback: callback,
+			name:      methodName,
+			nameValue: rt.StringValue(methodName),
+			callback:  callback,
 		})
 	}
 	slices.SortFunc(sorted, func(left, right handleMethod) int {
 		return cmp.Compare(left.name, right.name)
 	})
 	return &HandleType{
-		name:     name,
-		methods:  sorted,
-		index:    options.Index,
-		indexInt: options.IndexInt,
-		len:      options.Len,
-		iterate:  options.Iterate,
+		name:      name,
+		nameValue: rt.StringValue(name),
+		methods:   sorted,
+		index:     options.Index,
+		indexInt:  options.IndexInt,
+		len:       options.Len,
+		iterate:   options.Iterate,
 	}, nil
 }
 
@@ -175,16 +179,18 @@ func Handle(name string, value any, methods map[string]HostFunc) Value {
 			continue
 		}
 		sorted = append(sorted, handleMethod{
-			name:     methodName,
-			callback: callback,
+			name:      methodName,
+			nameValue: rt.StringValue(methodName),
+			callback:  callback,
 		})
 	}
 	slices.SortFunc(sorted, func(left, right handleMethod) int {
 		return cmp.Compare(left.name, right.name)
 	})
 	handleType := &HandleType{
-		name:    name,
-		methods: sorted,
+		name:      name,
+		nameValue: rt.StringValue(name),
+		methods:   sorted,
 	}
 	return handleType.New(value)
 }
@@ -259,7 +265,7 @@ func (bridge *valueBridge) buildHandleMethodTable(handleType *HandleType) *rt.Ta
 		functionName := handleType.name + "." + method.name
 		goFunction := bridge.newHostGoFunctionWithReceiver(functionName, method.callback, handleType)
 		runtimeInstance.RequireBytes(len(method.name))
-		runtimeInstance.SetTable(methodTable, rt.StringValue(method.name), rt.FunctionValue(goFunction))
+		runtimeInstance.SetTable(methodTable, method.nameValue, rt.FunctionValue(goFunction))
 	}
 	methodTable.Freeze()
 	return methodTable
@@ -584,10 +590,9 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 		metaCapacity++
 	}
 	meta := runtimeInstance.NewTableWithCapacity(0, metaCapacity)
-	typeNameValue := rt.StringValue(handleType.name)
 	runtimeInstance.RequireBytes(len(handleType.name))
-	runtimeInstance.SetTable(meta, metatableNameKey, typeNameValue)
-	runtimeInstance.SetTable(meta, metatableProtectedKey, typeNameValue)
+	runtimeInstance.SetTable(meta, metatableNameKey, handleType.nameValue)
+	runtimeInstance.SetTable(meta, metatableProtectedKey, handleType.nameValue)
 	if handleType.index == nil && handleType.indexInt == nil {
 		methodTable := bridge.buildHandleMethodTable(handleType)
 		runtimeInstance.SetTable(meta, metatableIndexKey, rt.TableValue(methodTable))

@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"sync"
 	"unsafe"
 
 	rt "github.com/cafecito-games/luascript/internal/runtime"
@@ -219,8 +220,44 @@ type frozenTableData struct {
 	nonNilCount int
 }
 
+type tableKey struct {
+	name  string
+	value rt.Value
+}
+
 type tableData struct {
-	fields map[string]Value
+	fields      map[string]Value
+	keysOnce    sync.Once
+	keys        []tableKey
+	nonNilCount int
+}
+
+func (data *tableData) sortedKeys() ([]tableKey, int) {
+	data.keysOnce.Do(func() {
+		var keyBuffer [16]string
+		names := keyBuffer[:0]
+		if len(data.fields) > len(keyBuffer) {
+			names = make([]string, 0, len(data.fields))
+		}
+		nonNilCount := 0
+		for key, val := range data.fields {
+			names = append(names, key)
+			if !val.marshalsAsNil() {
+				nonNilCount++
+			}
+		}
+		slices.Sort(names)
+		keys := make([]tableKey, len(names))
+		for index, name := range names {
+			keys[index] = tableKey{
+				name:  name,
+				value: rt.StringValue(name),
+			}
+		}
+		data.keys = keys
+		data.nonNilCount = nonNilCount
+	})
+	return data.keys, data.nonNilCount
 }
 
 type listData struct {
@@ -575,9 +612,11 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
 			return result, subtreeHeight, nil
 		}
+		var data *tableData
 		var fields map[string]Value
-		if data, ok := value.ref.(*tableData); ok && data != nil {
-			fields = data.fields
+		if tableRef, ok := value.ref.(*tableData); ok && tableRef != nil {
+			data = tableRef
+			fields = tableRef.fields
 		}
 		if unusedMem := runtimeInstance.UnusedMem(); unusedMem > 0 && rt.TableHeaderSize >= unusedMem {
 			runtimeInstance.RequireMem(rt.TableHeaderSize)
@@ -585,33 +624,25 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(fields)) >= unusedCPU {
 			runtimeInstance.RequireCPU(unusedCPU)
 		}
-		nonNilCount := countNonNilFields(fields)
+		var keys []tableKey
+		nonNilCount := 0
+		if len(fields) > 0 {
+			keys, nonNilCount = data.sortedKeys()
+		}
 		table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
 		subtreeHeight := 0
-		if len(fields) > 0 {
-			// Sort keys so table layout and nested object IDs are 100% deterministic.
-			var keyBuffer [16]string
-			keys := keyBuffer[:0]
-			if len(fields) > len(keyBuffer) {
-				keys = make([]string, 0, len(fields))
+		for _, key := range keys {
+			entry, childHeight, err := bridge.toRuntimeValueWithHeight(fields[key.name], depth+1, isFrozen)
+			if err != nil {
+				return rt.NilValue, 0, err
 			}
-			for key := range fields {
-				keys = append(keys, key)
+			if childHeight+1 > subtreeHeight {
+				subtreeHeight = childHeight + 1
 			}
-			slices.Sort(keys)
-			for _, key := range keys {
-				entry, childHeight, err := bridge.toRuntimeValueWithHeight(fields[key], depth+1, isFrozen)
-				if err != nil {
-					return rt.NilValue, 0, err
-				}
-				if childHeight+1 > subtreeHeight {
-					subtreeHeight = childHeight + 1
-				}
-				if !entry.IsNil() {
-					runtimeInstance.RequireBytes(len(key))
-				}
-				runtimeInstance.SetTable(table, rt.StringValue(key), entry)
+			if !entry.IsNil() {
+				runtimeInstance.RequireBytes(len(key.name))
 			}
+			runtimeInstance.SetTable(table, key.value, entry)
 		}
 		if isFrozen {
 			table.Freeze()
@@ -826,16 +857,6 @@ const (
 )
 
 var metatableNameKey = rt.StringValue("__name")
-
-func countNonNilFields(fields map[string]Value) int {
-	count := 0
-	for _, value := range fields {
-		if !value.marshalsAsNil() {
-			count++
-		}
-	}
-	return count
-}
 
 type valueDecoder struct {
 	runtime *rt.Runtime
