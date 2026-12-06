@@ -583,3 +583,70 @@ func TestHandleCollectionStrictVM(t *testing.T) {
 	assert.Equal(t, 2, argErr.Index)
 	assert.False(t, argErr.Caught)
 }
+
+func TestHandleIteratePreservesTableAndFuncKeyIdentity(t *testing.T) {
+	firstKey := luascript.FrozenTable(map[string]luascript.Value{
+		"name": luascript.String("alpha"),
+	})
+	secondKey := luascript.FrozenList([]luascript.Value{
+		luascript.Int(10),
+		luascript.Int(20),
+	})
+	thirdKey := luascript.Func("marker", func(_ *luascript.HostCall) ([]luascript.Value, error) {
+		return []luascript.Value{luascript.String("ok")}, nil
+	})
+
+	type entry struct {
+		key   luascript.Value
+		value luascript.Value
+	}
+	entries := []entry{
+		{key: firstKey, value: luascript.Int(100)},
+		{key: secondKey, value: luascript.Int(200)},
+		{key: thirdKey, value: luascript.Int(300)},
+	}
+
+	collectionType, err := luascript.NewHandleType("KeyedCollection", luascript.HandleTypeOptions{
+		Iterate: func(_ *luascript.HostCall, previousKey luascript.Value) (luascript.Value, luascript.Value, error) {
+			if previousKey.IsNil() {
+				return entries[0].key, entries[0].value, nil
+			}
+			for index := 0; index < len(entries)-1; index++ {
+				if previousKey == entries[index].key {
+					return entries[index+1].key, entries[index+1].value, nil
+				}
+			}
+			return luascript.Nil(), luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("table_keys_pairs.lua", []byte(`
+		return function(collection)
+			local count = 0
+			local total = 0
+			for key, value in pairs(collection) do
+				count = count + 1
+				total = total + value
+			end
+			return count, total
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	for _, strict := range []bool{false, true} {
+		var instance *luascript.VM
+		if strict {
+			instance, err = luascript.NewStrictVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		} else {
+			instance, err = luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		}
+		require.NoError(t, err)
+
+		res, callErr := instance.Call(chunk, luascript.CallOptions{}, collectionType.New(struct{}{}))
+		require.NoError(t, callErr)
+		require.Len(t, res.Values, 2)
+		assert.Equal(t, luascript.Int(3), res.Values[0])
+		assert.Equal(t, luascript.Int(600), res.Values[1])
+	}
+}

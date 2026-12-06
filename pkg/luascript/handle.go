@@ -461,28 +461,32 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 		thread.RequireCPU(1)
 		previousKey := Nil()
 		if len(rawArgs) >= 2 && !rawArgs[1].IsNil() {
-			decoder := newValueDecoder(thread.Runtime, bridge.strict)
-			var err error
-			previousKey, err = decoder.convert(rawArgs[1], 0)
-			if err != nil {
-				if bridge.strict {
-					caught := isInsideProtectedCall(thread, continuation)
-					argErr := &HostArgumentError{
-						Function: functionName,
-						Index:    2,
-						Err:      err,
-						Caught:   caught,
-					}
-					if bridge.argumentError == nil {
-						bridge.argumentError = argErr
-						if !caught {
-							bridge.machine.MarkPendingArgError()
+			if hostKey, found := bridge.lookupIterateKey(rawArgs[1]); found {
+				previousKey = hostKey
+			} else {
+				decoder := newValueDecoder(thread.Runtime, bridge.strict)
+				var err error
+				previousKey, err = decoder.convert(rawArgs[1], 0)
+				if err != nil {
+					if bridge.strict {
+						caught := isInsideProtectedCall(thread, continuation)
+						argErr := &HostArgumentError{
+							Function: functionName,
+							Index:    2,
+							Err:      err,
+							Caught:   caught,
 						}
-					} else if bridge.secondArgumentError == nil {
-						bridge.secondArgumentError = argErr
+						if bridge.argumentError == nil {
+							bridge.argumentError = argErr
+							if !caught {
+								bridge.machine.MarkPendingArgError()
+							}
+						} else if bridge.secondArgumentError == nil {
+							bridge.secondArgumentError = argErr
+						}
 					}
+					return nil, err
 				}
-				return nil, err
 			}
 		}
 		hostCall = HostCall{
@@ -506,6 +510,7 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 		if convertedKey.IsNil() {
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
+		bridge.recordIterateKey(convertedKey, nextKey)
 		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
 		if err != nil {
 			return nil, err

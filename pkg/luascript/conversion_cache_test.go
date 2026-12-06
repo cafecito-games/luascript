@@ -444,6 +444,40 @@ func TestConversionCacheDoesNotCacheConversionErrors(t *testing.T) {
 	assert.False(t, ok2)
 }
 
+func TestConversionCacheRespectsNestingLimit(t *testing.T) {
+	leaf := luascript.FrozenTable(map[string]luascript.Value{
+		"value": luascript.Int(7),
+	})
+	deepTable := leaf
+	for range 32 {
+		deepTable = luascript.FrozenTable(map[string]luascript.Value{
+			"child": deepTable,
+		})
+	}
+
+	leafList := luascript.FrozenList([]luascript.Value{luascript.Int(7)})
+	deepList := leafList
+	for range 32 {
+		deepList = luascript.FrozenList([]luascript.Value{deepList})
+	}
+
+	chunk, err := luascript.Compile("nesting_cache.lua", []byte(`
+		return function(seed, deep)
+			return true
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	_, err = instance.Call(chunk, luascript.CallOptions{}, leaf, deepTable)
+	require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+
+	_, err = instance.Call(chunk, luascript.CallOptions{}, leafList, deepList)
+	require.ErrorIs(t, err, luascript.ErrNestingTooDeep)
+}
+
 func BenchmarkConversionCacheAbilitiesLoop(b *testing.B) {
 	chunk, err := luascript.Compile("bench_abilities_loop.lua", []byte(`
 		return function(ctx)
