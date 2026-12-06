@@ -41,6 +41,7 @@ type options struct {
 	json           bool
 	luarc          bool
 	definitions    bool
+	surfacePath    string
 	version        bool
 	casesPath      string
 	moduleRoot     string
@@ -127,7 +128,16 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 			}
 			return 0
 		case opts.definitions:
-			if err := info.writeDefinitions(output); err != nil {
+			var surface *luascript.HostSurface
+			if opts.surfacePath != "" {
+				loaded, err := loadHostSurface(input, opts.surfacePath, defaultMaxCasesBytes)
+				if err != nil {
+					_, _ = fmt.Fprintf(stderr, "luascript: reading surface: %v\n", err)
+					return 1
+				}
+				surface = &loaded
+			}
+			if err := info.writeDefinitionsWithSurface(output, surface); err != nil {
 				_, _ = fmt.Fprintf(stderr, "luascript: writing definitions: %v\n", err)
 				return 1
 			}
@@ -149,6 +159,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 	if command == "describe" {
 		flags.BoolVar(&opts.luarc, "luarc", false, "Emit a Lua Language Server (.luarc.json) configuration")
 		flags.BoolVar(&opts.definitions, "definitions", false, "Emit Lua Language Server (---@meta) type definitions")
+		flags.StringVar(&opts.surfacePath, "surface", "", "Read host surface JSON (or - for stdin) to include with --definitions")
 	}
 	if command != "describe" && command != "help" {
 		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
@@ -294,7 +305,7 @@ func usageText(command string, legacy bool) string {
 	}
 	switch command {
 	case "describe":
-		return "Usage: luascript describe [--json | --luarc | --definitions]"
+		return "Usage: luascript describe [--json | --luarc | --definitions [--surface <surface.json | ->]]"
 	case "help":
 		return "Usage: luascript help [command] [--json]"
 	case "compile":

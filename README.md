@@ -397,6 +397,7 @@ luascript test script.lua --cases cases.json --json
 luascript describe --json
 luascript describe --luarc > .luarc.json
 luascript describe --definitions > luascript.meta.lua
+luascript describe --definitions --surface surface.json > workspace.meta.lua
 luascript -version
 ```
 
@@ -409,8 +410,12 @@ the installed binary's build metadata (`version`, `commit`, `build_date`), Lua
 version, globals, library members, compiler defaults, and quota defaults. It
 also supports `--luarc` to emit a Lua Language Server `.luarc.json` snippet
 disabling absent or partial Lua 5.5 builtins and `--definitions` to emit a
-`---@meta` Lua definitions file for the live sandbox surface (mutually exclusive
-with `--json`).
+`---@meta` Lua definitions file for the live sandbox surface (optionally
+combined with `--surface <file | ->` to include host-injected globals,
+functions, enums, and handles in one workspace file; mutually exclusive with
+`--json`). Embedders can also generate host definitions directly in Go via
+`luascript.RenderDefinitions(surface, options)` with live `*luascript.HandleType`
+values.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -428,6 +433,7 @@ Quote inline source with the shell's usual quoting rules.
 | `--json` | all (including `--help` and `help`) | Write one JSON report to stdout |
 | `--luarc` | `describe` | Emit a Lua Language Server (`.luarc.json`) configuration disabling absent or partial builtins |
 | `--definitions` | `describe` | Emit Lua Language Server (`---@meta`) type definitions for the sandbox surface |
+| `--surface <file>` | `describe --definitions` | Host surface JSON (or `-` for stdin) to include alongside sandbox definitions |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports

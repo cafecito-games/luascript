@@ -229,3 +229,125 @@ func TestDescribeLSPOutputIsDeterministic(t *testing.T) {
 	require.Zero(t, secondDefs.code)
 	assert.Equal(t, firstDefs.stdout, secondDefs.stdout)
 }
+
+func TestDescribeDefinitionsWithSurface(t *testing.T) {
+	surfaceJSON := `{
+  "enums": [
+    {"name": "Status", "values": ["ok", "failed"]}
+  ],
+  "handles": [
+    {
+      "name": "Mob",
+      "fields": [{"name": "id", "type": "string"}],
+      "methods": [
+        {
+          "name": "hp",
+          "returns": [{"type": "int32"}]
+        }
+      ]
+    }
+  ],
+  "fields": [
+    {
+      "name": "blackboard",
+      "fields": [
+        {
+          "name": "custom",
+          "fields": [
+            {"name": "get", "type": "any"}
+          ]
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "blackboard.custom.get",
+      "params": [{"name": "key", "type": "string"}],
+      "returns": [{"type": "any"}]
+    },
+    {
+      "name": "observe",
+      "params": [{"name": "ref", "type": "string"}],
+      "returns": [
+        {
+          "type": "table | nil",
+          "class_name": "Observed",
+          "fields": [
+            {"name": "status", "type": "Status"},
+            {"name": "mob", "type": "Mob"}
+          ]
+        }
+      ]
+    }
+  ]
+}`
+
+	surfacePath := filepath.Join(t.TempDir(), "surface.json")
+	require.NoError(t, os.WriteFile(surfacePath, []byte(surfaceJSON), 0o644))
+
+	fromFile := invokeCLI("", "describe", "--definitions", "--surface", surfacePath)
+	require.Zero(t, fromFile.code, fromFile.stderr)
+	assert.Empty(t, fromFile.stderr)
+
+	fromStdin := invokeCLI(surfaceJSON, "describe", "--definitions", "--surface", "-")
+	require.Zero(t, fromStdin.code, fromStdin.stderr)
+	assert.Empty(t, fromStdin.stderr)
+	assert.Equal(t, fromFile.stdout, fromStdin.stdout)
+
+	output := fromFile.stdout
+	assert.True(t, strings.HasPrefix(output, "---@meta\n"))
+	assert.Contains(t, output, "function assert(v, message, ...) end\n")
+	assert.Contains(t, output, "---@alias Status\n")
+	assert.Contains(t, output, "---@class Mob\n")
+	assert.Contains(t, output, "---@field hp fun(self: Mob): integer\n")
+	assert.Contains(t, output, "---@field get fun(key: string): any\n")
+	assert.Contains(t, output, "---@class Observed\n")
+	assert.Contains(t, output, "---@return Observed | nil\n")
+	assert.Contains(t, output, "function observe(ref) end\n")
+
+	_, err := luascript.Compile("workspace.meta.lua", []byte(output), luascript.CompileOptions{
+		MaxSourceBytes: len(output) + 1024,
+	})
+	require.NoError(t, err, "combined stdlib + host definitions must compile as valid Lua 5.5")
+}
+
+func TestDescribeSurfaceValidationErrors(t *testing.T) {
+	// --surface without --definitions is a usage error (exit 2).
+	for _, args := range [][]string{
+		{"describe", "--surface", "surface.json"},
+		{"describe", "--luarc", "--surface", "surface.json"},
+	} {
+		result := invokeCLI("", args...)
+		assert.Equal(t, 2, result.code)
+		assert.Empty(t, result.stdout)
+		assert.Contains(t, result.stderr, "--surface requires --definitions")
+	}
+
+	jsonResult := invokeCLI("", "describe", "--json", "--surface", "surface.json")
+	assert.Equal(t, 2, jsonResult.code)
+	assert.Empty(t, jsonResult.stderr)
+	var report commandReport
+	require.NoError(t, json.Unmarshal([]byte(jsonResult.stdout), &report))
+	assert.False(t, report.OK)
+	require.Len(t, report.Diagnostics, 1)
+	assert.Contains(t, report.Diagnostics[0].Message, "--surface requires --definitions")
+
+	// Unknown JSON key fails closed.
+	unknownField := invokeCLI(`{"unknown": true}`, "describe", "--definitions", "--surface", "-")
+	assert.Equal(t, 1, unknownField.code)
+	assert.Empty(t, unknownField.stdout)
+	assert.Contains(t, unknownField.stderr, "reading surface")
+
+	// Trailing JSON document fails closed.
+	trailing := invokeCLI(`{}{} `, "describe", "--definitions", "--surface", "-")
+	assert.Equal(t, 1, trailing.code)
+	assert.Empty(t, trailing.stdout)
+	assert.Contains(t, trailing.stderr, "single JSON document")
+
+	// Invalid surface (dangling dotted function) fails closed without partial output.
+	invalidSurface := invokeCLI(`{"functions":[{"name":"missing.fn"}]}`, "describe", "--definitions", "--surface", "-")
+	assert.Equal(t, 1, invalidSurface.code)
+	assert.Empty(t, invalidSurface.stdout)
+	assert.Contains(t, invalidSurface.stderr, "does not exist")
+}
