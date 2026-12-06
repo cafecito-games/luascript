@@ -106,6 +106,7 @@ func (call *HostCall) Args() []Value {
 			return []Value{{
 				kind:   KindHandle,
 				frozen: true,
+				scalar: call.receiver.generation,
 				text:   call.receiver.handleType.name,
 				ref:    call.receiver,
 			}}
@@ -124,6 +125,7 @@ func (call *HostCall) Arg(index int) Value {
 		return Value{
 			kind:   KindHandle,
 			frozen: true,
+			scalar: call.receiver.generation,
 			text:   call.receiver.handleType.name,
 			ref:    call.receiver,
 		}
@@ -433,7 +435,13 @@ func (value Value) marshalsAsNil() bool {
 	}
 	if value.kind == KindHandle {
 		data, _ := value.ref.(*handleData)
-		return data == nil || data.handleType == nil
+		if data == nil {
+			return true
+		}
+		if data.pool != nil {
+			return false
+		}
+		return data.handleType == nil
 	}
 	return false
 }
@@ -524,6 +532,11 @@ type valueBridge struct {
 	handleMetatables    map[*HandleType]*rt.Table
 	handleByValue       map[handleIdentityKey]*rt.UserData
 	handleByData        map[*handleData]*rt.UserData
+	handlePool          []*handleData
+	handlePoolUsed      int
+	handleGeneration    uint64
+	userDataPool        []*rt.UserData
+	userDataPoolUsed    int
 	convertedValues     map[any]cachedRuntimeValue
 	readOnlyNewIndex    *rt.GoFunction
 	rootHostCall        *HostCall
@@ -904,7 +917,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 		case 1:
 			converted, err := bridge.toRuntimeValue(results[0], 0, false)
 			if err != nil {
-				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
+				if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue) || errors.Is(err, ErrStaleHandle)) && !isInsideProtectedCall(thread, continuation) {
 					bridge.machine.MarkPendingReturnError(err)
 				}
 				return nil, err
@@ -919,7 +932,7 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 			for _, resultValue := range results {
 				converted, err := bridge.toRuntimeValue(resultValue, 0, false)
 				if err != nil {
-					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
+					if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue) || errors.Is(err, ErrStaleHandle)) && !isInsideProtectedCall(thread, continuation) {
 						bridge.machine.MarkPendingReturnError(err)
 					}
 					return nil, err
@@ -942,11 +955,12 @@ const (
 var metatableNameKey = rt.StringValue("__name")
 
 type valueDecoder struct {
-	runtime *rt.Runtime
-	strict  bool
-	seen    map[*rt.Table]struct{}
-	active  map[*rt.Table]struct{}
-	memo    map[*rt.Table]Value
+	runtime       *rt.Runtime
+	strict        bool
+	detachHandles bool
+	seen          map[*rt.Table]struct{}
+	active        map[*rt.Table]struct{}
+	memo          map[*rt.Table]Value
 }
 
 func newValueDecoder(runtimeInstance *rt.Runtime, strict bool) valueDecoder {
@@ -999,11 +1013,21 @@ func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 		return decoder.looseTable(table, depth)
 	case rt.UserDataType:
 		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
+			data := payload.data
+			scalar := data.generation
+			if decoder.detachHandles && data.pool != nil {
+				data = &handleData{
+					handleType: data.handleType,
+					value:      data.value,
+				}
+				scalar = 0
+			}
 			return Value{
 				kind:   KindHandle,
 				frozen: true,
-				text:   payload.data.handleType.name,
-				ref:    payload.data,
+				scalar: scalar,
+				text:   data.handleType.name,
+				ref:    data,
 			}, nil
 		}
 		typeName := value.TypeName()

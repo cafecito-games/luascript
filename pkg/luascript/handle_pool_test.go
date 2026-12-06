@@ -1,0 +1,508 @@
+package luascript_test
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+	"weak"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/pkg/luascript"
+)
+
+func TestVMNewHandleNilSafety(t *testing.T) {
+	mobType := newTestMobType(t)
+	var nilVM *luascript.VM
+	assert.True(t, nilVM.NewHandle(mobType, &testMob{id: "a"}).IsNil())
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+	assert.True(t, vm.NewHandle(nil, &testMob{id: "a"}).IsNil())
+}
+
+func TestVMNewHandleIdentitySameAndDifferentReceivers(t *testing.T) {
+	mobType := newTestMobType(t)
+	otherType, err := luascript.NewHandleType("OtherMob", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
+	mobA := &testMob{id: "a", hp: 10}
+	mobB := &testMob{id: "b", hp: 20}
+
+	chunk, err := luascript.Compile("pooled_identity.lua", []byte(`
+		return function(a1, a2, aUnpooled, b, other)
+			local lookup = {}
+			lookup[a1] = "found-a"
+			lookup[b] = "found-b"
+			return
+				a1 == a2,
+				rawequal(a1, a2),
+				a1 == aUnpooled,
+				a1 == b,
+				a1 == other,
+				lookup[a2],
+				lookup[aUnpooled],
+				lookup[b],
+				a1:id(),
+				b:id()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	for range 3 {
+		result, callErr := vm.Call(
+			chunk,
+			luascript.CallOptions{},
+			vm.NewHandle(mobType, mobA),
+			vm.NewHandle(mobType, mobA),
+			mobType.New(mobA),
+			vm.NewHandle(mobType, mobB),
+			vm.NewHandle(otherType, mobA),
+		)
+		require.NoError(t, callErr)
+		require.Len(t, result.Values, 10)
+		assert.Equal(t, luascript.Bool(true), result.Values[0])
+		assert.Equal(t, luascript.Bool(true), result.Values[1])
+		assert.Equal(t, luascript.Bool(true), result.Values[2])
+		assert.Equal(t, luascript.Bool(false), result.Values[3])
+		assert.Equal(t, luascript.Bool(false), result.Values[4])
+		assert.Equal(t, luascript.String("found-a"), result.Values[5])
+		assert.Equal(t, luascript.String("found-a"), result.Values[6])
+		assert.Equal(t, luascript.String("found-b"), result.Values[7])
+		assert.Equal(t, luascript.String("a"), result.Values[8])
+		assert.Equal(t, luascript.String("b"), result.Values[9])
+	}
+}
+
+func TestVMNewHandleNonComparableReceivers(t *testing.T) {
+	boxType, err := luascript.NewHandleType("Box", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"kind": func(call *luascript.HostCall) ([]luascript.Value, error) {
+				switch call.Receiver().(type) {
+				case []int:
+					return []luascript.Value{luascript.String("slice")}, nil
+				case map[string]int:
+					return []luascript.Value{luascript.String("map")}, nil
+				case func() int:
+					return []luascript.Value{luascript.String("func")}, nil
+				default:
+					return []luascript.Value{luascript.String("other")}, nil
+				}
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("noncomp_pooled.lua", []byte(`
+		return function(s1, s2, sOther, m1, m2, mOther, f1, f2, fOther)
+			return
+				s1 == s2, s1 == sOther, s1:kind(),
+				m1 == m2, m1 == mOther, m1:kind(),
+				f1 == f2, f1 == fOther, f1:kind()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	for range 3 {
+		sliceHandle := vm.NewHandle(boxType, []int{1, 2, 3})
+		sliceOther := vm.NewHandle(boxType, []int{1, 2, 3})
+		mapHandle := vm.NewHandle(boxType, map[string]int{"a": 1})
+		mapOther := vm.NewHandle(boxType, map[string]int{"a": 1})
+		funcHandle := vm.NewHandle(boxType, func() int { return 1 })
+		funcOther := vm.NewHandle(boxType, func() int { return 1 })
+
+		// Values wrapping non-comparable receivers remain comparable in Go.
+		valueSet := map[luascript.Value]bool{
+			sliceHandle: true,
+			mapHandle:   true,
+			funcHandle:  true,
+		}
+		assert.True(t, valueSet[sliceHandle])
+		assert.True(t, valueSet[mapHandle])
+		assert.True(t, valueSet[funcHandle])
+
+		result, callErr := vm.Call(
+			chunk,
+			luascript.CallOptions{},
+			sliceHandle, sliceHandle, sliceOther,
+			mapHandle, mapHandle, mapOther,
+			funcHandle, funcHandle, funcOther,
+		)
+		require.NoError(t, callErr)
+		require.Len(t, result.Values, 9)
+		assert.Equal(t, luascript.Bool(true), result.Values[0])
+		assert.Equal(t, luascript.Bool(false), result.Values[1])
+		assert.Equal(t, luascript.String("slice"), result.Values[2])
+		assert.Equal(t, luascript.Bool(true), result.Values[3])
+		assert.Equal(t, luascript.Bool(false), result.Values[4])
+		assert.Equal(t, luascript.String("map"), result.Values[5])
+		assert.Equal(t, luascript.Bool(true), result.Values[6])
+		assert.Equal(t, luascript.Bool(false), result.Values[7])
+		assert.Equal(t, luascript.String("func"), result.Values[8])
+	}
+}
+
+func TestVMNewHandleUsageAndObjectIDIdenticalAcrossCalls(t *testing.T) {
+	mobType := newTestMobType(t)
+	chunk, err := luascript.Compile("usage_check.lua", []byte(`
+		return function(a, b)
+			return a:id() .. "|" .. b:id() .. "|" .. tostring(a) .. "|" .. tostring(b) .. "|" .. tostring(a == b)
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	pooledVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+	unpooledVM, err := luascript.NewStrictVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	mob1 := &testMob{id: "one", hp: 10}
+	mob2 := &testMob{id: "two", hp: 20}
+
+	firstPooled, err := pooledVM.Call(chunk, luascript.CallOptions{}, pooledVM.NewHandle(mobType, mob1), pooledVM.NewHandle(mobType, mob2))
+	require.NoError(t, err)
+	secondPooled, err := pooledVM.Call(chunk, luascript.CallOptions{}, pooledVM.NewHandle(mobType, mob1), pooledVM.NewHandle(mobType, mob2))
+	require.NoError(t, err)
+	thirdPooled, err := pooledVM.Call(chunk, luascript.CallOptions{}, pooledVM.NewHandle(mobType, mob1), pooledVM.NewHandle(mobType, mob2))
+	require.NoError(t, err)
+
+	require.NoError(t, pooledVM.Reset(luascript.Limits{}))
+	afterReset, err := pooledVM.Call(chunk, luascript.CallOptions{}, pooledVM.NewHandle(mobType, mob1), pooledVM.NewHandle(mobType, mob2))
+	require.NoError(t, err)
+
+	firstUnpooled, err := unpooledVM.Call(chunk, luascript.CallOptions{}, mobType.New(mob1), mobType.New(mob2))
+	require.NoError(t, err)
+	secondUnpooled, err := unpooledVM.Call(chunk, luascript.CallOptions{}, mobType.New(mob1), mobType.New(mob2))
+	require.NoError(t, err)
+
+	assert.Equal(t, firstUnpooled.Usage, firstPooled.Usage)
+	assert.Equal(t, secondUnpooled.Usage, secondPooled.Usage)
+	assert.Equal(t, secondPooled.Usage, thirdPooled.Usage)
+	assert.Equal(t, secondPooled.Usage, afterReset.Usage)
+	assert.Equal(t, firstPooled.Values, secondPooled.Values)
+	assert.Equal(t, firstPooled.Values, thirdPooled.Values)
+	assert.Equal(t, firstPooled.Values, afterReset.Values)
+	assert.Equal(t, firstPooled.Values, firstUnpooled.Values)
+}
+
+func TestVMNewHandleRetainedAcrossCallsFailsLoudly(t *testing.T) {
+	mobType := newTestMobType(t)
+	mobA := &testMob{id: "alpha", hp: 10}
+	mobB := &testMob{id: "beta", hp: 20}
+
+	idChunk, err := luascript.Compile("id.lua", []byte(`
+		return function(mob)
+			return mob:id()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	globalChunk, err := luascript.Compile("global.lua", []byte(`
+		return mob:id()
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	t.Run("retained argument fails before and after slot reuse", func(t *testing.T) {
+		stale := vm.NewHandle(mobType, mobA)
+		res, callErr := vm.Call(idChunk, luascript.CallOptions{}, stale)
+		require.NoError(t, callErr)
+		assert.Equal(t, luascript.String("alpha"), res.First())
+
+		// AsHandle reports invalid after call completion.
+		_, ok := stale.AsHandle()
+		assert.False(t, ok)
+
+		// Reusing the stale handle directly fails with ErrStaleHandle.
+		_, callErr = vm.Call(idChunk, luascript.CallOptions{}, stale)
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+
+		// Even after the pool slot is rebound to a new receiver, the stale Value
+		// still fails loudly instead of reading mobB.
+		fresh := vm.NewHandle(mobType, mobB)
+		assert.NotEqual(t, stale, fresh)
+		_, ok = stale.AsHandle()
+		assert.False(t, ok)
+
+		_, callErr = vm.Call(idChunk, luascript.CallOptions{}, stale)
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+
+		// A fresh handle works normally on the next call.
+		res, callErr = vm.Call(idChunk, luascript.CallOptions{}, vm.NewHandle(mobType, mobB))
+		require.NoError(t, callErr)
+		assert.Equal(t, luascript.String("beta"), res.First())
+	})
+
+	t.Run("retained global fails loudly", func(t *testing.T) {
+		stale := vm.NewHandle(mobType, mobA)
+		res, callErr := vm.Eval(globalChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{"mob": stale},
+		})
+		require.NoError(t, callErr)
+		assert.Equal(t, luascript.String("alpha"), res.First())
+
+		_, callErr = vm.Eval(globalChunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{"mob": stale},
+		})
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+	})
+
+	t.Run("retained handle returned from HostFunc fails loudly", func(t *testing.T) {
+		stale := vm.NewHandle(mobType, mobA)
+		_, callErr := vm.Call(idChunk, luascript.CallOptions{}, stale)
+		require.NoError(t, callErr)
+
+		getter := luascript.Func("get_stale", func(*luascript.HostCall) ([]luascript.Value, error) {
+			return []luascript.Value{stale}, nil
+		})
+		chunk, compileErr := luascript.Compile("cb_stale.lua", []byte(`return get_stale()`), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+
+		_, callErr = vm.Eval(chunk, luascript.CallOptions{
+			Globals: map[string]luascript.Value{"get_stale": getter},
+		})
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+	})
+
+	t.Run("handle used on a different VM fails loudly", func(t *testing.T) {
+		otherVM, vmErr := luascript.NewVM(luascript.VMOptions{})
+		require.NoError(t, vmErr)
+
+		fromFirst := vm.NewHandle(mobType, mobA)
+		_, callErr := otherVM.Call(idChunk, luascript.CallOptions{}, fromFirst)
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+
+		// Clean up the pending slot on vm via Reset.
+		require.NoError(t, vm.Reset(luascript.Limits{}))
+		_, callErr = vm.Call(idChunk, luascript.CallOptions{}, fromFirst)
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+	})
+
+	t.Run("returned pooled handle is detached in EvalResult and RuntimeError", func(t *testing.T) {
+		echoChunk, compileErr := luascript.Compile("echo.lua", []byte(`return function(h) return h end`), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+
+		input := vm.NewHandle(mobType, mobA)
+		res, callErr := vm.Call(echoChunk, luascript.CallOptions{}, input)
+		require.NoError(t, callErr)
+
+		// Input handle is now stale, while the returned Value is detached and valid.
+		_, inputValid := input.AsHandle()
+		assert.False(t, inputValid)
+
+		returnedHandle, returnedValid := res.First().AsHandle()
+		require.True(t, returnedValid)
+		assert.Equal(t, "Mob", returnedHandle.Type)
+		assert.Same(t, mobA, returnedHandle.Value)
+
+		// Raising a pooled handle as a Lua error detaches RuntimeError.Value.
+		errChunk, compileErr := luascript.Compile("err_handle.lua", []byte(`return function(h) error(h) end`), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+
+		_, callErr = vm.Call(errChunk, luascript.CallOptions{}, vm.NewHandle(mobType, mobB))
+		var runtimeErr *luascript.RuntimeError
+		require.ErrorAs(t, callErr, &runtimeErr)
+		errHandle, errHandleValid := runtimeErr.Value.AsHandle()
+		require.True(t, errHandleValid)
+		assert.Equal(t, "Mob", errHandle.Type)
+		assert.Same(t, mobB, errHandle.Value)
+	})
+
+	t.Run("resumable call keeps handle valid across Resume slices then invalidates", func(t *testing.T) {
+		resumableVM, vmErr := luascript.NewVM(luascript.VMOptions{
+			Limits: luascript.Limits{
+				MaxSourceBytes:    4096,
+				MaxExecutionUnits: 50,
+				MaxMemoryBytes:    1 << 20,
+			},
+		})
+		require.NoError(t, vmErr)
+
+		loopChunk, compileErr := luascript.Compile("resume_handle.lua", []byte(`
+			return function(mob)
+				local sum = 0
+				for i = 1, 20 do
+					sum = sum + i
+				end
+				return mob:id(), sum
+			end
+		`), luascript.CompileOptions{})
+		require.NoError(t, compileErr)
+
+		pooled := resumableVM.NewHandle(mobType, mobA)
+		_, suspended, callErr := resumableVM.StartCall(loopChunk, luascript.CallOptions{}, pooled)
+		require.NoError(t, callErr)
+		require.NotNil(t, suspended)
+
+		var finalResult luascript.EvalResult
+		for {
+			var done bool
+			finalResult, done, callErr = suspended.Resume(luascript.ResumeOptions{ExecutionUnits: 50})
+			require.NoError(t, callErr)
+			if done {
+				break
+			}
+		}
+		assert.Equal(t, luascript.String("alpha"), finalResult.Values[0])
+		assert.Equal(t, luascript.Int(210), finalResult.Values[1])
+
+		_, ok := pooled.AsHandle()
+		assert.False(t, ok)
+		_, callErr = resumableVM.Call(idChunk, luascript.CallOptions{}, pooled)
+		require.ErrorIs(t, callErr, luascript.ErrStaleHandle)
+	})
+}
+
+func TestVMNewHandleDoesNotPinReceiverAfterCall(t *testing.T) {
+	mobType := newTestMobType(t)
+	chunk, err := luascript.Compile("nop.lua", []byte(`
+		return function(mob)
+			return mob:id()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	vm, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	var weakRef weak.Pointer[testMob]
+	func() {
+		mob := &testMob{id: "ephemeral", hp: 42}
+		weakRef = weak.Make(mob)
+		res, callErr := vm.Call(chunk, luascript.CallOptions{}, vm.NewHandle(mobType, mob))
+		require.NoError(t, callErr)
+		assert.Equal(t, luascript.String("ephemeral"), res.First())
+	}()
+
+	for range 10 {
+		runtime.GC()
+		if weakRef.Value() == nil {
+			break
+		}
+	}
+	assert.Nil(t, weakRef.Value(), "released handle pool slot must not pin receiver past the call")
+	runtime.KeepAlive(vm)
+}
+
+func buildFixedArgHandleChunk(tb testing.TB, count int) *luascript.Chunk {
+	tb.Helper()
+	params := make([]string, count)
+	for index := range count {
+		params[index] = fmt.Sprintf("h%d", index+1)
+	}
+	source := fmt.Sprintf("return function(%s) return %s ~= nil end", strings.Join(params, ", "), params[0])
+	chunk, err := luascript.Compile(fmt.Sprintf("fixed_%d.lua", count), []byte(source), luascript.CompileOptions{})
+	require.NoError(tb, err)
+	return chunk
+}
+
+func TestVMNewHandleAllocationsFlatInCount(t *testing.T) {
+	entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
+	measure := func(handleCount int) float64 {
+		chunk := buildFixedArgHandleChunk(t, handleCount)
+		vm, vmErr := luascript.NewVM(luascript.VMOptions{})
+		require.NoError(t, vmErr)
+
+		entities := make([]*testEntity, handleCount)
+		for index := range entities {
+			entities[index] = &testEntity{hp: int64(index + 1)}
+		}
+		args := make([]luascript.Value, handleCount)
+
+		// Warm up pools.
+		for index, entity := range entities {
+			args[index] = vm.NewHandle(entityType, entity)
+		}
+		res, callErr := vm.Call(chunk, luascript.CallOptions{}, args...)
+		require.NoError(t, callErr)
+		require.Equal(t, luascript.Bool(true), res.First())
+
+		return testing.AllocsPerRun(50, func() {
+			for index, entity := range entities {
+				args[index] = vm.NewHandle(entityType, entity)
+			}
+			if _, callErr = vm.Call(chunk, luascript.CallOptions{}, args...); callErr != nil {
+				t.Fatal(callErr)
+			}
+		})
+	}
+
+	allocs1 := measure(1)
+	allocs4 := measure(4)
+	allocs8 := measure(8)
+	t.Logf("allocs/run: N=1=%.1f N=4=%.1f N=8=%.1f", allocs1, allocs4, allocs8)
+	assert.InDelta(t, allocs1, allocs4, 0, "pooled handle allocations must stay flat between N=1 and N=4")
+	assert.InDelta(t, allocs1, allocs8, 0, "pooled handle allocations must stay flat between N=1 and N=8")
+}
+
+func BenchmarkHandlePerCall(b *testing.B) {
+	entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions{})
+	require.NoError(b, err)
+
+	for _, handleCount := range []int{1, 2, 4, 8} {
+		chunk := buildFixedArgHandleChunk(b, handleCount)
+		entities := make([]*testEntity, handleCount)
+		for index := range entities {
+			entities[index] = &testEntity{hp: int64(index + 1)}
+		}
+		args := make([]luascript.Value, handleCount)
+
+		b.Run(fmt.Sprintf("VMNewHandle/N=%d", handleCount), func(b *testing.B) {
+			vm, vmErr := luascript.NewVM(luascript.VMOptions{})
+			require.NoError(b, vmErr)
+
+			for index, entity := range entities {
+				args[index] = vm.NewHandle(entityType, entity)
+			}
+			res, callErr := vm.Call(chunk, luascript.CallOptions{}, args...)
+			require.NoError(b, callErr)
+			require.Equal(b, luascript.Bool(true), res.First())
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				for index, entity := range entities {
+					args[index] = vm.NewHandle(entityType, entity)
+				}
+				if _, callErr = vm.Call(chunk, luascript.CallOptions{}, args...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+
+		b.Run(fmt.Sprintf("HandleTypeNew/N=%d", handleCount), func(b *testing.B) {
+			vm, vmErr := luascript.NewVM(luascript.VMOptions{})
+			require.NoError(b, vmErr)
+
+			for index, entity := range entities {
+				args[index] = entityType.New(entity)
+			}
+			res, callErr := vm.Call(chunk, luascript.CallOptions{}, args...)
+			require.NoError(b, callErr)
+			require.Equal(b, luascript.Bool(true), res.First())
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				for index, entity := range entities {
+					args[index] = entityType.New(entity)
+				}
+				if _, callErr = vm.Call(chunk, luascript.CallOptions{}, args...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+	}
+}
