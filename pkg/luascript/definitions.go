@@ -853,6 +853,7 @@ func (renderer *definitionRenderer) resolveFieldType(node *recordNode, parentPre
 			if node.isListElement {
 				className += "Item"
 			}
+			className = renderer.uniqueInferredTypeName(className)
 		}
 		if err := renderer.claimTypeName(className, "field "+node.name); err != nil {
 			return "", false, false, err

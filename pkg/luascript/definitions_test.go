@@ -744,6 +744,54 @@ func TestRenderDefinitionsRound3Regressions(t *testing.T) {
 	assert.NotContains(t, output, `\u{fffd}`)
 }
 
+func TestRenderDefinitionsInferredFieldDisambiguation(t *testing.T) {
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"scan":      func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"\u017fcan": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: mobHandle,
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name:    "scan",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "a", Type: "bool"}}}},
+					},
+					{
+						Name:    "\u017fcan",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "b", Type: "bool"}}}},
+					},
+				},
+			},
+		},
+		Fields: []luascript.SurfaceField{
+			{
+				Name:   "mob_scan_result2",
+				Fields: []luascript.SurfaceField{{Name: "x", Type: "int32"}},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("disambiguate.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	assert.Contains(t, output, "---@class MobScanResult\n")
+	assert.Contains(t, output, "---@class MobScanResult2\n")
+	assert.Contains(t, output, "---@class MobScanResult22\n")
+	assert.Contains(t, output, "---@type MobScanResult22\nmob_scan_result2 = {}\n")
+}
+
 func indexOf(t *testing.T, haystack, needle string) int {
 	t.Helper()
 	for i := 0; i+len(needle) <= len(haystack); i++ {
