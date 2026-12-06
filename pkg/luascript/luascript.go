@@ -605,6 +605,7 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
 	bridge.readOnlyNewIndex = nil
+	bridge.resetHostCallPool()
 }
 
 func (bridge *valueBridge) hasPendingGlobal(name string) bool {
@@ -694,6 +695,7 @@ func (bridge *valueBridge) clear() {
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
 	bridge.readOnlyNewIndex = nil
+	bridge.resetHostCallPool()
 }
 
 func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.ProfileEntry, randomSeed uint64, err error) (EvalResult, error) {

@@ -305,9 +305,12 @@ func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuat
 func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, methodTable *rt.Table) *rt.GoFunction {
 	functionName := handleType.name + ".__index"
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-		var hostCall HostCall
+		var hostCall *HostCall
 		defer func() {
-			hostCall.internal.Invalidate()
+			if hostCall != nil {
+				bridge.releaseHostCall(hostCall)
+				hostCall = nil
+			}
 			if recovered := recover(); recovered != nil {
 				bridge.machine.CaptureUsage()
 				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
@@ -342,12 +345,10 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 			}
 			thread.RequireCPU(uint64(len(rawArgs)))
-			hostCall = HostCall{
-				internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-				receiver: receiver,
-			}
-			result, err := handleType.index(&hostCall, key)
-			hostCall.internal.Invalidate()
+			hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+			result, err := handleType.index(hostCall, key)
+			bridge.releaseHostCall(hostCall)
+			hostCall = nil
 			thread.CheckCanceledSync()
 			if err != nil {
 				bridge.recordHandleCallbackError(thread, continuation, err)
@@ -368,12 +369,10 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 			}
 			thread.RequireCPU(uint64(len(rawArgs)))
-			hostCall = HostCall{
-				internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-				receiver: receiver,
-			}
-			result, err := handleType.indexInt(&hostCall, intKey)
-			hostCall.internal.Invalidate()
+			hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+			result, err := handleType.indexInt(hostCall, intKey)
+			bridge.releaseHostCall(hostCall)
+			hostCall = nil
 			thread.CheckCanceledSync()
 			if err != nil {
 				bridge.recordHandleCallbackError(thread, continuation, err)
@@ -393,9 +392,12 @@ func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.Go
 	functionName := handleType.name + ".__len"
 	bridge.machine.Runtime().RequireBytes(len(functionName))
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-		var hostCall HostCall
+		var hostCall *HostCall
 		defer func() {
-			hostCall.internal.Invalidate()
+			if hostCall != nil {
+				bridge.releaseHostCall(hostCall)
+				hostCall = nil
+			}
 			if recovered := recover(); recovered != nil {
 				bridge.machine.CaptureUsage()
 				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
@@ -419,12 +421,10 @@ func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.Go
 			return nil, fmt.Errorf("expected %s handle", handleType.name)
 		}
 		thread.RequireCPU(1)
-		hostCall = HostCall{
-			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-			receiver: receiver,
-		}
-		length, err := handleType.len(&hostCall)
-		hostCall.internal.Invalidate()
+		hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+		length, err := handleType.len(hostCall)
+		bridge.releaseHostCall(hostCall)
+		hostCall = nil
 		thread.CheckCanceledSync()
 		if err != nil {
 			bridge.recordHandleCallbackError(thread, continuation, err)
@@ -455,9 +455,12 @@ func iterateReferenceLookupKey(runtimeValue rt.Value) (any, bool) {
 func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType, functionName string) *rt.GoFunction {
 	var yieldedKeys map[any]Value
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-		var hostCall HostCall
+		var hostCall *HostCall
 		defer func() {
-			hostCall.internal.Invalidate()
+			if hostCall != nil {
+				bridge.releaseHostCall(hostCall)
+				hostCall = nil
+			}
 			if recovered := recover(); recovered != nil {
 				bridge.machine.CaptureUsage()
 				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
@@ -516,12 +519,10 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType, fu
 				}
 			}
 		}
-		hostCall = HostCall{
-			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-			receiver: receiver,
-		}
-		nextKey, nextValue, err := handleType.iterate(&hostCall, previousKey)
-		hostCall.internal.Invalidate()
+		hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+		nextKey, nextValue, err := handleType.iterate(hostCall, previousKey)
+		bridge.releaseHostCall(hostCall)
+		hostCall = nil
 		thread.CheckCanceledSync()
 		if err != nil {
 			bridge.recordHandleCallbackError(thread, continuation, err)

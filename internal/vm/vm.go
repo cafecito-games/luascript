@@ -184,6 +184,7 @@ func (call *HostCall) Invalidate() {
 	call.machine = nil
 	call.generation = 0
 	call.ctx = nil
+	call.arguments = nil
 }
 
 // Context returns the context.Context associated with the active VM call,
