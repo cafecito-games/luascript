@@ -1098,6 +1098,12 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 							{Variadic: true, Type: "string", Optional: true, Nullable: true},
 						},
 					},
+					{
+						Name: "get_nullable_callback",
+						Returns: []luascript.SurfaceReturn{
+							{Type: "fun()", Nullable: true},
+						},
+					},
 				},
 			},
 		},
@@ -1110,6 +1116,7 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 					{Name: "tag", Type: "string", Optional: true},
 					{Name: "meta", Type: "table", Optional: true, Nullable: true},
 					{Name: "cb", Type: "fun(): string", Nullable: true},
+					{Name: "table_cb", Type: "fun(): {value: string | boolean}"},
 					{Variadic: true, Type: "integer", Optional: true, Nullable: true},
 				},
 			},
@@ -1135,6 +1142,7 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 	assert.Contains(t, output, "---@field set_optional_and_nullable_dedup fun(value?: string | nil)\n")
 	assert.Contains(t, output, "---@field set_empty_nullable fun(value: any | nil, ...: string | nil)\n")
 	assert.Contains(t, output, "---@field set_callback_and_optional_variadic fun(cb: (fun(): string) | nil, ...?: string | nil)\n")
+	assert.Contains(t, output, "---@field get_nullable_callback fun(): ((fun()) | nil)\n")
 
 	// Global function annotations mirror the same distinction.
 	assert.Contains(t, output, "---@param key string\n")
@@ -1142,8 +1150,9 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 	assert.Contains(t, output, "---@param tag? string\n")
 	assert.Contains(t, output, "---@param meta? table | nil\n")
 	assert.Contains(t, output, "---@param cb (fun(): string) | nil\n")
+	assert.Contains(t, output, "---@param table_cb fun(): {value: string | boolean}\n")
 	assert.Contains(t, output, "---@param ...? integer | nil\n")
-	assert.Contains(t, output, "function write(key, value, tag, meta, cb, ...) end\n")
+	assert.Contains(t, output, "function write(key, value, tag, meta, cb, table_cb, ...) end\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {

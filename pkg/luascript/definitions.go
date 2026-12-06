@@ -1054,7 +1054,11 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 
 	signature := fmt.Sprintf("fun(%s)", strings.Join(params, ", "))
 	if len(returnTypes) > 0 {
-		signature += ": " + strings.Join(returnTypes, ", ")
+		joinedReturns := strings.Join(returnTypes, ", ")
+		if strings.HasPrefix(returnTypes[0], "(") && !hasMatchingEnclosingDelimiters(joinedReturns, '(', ')') {
+			joinedReturns = "(" + joinedReturns + ")"
+		}
+		signature += ": " + joinedReturns
 	}
 	return signature, nil
 }
@@ -1470,6 +1474,7 @@ func splitTopLevel(text string, separator byte) []string {
 	angleDepth := 0
 	parenDepth := 0
 	bracketDepth := 0
+	braceDepth := 0
 	var quote byte
 	for index := 0; index < len(text); index++ {
 		ch := text[index]
@@ -1504,8 +1509,14 @@ func splitTopLevel(text string, separator byte) []string {
 			if bracketDepth > 0 {
 				bracketDepth--
 			}
+		case '{':
+			braceDepth++
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
 		default:
-			if ch == separator && angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+			if ch == separator && angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				parts = append(parts, text[start:index])
 				start = index + 1
 			}
