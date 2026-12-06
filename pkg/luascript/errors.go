@@ -38,6 +38,9 @@ var (
 	// ErrSuspendedClosed is returned when Resume is called on a Suspended handle that
 	// has already completed, failed, been discarded, or been invalidated by VM.Reset.
 	ErrSuspendedClosed = errors.New("luascript: suspended call is no longer active")
+	// ErrStaleHandle is returned when a VM-pooled handle created by VM.NewHandle is
+	// used after its call has ended, after VM.Reset, or with a different VM.
+	ErrStaleHandle = errors.New("luascript: handle is no longer valid")
 )
 
 // CompileError reports a syntax or compilation failure in Lua source code.

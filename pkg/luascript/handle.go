@@ -88,6 +88,15 @@ type handleMethod struct {
 type handleData struct {
 	handleType *HandleType
 	value      any
+	pool       *valueBridge
+	generation uint64
+}
+
+func (data *handleData) isStale(generation uint64) bool {
+	if data.pool == nil {
+		return false
+	}
+	return data.generation == 0 || data.generation != generation || data.generation != data.pool.handleGeneration
 }
 
 type runtimeHandlePayload struct {
@@ -162,6 +171,43 @@ func (handleType *HandleType) New(value any) Value {
 	}
 }
 
+// NewHandle wraps value as a KindHandle Value of handleType backed by this VM's
+// per-call handle pool. The returned Value is valid only for the current or next
+// call on this VM and is invalidated when the call completes, is discarded, or
+// VM.Reset is called. Using a retained handle after invalidation or on a
+// different VM fails with ErrStaleHandle.
+//
+// Returns Nil() if instance or handleType is nil.
+func (instance *VM) NewHandle(handleType *HandleType, value any) Value {
+	if instance == nil || instance.bridge == nil || handleType == nil {
+		return Nil()
+	}
+	return instance.bridge.newHandle(handleType, value)
+}
+
+func (bridge *valueBridge) newHandle(handleType *HandleType, value any) Value {
+	var data *handleData
+	if bridge.handlePoolUsed < len(bridge.handlePool) {
+		data = bridge.handlePool[bridge.handlePoolUsed]
+		bridge.handlePoolUsed++
+	} else {
+		data = &handleData{pool: bridge}
+		bridge.handlePool = append(bridge.handlePool, data)
+		bridge.handlePoolUsed = len(bridge.handlePool)
+	}
+	generation := bridge.handleGeneration
+	data.handleType = handleType
+	data.value = value
+	data.generation = generation
+	return Value{
+		kind:   KindHandle,
+		frozen: true,
+		scalar: generation,
+		text:   handleType.name,
+		ref:    data,
+	}
+}
+
 // Handle wraps value as an opaque KindHandle with an explicit method set.
 // For repeated instances of the same Go type (and cross-instance == identity),
 // prefer NewHandleType.
@@ -195,7 +241,7 @@ func (value Value) AsHandle() (HandleValue, bool) {
 		return HandleValue{}, false
 	}
 	data, _ := value.ref.(*handleData)
-	if data == nil || data.handleType == nil {
+	if data == nil || data.isStale(value.scalar) || data.handleType == nil {
 		return HandleValue{}, false
 	}
 	return HandleValue{
@@ -288,7 +334,7 @@ func (bridge *valueBridge) recordHandleCallbackError(thread *rt.Thread, continua
 func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuation *rt.GoCont, value Value) (rt.Value, error) {
 	converted, err := bridge.toRuntimeValue(value, 0, false)
 	if err != nil {
-		if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
+		if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue) || errors.Is(err, ErrStaleHandle)) && !isInsideProtectedCall(thread, continuation) {
 			bridge.machine.MarkPendingReturnError(err)
 		}
 		return rt.NilValue, err
@@ -617,9 +663,30 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 	return meta
 }
 
+func (bridge *valueBridge) acquireUserDataValue(runtimeInstance *rt.Runtime, payload runtimeHandlePayload, meta *rt.Table) rt.Value {
+	var userData *rt.UserData
+	if bridge.userDataPoolUsed < len(bridge.userDataPool) {
+		userData = bridge.userDataPool[bridge.userDataPoolUsed]
+		bridge.userDataPoolUsed++
+	} else {
+		userData = &rt.UserData{}
+		bridge.userDataPool = append(bridge.userDataPool, userData)
+		bridge.userDataPoolUsed = len(bridge.userDataPool)
+	}
+	return runtimeInstance.ReuseUserDataValue(userData, payload, meta)
+}
+
 func (bridge *valueBridge) handleToRuntimeValue(value Value) (rt.Value, error) {
 	data, _ := value.ref.(*handleData)
-	if data == nil || data.handleType == nil {
+	if data == nil {
+		return rt.NilValue, nil
+	}
+	if data.pool != nil {
+		if data.pool != bridge || data.isStale(value.scalar) {
+			return rt.NilValue, ErrStaleHandle
+		}
+	}
+	if data.handleType == nil {
 		return rt.NilValue, nil
 	}
 	comparable := isComparableHandleValue(data.value)
@@ -637,7 +704,7 @@ func (bridge *valueBridge) handleToRuntimeValue(value Value) (rt.Value, error) {
 
 	meta := bridge.handleMetatable(data.handleType)
 	runtimeInstance := bridge.machine.Runtime()
-	userDataValue := runtimeInstance.NewUserDataValue(runtimeHandlePayload{data: data}, meta)
+	userDataValue := bridge.acquireUserDataValue(runtimeInstance, runtimeHandlePayload{data: data}, meta)
 	userData := userDataValue.AsUserData()
 	if comparable {
 		if bridge.handleByValue == nil {

@@ -252,8 +252,9 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 	}, machineOptions...)
 
 	bridge := &valueBridge{
-		machine: machine,
-		strict:  strict,
+		machine:          machine,
+		strict:           strict,
+		handleGeneration: 1,
 	}
 	bridge.skipBaseFn = bridge.hasPendingGlobal
 	bridge.buildGlobalsFn = bridge.applyPendingGlobals
@@ -604,6 +605,10 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
+	for index := range bridge.userDataPoolUsed {
+		bridge.userDataPool[index].Clear()
+	}
+	bridge.userDataPoolUsed = 0
 	bridge.readOnlyNewIndex = nil
 }
 
@@ -668,6 +673,7 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	runtimeInstance.RequireArrSize(unsafe.Sizeof(Value{}), len(rawResults))
 	values := make([]Value, len(rawResults))
 	decoder := newValueDecoder(runtimeInstance, bridge.strict)
+	decoder.detachHandles = true
 	for index, rawVal := range rawResults {
 		converted, convErr := decoder.convert(rawVal, 0)
 		if convErr != nil {
@@ -693,6 +699,21 @@ func (bridge *valueBridge) clear() {
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
+	for index := range bridge.userDataPoolUsed {
+		bridge.userDataPool[index].Clear()
+	}
+	bridge.userDataPoolUsed = 0
+	for index := range bridge.handlePoolUsed {
+		data := bridge.handlePool[index]
+		data.handleType = nil
+		data.value = nil
+		data.generation = 0
+	}
+	bridge.handlePoolUsed = 0
+	bridge.handleGeneration++
+	if bridge.handleGeneration == 0 {
+		bridge.handleGeneration = 1
+	}
 	bridge.readOnlyNewIndex = nil
 }
 
@@ -701,7 +722,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.Pr
 	secondArgumentError := bridge.secondArgumentError
 	callbackErrors := bridge.callbackErrors
 	results := bridge.results
-	bridge.clear()
+	defer bridge.clear()
 
 	var profile []ProfileEntry
 	if len(profileEntries) > 0 {
@@ -829,6 +850,7 @@ func translateVMError(err error) error {
 		decodedValue := Nil()
 		if !runtimeErr.Value.IsNil() {
 			decoder := newValueDecoder(nil, false)
+			decoder.detachHandles = true
 			if converted, convErr := decoder.convert(runtimeErr.Value, 0); convErr == nil {
 				decodedValue = converted
 			}

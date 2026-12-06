@@ -33,6 +33,14 @@ func (d *UserData) SetMetatable(m *Table) {
 	d.meta = m
 }
 
+// Clear detaches d's value, metatable, and object ID so d can be reused without
+// pinning host references across calls.
+func (d *UserData) Clear() {
+	d.id = 0
+	d.value = nil
+	d.meta = nil
+}
+
 // NewUserDataValue creates a Value containing UserData and charges memory to r.
 func (r *Runtime) NewUserDataValue(iface any, meta *Table) Value {
 	r.RequireSize(unsafe.Sizeof(UserData{}))
@@ -41,6 +49,20 @@ func (r *Runtime) NewUserDataValue(iface any, meta *Table) Value {
 		value: iface,
 		meta:  meta,
 	})
+}
+
+// ReuseUserDataValue reinitializes userData with a fresh per-call object ID,
+// charges the same memory as NewUserDataValue, and returns it as a Value.
+// If userData is nil, a new UserData is allocated.
+func (r *Runtime) ReuseUserDataValue(userData *UserData, iface any, meta *Table) Value {
+	r.RequireSize(unsafe.Sizeof(UserData{}))
+	if userData == nil {
+		userData = &UserData{}
+	}
+	userData.id = r.nextID()
+	userData.value = iface
+	userData.meta = meta
+	return UserDataValue(userData)
 }
 
 // LightUserData wraps a comparable Go value for lightweight Lua storage.
