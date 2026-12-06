@@ -1001,6 +1001,34 @@ func TestRenderDefinitionsDottedReviewRegressions(t *testing.T) {
 	assert.Contains(t, output, `---@field ["blackboard.get"] fun(self: MyHost._3D): string`+"\n")
 	assert.Contains(t, output, "---@field get fun(key: string): integer\n")
 	assert.Contains(t, output, "---@class _3d\n")
+
+	// Scalar field with same prefix must not block a literal dotted live method in Functions.
+	scalarHandle, err := luascript.NewHandleType("Context", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"blackboard.get": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+		Index: func(*luascript.HostCall, string) (luascript.Value, error) { return luascript.Nil(), nil },
+	})
+	require.NoError(t, err)
+
+	scalarRendered, err := luascript.RenderDefinitions(luascript.HostSurface{
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: scalarHandle,
+				Fields:     []luascript.SurfaceField{{Name: "blackboard", Type: "string"}},
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "blackboard.get",
+						Returns: []luascript.SurfaceReturn{{Type: "boolean"}},
+					},
+				},
+			},
+		},
+	}, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	scalarOutput := string(scalarRendered)
+	assert.Contains(t, scalarOutput, "---@field blackboard string\n")
+	assert.Contains(t, scalarOutput, `---@field ["blackboard.get"] fun(): boolean`+"\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {

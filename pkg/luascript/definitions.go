@@ -385,7 +385,7 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 			}
 			if item.HandleType != nil {
 				if _, isRuntime := runtimeMethods[fn.Name]; isRuntime {
-					if _, hasRootField := fields[parts[0]]; !hasRootField {
+					if !hasRecordParentPath(fields, parts) {
 						if err := validateFunctionParamsAndReturns(fn); err != nil {
 							return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
 						}
@@ -579,6 +579,24 @@ func (renderer *definitionRenderer) registerFunctions(functions []SurfaceFunctio
 		}
 	}
 	return nil
+}
+
+func hasRecordParentPath(roots map[string]*recordNode, parts []string) bool {
+	if len(parts) < 2 {
+		return false
+	}
+	current, exists := roots[parts[0]]
+	if !exists || !current.canHostMethods() {
+		return false
+	}
+	for index := 1; index < len(parts)-1; index++ {
+		next, ok := current.children[parts[index]]
+		if !ok || !next.canHostMethods() {
+			return false
+		}
+		current = next
+	}
+	return true
 }
 
 func attachDottedFunction(roots map[string]*recordNode, parts []string, fn SurfaceFunction, rejectFirstKeyword bool) error {
