@@ -603,6 +603,7 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	clear(bridge.handleMetatables)
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
+	clear(bridge.convertedValues)
 	bridge.readOnlyNewIndex = nil
 }
 
@@ -691,6 +692,7 @@ func (bridge *valueBridge) clear() {
 	clear(bridge.handleMetatables)
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
+	clear(bridge.convertedValues)
 	bridge.readOnlyNewIndex = nil
 }
 

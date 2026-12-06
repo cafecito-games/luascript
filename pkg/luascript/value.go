@@ -474,6 +474,11 @@ func (value Value) AsList() ([]Value, bool) {
 	return slices.Clone(data.items), true
 }
 
+type conversionKey struct {
+	value  Value
+	frozen bool
+}
+
 type valueBridge struct {
 	machine             *vm.Machine
 	strict              bool
@@ -486,11 +491,19 @@ type valueBridge struct {
 	handleMetatables    map[*HandleType]*rt.Table
 	handleByValue       map[handleIdentityKey]*rt.UserData
 	handleByData        map[*handleData]*rt.UserData
+	convertedValues     map[conversionKey]rt.Value
 	readOnlyNewIndex    *rt.GoFunction
 	skipBaseFn          func(name string) bool
 	buildGlobalsFn      func(env *rt.Table) error
 	buildArgumentsFn    func(buffer []rt.Value) ([]rt.Value, error)
 	decodeResultsFn     func(rawResults []rt.Value) error
+}
+
+func (bridge *valueBridge) cacheConvertedValue(key conversionKey, runtimeValue rt.Value) {
+	if bridge.convertedValues == nil {
+		bridge.convertedValues = make(map[conversionKey]rt.Value)
+	}
+	bridge.convertedValues[key] = runtimeValue
 }
 
 func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bool) (rt.Value, error) {
@@ -511,7 +524,14 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		runtimeInstance.RequireBytes(len(value.text))
 		return rt.StringValue(value.text), nil
 	case KindTable:
-		if frozen, ok := value.ref.(*frozenTableData); ok {
+		isFrozen := value.frozen || forceFrozen
+		if isFrozen && value.ref != nil {
+			key := conversionKey{value: value, frozen: true}
+			if cached, ok := bridge.convertedValues[key]; ok {
+				return cached, nil
+			}
+		}
+		if frozen, ok := value.ref.(*frozenTableData); ok && frozen != nil {
 			if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(frozen.entries)) >= unusedCPU {
 				runtimeInstance.RequireCPU(unusedCPU)
 			}
@@ -529,9 +549,10 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 				runtimeInstance.SetTable(table, entry.key, runtimeVal)
 			}
 			table.Freeze()
-			return rt.TableValue(table), nil
+			result := rt.TableValue(table)
+			bridge.cacheConvertedValue(conversionKey{value: value, frozen: true}, result)
+			return result, nil
 		}
-		isFrozen := forceFrozen || value.frozen
 		var fields map[string]Value
 		if data, ok := value.ref.(*tableData); ok && data != nil {
 			fields = data.fields
@@ -569,9 +590,19 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		if isFrozen {
 			table.Freeze()
 		}
-		return rt.TableValue(table), nil
+		result := rt.TableValue(table)
+		if isFrozen && value.ref != nil {
+			bridge.cacheConvertedValue(conversionKey{value: value, frozen: true}, result)
+		}
+		return result, nil
 	case KindList:
-		isFrozen := forceFrozen || value.frozen
+		isFrozen := value.frozen || forceFrozen
+		if isFrozen && value.ref != nil {
+			key := conversionKey{value: value, frozen: true}
+			if cached, ok := bridge.convertedValues[key]; ok {
+				return cached, nil
+			}
+		}
 		var items []Value
 		if data, ok := value.ref.(*listData); ok && data != nil {
 			items = data.items
@@ -613,13 +644,23 @@ func (bridge *valueBridge) toRuntimeValue(value Value, depth int, forceFrozen bo
 		if isFrozen {
 			table.Freeze()
 		}
-		return rt.TableValue(table), nil
+		result := rt.TableValue(table)
+		if isFrozen && value.ref != nil {
+			bridge.cacheConvertedValue(conversionKey{value: value, frozen: true}, result)
+		}
+		return result, nil
 	case KindFunc:
 		data, _ := value.ref.(*funcData)
 		if data == nil || data.callback == nil {
 			return rt.NilValue, nil
 		}
-		return rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback)), nil
+		key := conversionKey{value: value, frozen: false}
+		if cached, ok := bridge.convertedValues[key]; ok {
+			return cached, nil
+		}
+		result := rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback))
+		bridge.cacheConvertedValue(key, result)
+		return result, nil
 	case KindHandle:
 		return bridge.handleToRuntimeValue(value)
 	case KindUnsupported:
