@@ -327,7 +327,10 @@ func TestDescribeSurfaceDottedHandleAndSelflessFunctions(t *testing.T) {
       "functions": [
         {
           "name": "emit",
-          "params": [{"name": "name", "type": "string"}],
+          "params": [
+            {"name": "name", "type": "string"},
+            {"name": "payload", "type": "string", "nullable": true}
+          ],
           "returns": [{"type": "bool"}]
         }
       ]
@@ -340,7 +343,7 @@ func TestDescribeSurfaceDottedHandleAndSelflessFunctions(t *testing.T) {
 	assert.Empty(t, res.stderr)
 	assert.Contains(t, res.stdout, "---@alias MyHost.Decision\n")
 	assert.Contains(t, res.stdout, "---@class MyHost.Context\n")
-	assert.Contains(t, res.stdout, "---@field emit fun(name: string): boolean\n")
+	assert.Contains(t, res.stdout, "---@field emit fun(name: string, payload: string | nil): boolean\n")
 	assert.NotContains(t, res.stdout, "Context = {}")
 }
 

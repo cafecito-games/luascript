@@ -91,11 +91,16 @@ type SurfaceFunction struct {
 }
 
 // SurfaceParam describes a single parameter of a host function or handle method.
+// Optional marks an argument that may be omitted at the call site (rendered as
+// `name?: T`). Nullable marks an argument that accepts nil (rendered with
+// `| nil`); when both Optional and Nullable are true, both `?` and `| nil` are
+// emitted.
 type SurfaceParam struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
 	Description string `json:"description,omitempty"`
 	Optional    bool   `json:"optional,omitempty"`
+	Nullable    bool   `json:"nullable,omitempty"`
 	Variadic    bool   `json:"variadic,omitempty"`
 }
 
@@ -847,17 +852,14 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 		var paramDecl []string
 		for _, param := range fn.params {
 			if param.Variadic {
-				paramType := renderer.mapType(param.Type, "", false)
-				if paramType == "" {
-					paramType = "any"
-				}
+				paramType := renderer.mapVariadicParamType(param.Type, param.Nullable)
 				fmt.Fprintf(&builder, "---@param ... %s", paramType)
 				writeInlineComment(&builder, param.Description)
 				builder.WriteByte('\n')
 				paramDecl = append(paramDecl, "...")
 				continue
 			}
-			paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+			paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
 			namePart := param.Name
 			if optional {
 				namePart += "?"
@@ -1030,14 +1032,11 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 	}
 	for _, param := range fn.params {
 		if param.Variadic {
-			paramType := renderer.mapType(param.Type, "", false)
-			if paramType == "" {
-				paramType = "any"
-			}
+			paramType := renderer.mapVariadicParamType(param.Type, param.Nullable)
 			params = append(params, fmt.Sprintf("...: %s", paramType))
 			continue
 		}
-		paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+		paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
 		if optional {
 			params = append(params, fmt.Sprintf("%s?: %s", param.Name, paramType))
 		} else {
@@ -1129,17 +1128,37 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 	return renderer.mapType(rawType, replaceTable, false), nil
 }
 
-func (renderer *definitionRenderer) mapParamType(rawType string, optional bool) (string, bool) {
-	if strings.TrimSpace(rawType) == "" {
+func (renderer *definitionRenderer) mapParamType(rawType string, optional, nullable bool) (string, bool) {
+	trimmed := strings.TrimSpace(rawType)
+	if trimmed == "" {
+		if nullable {
+			return "any | nil", optional
+		}
 		return "any", optional
 	}
-	members := renderer.expandUnionMembers(rawType, "")
-	hasNil := slices.Contains(members, "nil")
-	isOptional := optional || hasNil
-	if isOptional {
+	members := renderer.expandUnionMembers(trimmed, "")
+	if nullable && !slices.Contains(members, "nil") {
+		members = append(members, "nil")
+	}
+	if optional && !nullable {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | "), isOptional
+	return strings.Join(members, " | "), optional
+}
+
+func (renderer *definitionRenderer) mapVariadicParamType(rawType string, nullable bool) string {
+	trimmed := strings.TrimSpace(rawType)
+	if trimmed == "" {
+		if nullable {
+			return "any | nil"
+		}
+		return "any"
+	}
+	members := renderer.expandUnionMembers(trimmed, "")
+	if nullable && !slices.Contains(members, "nil") {
+		members = append(members, "nil")
+	}
+	return strings.Join(members, " | ")
 }
 
 func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, optional bool) (string, bool) {
