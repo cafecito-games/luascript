@@ -447,9 +447,7 @@ func iterateReferenceLookupKey(runtimeValue rt.Value) (any, bool) {
 
 func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *rt.GoFunction {
 	functionName := handleType.name + ".__pairs.next"
-	var lastLookupKey any
-	var lastHostKey Value
-	hasLastKey := false
+	var yieldedKeys map[any]Value
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall HostCall
 		defer func() {
@@ -479,9 +477,11 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 		thread.RequireCPU(1)
 		previousKey := Nil()
 		if len(rawArgs) >= 2 && !rawArgs[1].IsNil() {
-			if hasLastKey {
-				if lookupKey, ok := iterateReferenceLookupKey(rawArgs[1]); ok && lookupKey == lastLookupKey {
-					previousKey = lastHostKey
+			if len(yieldedKeys) > 0 {
+				if lookupKey, ok := iterateReferenceLookupKey(rawArgs[1]); ok {
+					if hostKey, found := yieldedKeys[lookupKey]; found {
+						previousKey = hostKey
+					}
 				}
 			}
 			if previousKey.IsNil() {
@@ -522,9 +522,6 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			return nil, err
 		}
 		if nextKey.IsNil() {
-			lastLookupKey = nil
-			lastHostKey = Value{}
-			hasLastKey = false
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
 		convertedKey, err := bridge.convertHandleReturnValue(thread, continuation, nextKey)
@@ -532,9 +529,6 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			return nil, err
 		}
 		if convertedKey.IsNil() {
-			lastLookupKey = nil
-			lastHostKey = Value{}
-			hasLastKey = false
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
 		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
@@ -542,13 +536,10 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			return nil, err
 		}
 		if lookupKey, ok := iterateReferenceLookupKey(convertedKey); ok {
-			lastLookupKey = lookupKey
-			lastHostKey = nextKey
-			hasLastKey = true
-		} else {
-			lastLookupKey = nil
-			lastHostKey = Value{}
-			hasLastKey = false
+			if yieldedKeys == nil {
+				yieldedKeys = make(map[any]Value)
+			}
+			yieldedKeys[lookupKey] = nextKey
 		}
 		return continuation.PushingNext(thread.Runtime, convertedKey, convertedValue), nil
 	})
