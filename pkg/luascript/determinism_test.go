@@ -1,6 +1,8 @@
 package luascript_test
 
 import (
+	"fmt"
+	"math"
 	"sync"
 	"testing"
 
@@ -284,5 +286,137 @@ func TestResumableDeterministicReplayMatchesUninterruptedRun(t *testing.T) {
 		assert.Equal(t, baselineResult.Values, result.Values, "values mismatch for slice budget %d", sliceBudget)
 		assert.Equal(t, baselineResult.Usage, result.Usage, "usage mismatch for slice budget %d", sliceBudget)
 		assert.Equal(t, baselineResult.RandomSeed, result.RandomSeed, "seed mismatch for slice budget %d", sliceBudget)
+	}
+}
+
+func TestRandomOutputConsistentForZeroAndNonzeroSeeds(t *testing.T) {
+	chunk, err := luascript.Compile("random_seq.lua", []byte(`
+		return function()
+			local parts = {}
+			for i = 1, 4 do
+				parts[#parts + 1] = string.format("%.17g", math.random())
+			end
+			for i = 1, 4 do
+				parts[#parts + 1] = tostring(math.random(0))
+			end
+			for i = 1, 4 do
+				parts[#parts + 1] = tostring(math.random(1, 1000))
+			end
+			return table.concat(parts, ",")
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	seeds := []uint64{0, 1, 42, 20261205, math.MaxUint64}
+	firstVM, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+	secondVM, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	seenOutputs := make(map[string]uint64, len(seeds))
+	for _, seed := range seeds {
+		require.NoError(t, firstVM.Reset(luascript.DefaultLimits()))
+		firstRes, callErr := firstVM.Call(chunk, luascript.CallOptions{RandomSeed: seed})
+		require.NoError(t, callErr)
+		firstOut, ok := firstRes.First().AsString()
+		require.True(t, ok)
+
+		// Each distinct seed produces a distinct sequence.
+		if priorSeed, duplicate := seenOutputs[firstOut]; duplicate {
+			t.Fatalf("seed %d produced same sequence as seed %d: %s", seed, priorSeed, firstOut)
+		}
+		seenOutputs[firstOut] = seed
+
+		// Independent VM replays identically for both zero and nonzero seeds.
+		secondRes, callErr := secondVM.Call(chunk, luascript.CallOptions{RandomSeed: seed})
+		require.NoError(t, callErr)
+		secondOut, ok := secondRes.First().AsString()
+		require.True(t, ok)
+		assert.Equal(t, firstOut, secondOut, "seed %d must replay identically across VMs", seed)
+		assert.Equal(t, firstRes.Usage, secondRes.Usage, "seed %d usage must match across VMs", seed)
+	}
+}
+
+func TestResetSequencesProduceIdenticalCallOutput(t *testing.T) {
+	polluteChunk, err := luascript.Compile("pollute_rng.lua", []byte(`
+		math.randomseed(777777, 888888)
+		for _ = 1, 20 do
+			math.random()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	drawChunk, err := luascript.Compile("draw_after_reset.lua", []byte(`
+		return function()
+			return math.random(0), math.random(1, 10000), math.random()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	limits := luascript.DefaultLimits()
+	for _, seed := range []uint64{0, 42, 99999} {
+		singleResetVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+		require.NoError(t, err)
+		_, err = singleResetVM.Eval(polluteChunk, luascript.CallOptions{RandomSeed: 12345})
+		require.NoError(t, err)
+		require.NoError(t, singleResetVM.Reset(limits))
+		singleRes, err := singleResetVM.Call(drawChunk, luascript.CallOptions{RandomSeed: seed})
+		require.NoError(t, err)
+
+		doubleResetVM, err := luascript.NewVM(luascript.VMOptions{Limits: limits})
+		require.NoError(t, err)
+		_, err = doubleResetVM.Eval(polluteChunk, luascript.CallOptions{RandomSeed: 12345})
+		require.NoError(t, err)
+		require.NoError(t, doubleResetVM.Reset(limits))
+		require.NoError(t, doubleResetVM.Reset(limits))
+		doubleRes, err := doubleResetVM.Call(drawChunk, luascript.CallOptions{RandomSeed: seed})
+		require.NoError(t, err)
+
+		assert.Equal(t, singleRes.Values, doubleRes.Values, "Reset->Reset->Call must match Reset->Call for seed %d", seed)
+		assert.Equal(t, singleRes.Usage, doubleRes.Usage, "Reset->Reset->Call usage must match Reset->Call for seed %d", seed)
+		assert.Equal(t, singleRes.RandomSeed, doubleRes.RandomSeed, "Reset->Reset->Call seed must match Reset->Call for seed %d", seed)
+	}
+}
+
+func TestFrozenTableKeyOrderAndNestedObjectIDsAcrossSizes(t *testing.T) {
+	chunk, err := luascript.Compile("frozen_order.lua", []byte(`
+		return function(tbl)
+			local parts = {}
+			for k, v in pairs(tbl) do
+				parts[#parts + 1] = k .. "=" .. tostring(v) .. ":" .. tostring(v.idx)
+			end
+			return table.concat(parts, ";")
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	for _, fieldCount := range []int{1, 16, 17, 64} {
+		t.Run(fmt.Sprintf("fields_%d", fieldCount), func(t *testing.T) {
+			fields := make(map[string]luascript.Value, fieldCount)
+			for index := range fieldCount {
+				key := fmt.Sprintf("field_%02d", fieldCount-1-index)
+				fields[key] = luascript.Table(map[string]luascript.Value{
+					"idx": luascript.Int(int64(index)),
+				})
+			}
+
+			instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+			require.NoError(t, err)
+
+			// Mutable Table sorts keys with slices.Sort; FrozenTable must produce
+			// the exact same key iteration order and nested table object IDs.
+			mutableRes, err := instance.Call(chunk, luascript.CallOptions{}, luascript.Table(fields))
+			require.NoError(t, err)
+			mutableOut, ok := mutableRes.First().AsString()
+			require.True(t, ok)
+
+			for range 10 {
+				frozenRes, callErr := instance.Call(chunk, luascript.CallOptions{}, luascript.FrozenTable(fields))
+				require.NoError(t, callErr)
+				frozenOut, ok := frozenRes.First().AsString()
+				require.True(t, ok)
+				assert.Equal(t, mutableOut, frozenOut, "FrozenTable key order and nested object IDs must match sorted Table")
+			}
+		})
 	}
 }

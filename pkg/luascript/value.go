@@ -1,6 +1,7 @@
 package luascript
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -208,6 +209,7 @@ func (call *HostCall) Renew() {
 type HostFunc func(call *HostCall) ([]Value, error)
 
 type frozenEntry struct {
+	name  string
 	key   rt.Value
 	value Value
 }
@@ -299,27 +301,21 @@ func FrozenTable(fields map[string]Value) Value {
 	if len(fields) == 0 {
 		return Value{kind: KindTable, frozen: true}
 	}
-	var keyBuffer [16]string
-	keys := keyBuffer[:0]
-	if len(fields) > len(keyBuffer) {
-		keys = make([]string, 0, len(fields))
-	}
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	entries := make([]frozenEntry, len(keys))
+	entries := make([]frozenEntry, 0, len(fields))
 	nonNilCount := 0
-	for index, key := range keys {
-		val := fields[key]
-		entries[index] = frozenEntry{
-			key:   rt.StringValue(key),
+	for name, val := range fields {
+		entries = append(entries, frozenEntry{
+			name:  name,
+			key:   rt.StringValue(name),
 			value: val,
-		}
+		})
 		if !val.marshalsAsNil() {
 			nonNilCount++
 		}
 	}
+	slices.SortFunc(entries, func(left, right frozenEntry) int {
+		return cmp.Compare(left.name, right.name)
+	})
 	return Value{
 		kind:   KindTable,
 		ref:    &frozenTableData{entries: entries, nonNilCount: nonNilCount},
@@ -450,7 +446,7 @@ func (value Value) AsTable() (map[string]Value, bool) {
 	case *frozenTableData:
 		copied := make(map[string]Value, len(data.entries))
 		for _, entry := range data.entries {
-			copied[entry.key.AsString()] = entry.value
+			copied[entry.name] = entry.value
 		}
 		return copied, true
 	case *tableData:
@@ -570,9 +566,7 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 					subtreeHeight = childHeight + 1
 				}
 				if !runtimeVal.IsNil() {
-					if keyLen, ok := entry.key.TryStringLen(); ok {
-						runtimeInstance.RequireBytes(keyLen)
-					}
+					runtimeInstance.RequireBytes(len(entry.name))
 				}
 				runtimeInstance.SetTable(table, entry.key, runtimeVal)
 			}

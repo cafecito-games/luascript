@@ -707,7 +707,6 @@ func (machine *Machine) discardSuspended() {
 	machine.clearPerCallState()
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
-	machine.runtime.SeedRandom(0, 0)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
 }
 
@@ -752,7 +751,6 @@ func (machine *Machine) Reset(limits Limits) {
 	machine.requireStack = machine.requireStack[:0]
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
-	machine.runtime.SeedRandom(0, 0)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
 }
 
@@ -896,9 +894,7 @@ func (machine *Machine) executeGuarded(
 
 	// Reset per-call state right before entering the metered call.
 	machine.Reset(machine.limits)
-	if randomSeed != 0 {
-		machine.runtime.SeedRandom(randomSeed, 0)
-	}
+	machine.runtime.SeedRandom(randomSeed, 0)
 	var stopAfter func() bool
 	if ctx != nil && ctx.Done() != nil {
 		flag := new(atomic.Bool)
@@ -1082,9 +1078,7 @@ func (machine *Machine) startResumable(
 	}
 
 	machine.Reset(machine.limits)
-	if randomSeed != 0 {
-		machine.runtime.SeedRandom(randomSeed, 0)
-	}
+	machine.runtime.SeedRandom(randomSeed, 0)
 	var stopAfter func() bool
 	if ctx != nil && ctx.Done() != nil {
 		flag := new(atomic.Bool)
