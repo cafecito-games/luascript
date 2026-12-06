@@ -686,6 +686,64 @@ func TestRenderDefinitionsRound2Regressions(t *testing.T) {
 	assert.NotContains(t, output, `\u00a0`)
 }
 
+func TestRenderDefinitionsRound3Regressions(t *testing.T) {
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"can":        func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"\u017fcan":  func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"get/status": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"get_status": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"\xff":       func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: mobHandle,
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name:    "can",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "a", Type: "bool"}}}},
+					},
+					{
+						Name:    "\u017fcan",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "b", Type: "bool"}}}},
+					},
+					{
+						Name:    "get/status",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "c", Type: "string"}}}},
+					},
+					{
+						Name:    "get_status",
+						Returns: []luascript.SurfaceReturn{{Fields: []luascript.SurfaceField{{Name: "d", Type: "string"}}}},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("round3.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	// Distinct methods produce distinct inferred return classes without collision.
+	assert.Contains(t, output, "---@class MobCanResult\n")
+	assert.Contains(t, output, "---@class MobScanResult\n")
+	assert.Contains(t, output, "---@class MobGetStatusResult\n")
+	assert.Contains(t, output, "---@class MobGetStatusResult2\n")
+
+	// Arbitrary raw byte method key "\xff" is preserved as \xff, not U+FFFD.
+	assert.Contains(t, output, `---@field ["\xff"] fun(self: Mob, ...: any): ...`+"\n")
+	assert.NotContains(t, output, `\u{fffd}`)
+}
+
 func indexOf(t *testing.T, haystack, needle string) int {
 	t.Helper()
 	for i := 0; i+len(needle) <= len(haystack); i++ {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // DefinitionsOptions configures LuaLS (---@meta) output emitted by RenderDefinitions.
@@ -210,6 +211,18 @@ func (renderer *definitionRenderer) claimTypeName(name, source string) error {
 	}
 	renderer.claimedName[name] = source
 	return nil
+}
+
+func (renderer *definitionRenderer) uniqueInferredTypeName(base string) string {
+	if _, exists := renderer.claimedName[base]; !exists {
+		return base
+	}
+	for suffix := 2; ; suffix++ {
+		candidate := base + strconv.Itoa(suffix)
+		if _, exists := renderer.claimedName[candidate]; !exists {
+			return candidate
+		}
+	}
 }
 
 func (renderer *definitionRenderer) registerEnums(enums []SurfaceEnum) error {
@@ -942,7 +955,8 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 	replaceTable := ""
 	if len(inlineFields) > 0 {
 		className := strings.TrimSpace(ret.ClassName)
-		if className == "" {
+		inferred := className == ""
+		if inferred {
 			suffix := "Result"
 			if isListElement {
 				suffix = "Item"
@@ -954,6 +968,7 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 			} else {
 				className = namePrefix + suffix
 			}
+			className = renderer.uniqueInferredTypeName(className)
 		}
 		if err := renderer.claimTypeName(className, "return "+namePrefix); err != nil {
 			return "", err
@@ -1447,19 +1462,18 @@ func toPascalCase(identifier string) string {
 	var builder strings.Builder
 	capitalizeNext := true
 	for _, r := range identifier {
-		isLetter := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
-		isDigit := r >= '0' && r <= '9'
+		candidate := r
+		if capitalizeNext {
+			candidate = unicode.ToUpper(r)
+		}
+		isLetter := (candidate >= 'A' && candidate <= 'Z') || (candidate >= 'a' && candidate <= 'z')
+		isDigit := candidate >= '0' && candidate <= '9'
 		if !isLetter && !isDigit {
 			capitalizeNext = true
 			continue
 		}
-		if capitalizeNext && isLetter {
-			builder.WriteRune(unicode.ToUpper(r))
-			capitalizeNext = false
-		} else {
-			builder.WriteRune(r)
-			capitalizeNext = false
-		}
+		builder.WriteRune(candidate)
+		capitalizeNext = false
 	}
 	return builder.String()
 }
@@ -1468,7 +1482,14 @@ func quoteLuaString(value string) string {
 	var builder strings.Builder
 	builder.Grow(len(value) + 2)
 	builder.WriteByte('"')
-	for _, r := range value {
+	for index := 0; index < len(value); {
+		r, width := utf8.DecodeRuneInString(value[index:])
+		if r == utf8.RuneError && width == 1 {
+			fmt.Fprintf(&builder, `\x%02x`, value[index])
+			index++
+			continue
+		}
+		index += width
 		switch r {
 		case '\\':
 			builder.WriteString(`\\`)
