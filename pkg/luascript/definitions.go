@@ -91,11 +91,16 @@ type SurfaceFunction struct {
 }
 
 // SurfaceParam describes a single parameter of a host function or handle method.
+// Optional marks an argument that may be omitted at the call site (rendered as
+// `name?: T`). Nullable marks an argument that accepts nil (rendered with
+// `| nil`); when both Optional and Nullable are true, both `?` and `| nil` are
+// emitted.
 type SurfaceParam struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
 	Description string `json:"description,omitempty"`
 	Optional    bool   `json:"optional,omitempty"`
+	Nullable    bool   `json:"nullable,omitempty"`
 	Variadic    bool   `json:"variadic,omitempty"`
 }
 
@@ -847,17 +852,18 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 		var paramDecl []string
 		for _, param := range fn.params {
 			if param.Variadic {
-				paramType := renderer.mapType(param.Type, "", false)
-				if paramType == "" {
-					paramType = "any"
+				paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
+				namePart := "..."
+				if optional {
+					namePart += "?"
 				}
-				fmt.Fprintf(&builder, "---@param ... %s", paramType)
+				fmt.Fprintf(&builder, "---@param %s %s", namePart, paramType)
 				writeInlineComment(&builder, param.Description)
 				builder.WriteByte('\n')
 				paramDecl = append(paramDecl, "...")
 				continue
 			}
-			paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+			paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
 			namePart := param.Name
 			if optional {
 				namePart += "?"
@@ -1030,14 +1036,15 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 	}
 	for _, param := range fn.params {
 		if param.Variadic {
-			paramType := renderer.mapType(param.Type, "", false)
-			if paramType == "" {
-				paramType = "any"
+			paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
+			if optional {
+				params = append(params, fmt.Sprintf("...?: %s", paramType))
+			} else {
+				params = append(params, fmt.Sprintf("...: %s", paramType))
 			}
-			params = append(params, fmt.Sprintf("...: %s", paramType))
 			continue
 		}
-		paramType, optional := renderer.mapParamType(param.Type, param.Optional)
+		paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
 		if optional {
 			params = append(params, fmt.Sprintf("%s?: %s", param.Name, paramType))
 		} else {
@@ -1047,7 +1054,11 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 
 	signature := fmt.Sprintf("fun(%s)", strings.Join(params, ", "))
 	if len(returnTypes) > 0 {
-		signature += ": " + strings.Join(returnTypes, ", ")
+		joinedReturns := strings.Join(returnTypes, ", ")
+		if strings.HasPrefix(returnTypes[0], "(") && !hasMatchingEnclosingDelimiters(joinedReturns, '(', ')') {
+			joinedReturns = "(" + joinedReturns + ")"
+		}
+		signature += ": " + joinedReturns
 	}
 	return signature, nil
 }
@@ -1129,17 +1140,22 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 	return renderer.mapType(rawType, replaceTable, false), nil
 }
 
-func (renderer *definitionRenderer) mapParamType(rawType string, optional bool) (string, bool) {
-	if strings.TrimSpace(rawType) == "" {
+func (renderer *definitionRenderer) mapParamType(rawType string, optional, nullable bool) (string, bool) {
+	trimmed := strings.TrimSpace(rawType)
+	if trimmed == "" {
+		if nullable {
+			return "any | nil", optional
+		}
 		return "any", optional
 	}
-	members := renderer.expandUnionMembers(rawType, "")
-	hasNil := slices.Contains(members, "nil")
-	isOptional := optional || hasNil
-	if isOptional {
+	members := renderer.expandUnionMembers(trimmed, "")
+	if nullable && !slices.Contains(members, "nil") {
+		members = append(members, "nil")
+	}
+	if optional && !nullable {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | "), isOptional
+	return joinUnionMembers(members), optional
 }
 
 func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, optional bool) (string, bool) {
@@ -1149,7 +1165,7 @@ func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, o
 	if isOptional {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | "), isOptional
+	return joinUnionMembers(members), isOptional
 }
 
 func (renderer *definitionRenderer) mapType(rawType, replaceTable string, dropNil bool) string {
@@ -1160,7 +1176,22 @@ func (renderer *definitionRenderer) mapType(rawType, replaceTable string, dropNi
 	if dropNil {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | ")
+	return joinUnionMembers(members)
+}
+
+func joinUnionMembers(members []string) string {
+	if len(members) <= 1 {
+		return strings.Join(members, " | ")
+	}
+	formatted := make([]string, len(members))
+	for index, member := range members {
+		if strings.HasPrefix(member, "fun(") {
+			formatted[index] = "(" + member + ")"
+		} else {
+			formatted[index] = member
+		}
+	}
+	return strings.Join(formatted, " | ")
 }
 
 func (renderer *definitionRenderer) expandUnionMembers(rawType, replaceTable string) []string {
@@ -1424,6 +1455,12 @@ func hasMatchingEnclosingDelimiters(text string, openChar, closeChar byte) bool 
 			quote = ch
 			continue
 		}
+		if ch == '[' {
+			if endIndex, ok := longStringClosingIndex(text, index); ok {
+				index = endIndex
+				continue
+			}
+		}
 		switch ch {
 		case openChar:
 			depth++
@@ -1443,6 +1480,7 @@ func splitTopLevel(text string, separator byte) []string {
 	angleDepth := 0
 	parenDepth := 0
 	bracketDepth := 0
+	braceDepth := 0
 	var quote byte
 	for index := 0; index < len(text); index++ {
 		ch := text[index]
@@ -1455,6 +1493,12 @@ func splitTopLevel(text string, separator byte) []string {
 				quote = 0
 			}
 			continue
+		}
+		if ch == '[' {
+			if endIndex, ok := longStringClosingIndex(text, index); ok {
+				index = endIndex
+				continue
+			}
 		}
 		switch ch {
 		case '"', '\'':
@@ -1477,8 +1521,14 @@ func splitTopLevel(text string, separator byte) []string {
 			if bracketDepth > 0 {
 				bracketDepth--
 			}
+		case '{':
+			braceDepth++
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
 		default:
-			if ch == separator && angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+			if ch == separator && angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				parts = append(parts, text[start:index])
 				start = index + 1
 			}
@@ -1486,6 +1536,34 @@ func splitTopLevel(text string, separator byte) []string {
 	}
 	parts = append(parts, text[start:])
 	return parts
+}
+
+func longStringClosingIndex(text string, start int) (int, bool) {
+	if start >= len(text) || text[start] != '[' {
+		return 0, false
+	}
+	if start > 0 && isASCIIIdentChar(text[start-1]) {
+		return 0, false
+	}
+	equals := 0
+	index := start + 1
+	for index < len(text) && text[index] == '=' {
+		equals++
+		index++
+	}
+	if index >= len(text) || text[index] != '[' {
+		return 0, false
+	}
+	closing := "]" + strings.Repeat("=", equals) + "]"
+	found := strings.Index(text[index+1:], closing)
+	if found < 0 {
+		return 0, false
+	}
+	return index + 1 + found + len(closing) - 1, true
+}
+
+func isASCIIIdentChar(ch byte) bool {
+	return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'
 }
 
 func isQuotedLiteral(text string) bool {

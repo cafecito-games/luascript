@@ -138,9 +138,9 @@ func TestRenderDefinitionsCoreSemantics(t *testing.T) {
 	assert.Less(t, customClassPos, blackboardClassPos, "nested class must be emitted before enclosing class")
 	assert.Less(t, itemsClassPos, blackboardClassPos, "inline list element class must be emitted before enclosing class")
 
-	// Method shadows same-named field, union deduplicated, optional/nullable ? drops | nil.
+	// Method shadows same-named field, union deduplicated, required nullable keeps | nil, optional drops redundant | nil.
 	assert.Contains(t, output, "---@field count integer\n")
-	assert.Contains(t, output, "---@field get fun(key: string, fallback?: integer): any\n")
+	assert.Contains(t, output, "---@field get fun(key: string, fallback: integer | nil): any\n")
 	assert.NotContains(t, output, "---@field get any\n")
 	assert.Contains(t, output, "---@field items BlackboardItemsItem[]\n")
 	assert.Contains(t, output, "---@field owner? Mob\n")
@@ -538,7 +538,7 @@ func TestRenderDefinitionsTypeMappingsAndOptions(t *testing.T) {
 
 	// Top-level function shadows top-level leaf field log.
 	assert.NotContains(t, output, "log = nil\n")
-	assert.Contains(t, output, "---@param level? string\n")
+	assert.Contains(t, output, "---@param level string | nil\n")
 	assert.Contains(t, output, "---@param only_nil? nil\n")
 	assert.Contains(t, output, "---@param ... any\n")
 	assert.Contains(t, output, "function log(level, only_nil, ...) end\n")
@@ -1029,6 +1029,149 @@ func TestRenderDefinitionsDottedReviewRegressions(t *testing.T) {
 	scalarOutput := string(scalarRendered)
 	assert.Contains(t, scalarOutput, "---@field blackboard string\n")
 	assert.Contains(t, scalarOutput, `---@field ["blackboard.get"] fun(): boolean`+"\n")
+}
+
+func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
+	surface := luascript.HostSurface{
+		Handles: []luascript.SurfaceHandle{
+			{
+				Name:      "State",
+				ClassName: "BT.State",
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name: "set_union",
+						Params: []luascript.SurfaceParam{
+							{Name: "key", Type: "string"},
+							{Name: "value", Type: "boolean|integer|number|string|nil"},
+						},
+						Returns: []luascript.SurfaceReturn{{Type: "bool"}},
+					},
+					{
+						Name: "set_flag",
+						Params: []luascript.SurfaceParam{
+							{Name: "key", Type: "string"},
+							{Name: "value", Type: "boolean|integer|number|string", Nullable: true},
+						},
+						Returns: []luascript.SurfaceReturn{{Type: "bool"}},
+					},
+					{
+						Name: "set_prefix_nil",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Type: "nil | string"},
+						},
+					},
+					{
+						Name: "set_optional",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Type: "string", Optional: true},
+						},
+					},
+					{
+						Name: "set_optional_union",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Type: "string | nil", Optional: true},
+						},
+					},
+					{
+						Name: "set_optional_and_nullable",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Type: "string", Optional: true, Nullable: true},
+						},
+					},
+					{
+						Name: "set_optional_and_nullable_dedup",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Type: "string | nil", Optional: true, Nullable: true},
+						},
+					},
+					{
+						Name: "set_empty_nullable",
+						Params: []luascript.SurfaceParam{
+							{Name: "value", Nullable: true},
+							{Variadic: true, Type: "string", Nullable: true},
+						},
+					},
+					{
+						Name: "set_callback_and_optional_variadic",
+						Params: []luascript.SurfaceParam{
+							{Name: "cb", Type: "fun(): string", Nullable: true},
+							{Variadic: true, Type: "string", Optional: true, Nullable: true},
+						},
+					},
+					{
+						Name: "get_nullable_callback",
+						Returns: []luascript.SurfaceReturn{
+							{Type: "fun()", Nullable: true},
+						},
+					},
+				},
+			},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{
+				Name: "write",
+				Params: []luascript.SurfaceParam{
+					{Name: "key", Type: "string"},
+					{Name: "value", Type: "boolean | integer | string", Nullable: true},
+					{Name: "tag", Type: "string", Optional: true},
+					{Name: "meta", Type: "table", Optional: true, Nullable: true},
+					{Name: "cb", Type: "fun(): string", Nullable: true},
+					{Name: "table_cb", Type: "fun(): {value: string | boolean}"},
+					{Variadic: true, Type: "integer", Optional: true, Nullable: true},
+				},
+			},
+		},
+		Fields: []luascript.SurfaceField{
+			{
+				Name:   "settings",
+				Type:   "[[{]] | table",
+				Fields: []luascript.SurfaceField{{Name: "value", Type: "string"}},
+			},
+			{
+				Name:   "indexed",
+				Type:   "map[[2]int]string | table",
+				Fields: []luascript.SurfaceField{{Name: "value", Type: "string"}},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("nullable_params.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	// Handle functions: nullable renders | nil without ?, optional renders ?, both compose.
+	assert.Contains(t, output, "---@field set_union fun(key: string, value: boolean | integer | number | string | nil): boolean\n")
+	assert.Contains(t, output, "---@field set_flag fun(key: string, value: boolean | integer | number | string | nil): boolean\n")
+	assert.Contains(t, output, "---@field set_prefix_nil fun(value: nil | string)\n")
+	assert.Contains(t, output, "---@field set_optional fun(value?: string)\n")
+	assert.Contains(t, output, "---@field set_optional_union fun(value?: string)\n")
+	assert.Contains(t, output, "---@field set_optional_and_nullable fun(value?: string | nil)\n")
+	assert.Contains(t, output, "---@field set_optional_and_nullable_dedup fun(value?: string | nil)\n")
+	assert.Contains(t, output, "---@field set_empty_nullable fun(value: any | nil, ...: string | nil)\n")
+	assert.Contains(t, output, "---@field set_callback_and_optional_variadic fun(cb: (fun(): string) | nil, ...?: string | nil)\n")
+	assert.Contains(t, output, "---@field get_nullable_callback fun(): ((fun()) | nil)\n")
+
+	// Global function annotations mirror the same distinction.
+	assert.Contains(t, output, "---@param key string\n")
+	assert.Contains(t, output, "---@param value boolean | integer | string | nil\n")
+	assert.Contains(t, output, "---@param tag? string\n")
+	assert.Contains(t, output, "---@param meta? table | nil\n")
+	assert.Contains(t, output, "---@param cb (fun(): string) | nil\n")
+	assert.Contains(t, output, "---@param table_cb fun(): {value: string | boolean}\n")
+	assert.Contains(t, output, "---@param ...? integer | nil\n")
+	assert.Contains(t, output, "function write(key, value, tag, meta, cb, table_cb, ...) end\n")
+
+	// Brace inside Lua long string literal does not suppress top-level union separator,
+	// and Go map with array key is not mistaken for a Lua long string literal.
+	assert.Contains(t, output, "---@class Settings\n")
+	assert.Contains(t, output, "---@type [[{]] | Settings\n")
+	assert.Contains(t, output, "---@class Indexed\n")
+	assert.Contains(t, output, "---@type table<[2]int, string> | Indexed\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {
