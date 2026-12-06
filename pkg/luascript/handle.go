@@ -16,8 +16,11 @@ import (
 var (
 	metatableIndexKey     = rt.StringValue("__index")
 	metatableNewIndexKey  = rt.StringValue("__newindex")
+	metatableLenKey       = rt.StringValue("__len")
+	metatablePairsKey     = rt.StringValue("__pairs")
 	metatableProtectedKey = rt.StringValue("__metatable")
 	errReadOnlyHandle     = errors.New("attempt to modify a read-only handle")
+	errNegativeHandleLen  = errors.New("handle length must not be negative")
 )
 
 // HandleIndexFunc resolves a string field read (handle.field or handle["field"])
@@ -26,26 +29,55 @@ var (
 // call.Receiver() or call.ArgHandle(0, typeName).
 type HandleIndexFunc func(call *HostCall, field string) (Value, error)
 
-// HandleTypeOptions configures the methods and optional lazy field resolver for
-// a HandleType.
+// HandleIndexIntFunc resolves an integer key read (handle[1] or handle[1.0]) on
+// a KindHandle value on demand. Returning Nil() (or a zero Value) with a nil
+// error yields Lua nil. Access the receiver's underlying Go value via
+// call.Receiver() or call.ArgHandle(0, typeName).
+type HandleIndexIntFunc func(call *HostCall, index int64) (Value, error)
+
+// HandleLenFunc computes the length returned by Lua's # operator for a
+// KindHandle value. Returning a negative length raises a Lua error. Access the
+// receiver's underlying Go value via call.Receiver() or call.ArgHandle(0, typeName).
+type HandleLenFunc func(call *HostCall) (int64, error)
+
+// HandleIterateFunc advances Lua's pairs() iteration for a KindHandle value.
+// On the first step previousKey is Nil(); on each subsequent step previousKey
+// is the key returned by the previous step. Returning a nil key (Nil() or zero
+// Value) with a nil error terminates iteration.
 //
-// When both Methods and Index are provided, Methods take precedence so a field
-// cannot shadow a method of the same name. When Index is nil, __index points
-// directly at the frozen method table with no Go callback indirection.
+// Implementations must yield keys in a deterministic order (for example, by
+// sorting map keys) so repeated iterations and replay produce identical results.
+type HandleIterateFunc func(call *HostCall, previousKey Value) (Value, Value, error)
+
+// HandleTypeOptions configures the methods and optional lazy field, integer
+// indexing, length, and iteration callbacks for a HandleType.
 //
-// Lazy handles cannot be iterated with pairs() or measured with the # operator.
+// When Methods are provided alongside Index or IndexInt, Methods always take
+// precedence so a field cannot shadow a method of the same name. When both
+// Index and IndexInt are nil, __index points directly at the frozen method
+// table with no Go callback indirection.
+//
+// When Iterate is provided, implementations must yield keys in deterministic
+// order so repeated iterations and replay behave identically.
 type HandleTypeOptions struct {
-	Methods map[string]HostFunc
-	Index   HandleIndexFunc
+	Methods  map[string]HostFunc
+	Index    HandleIndexFunc
+	IndexInt HandleIndexIntFunc
+	Len      HandleLenFunc
+	Iterate  HandleIterateFunc
 }
 
 // HandleType defines an opaque host object type with a fixed, read-only method
-// set and optional lazy field lookup. A HandleType is immutable after creation
-// and safe to share across VMs and goroutines.
+// set and optional lazy field, integer index, length, and iteration callbacks.
+// A HandleType is immutable after creation and safe to share across VMs and
+// goroutines.
 type HandleType struct {
-	name    string
-	methods []handleMethod
-	index   HandleIndexFunc
+	name     string
+	methods  []handleMethod
+	index    HandleIndexFunc
+	indexInt HandleIndexIntFunc
+	len      HandleLenFunc
+	iterate  HandleIterateFunc
 }
 
 type handleMethod struct {
@@ -97,9 +129,12 @@ func NewHandleType(name string, options HandleTypeOptions) (*HandleType, error) 
 		return cmp.Compare(left.name, right.name)
 	})
 	return &HandleType{
-		name:    name,
-		methods: sorted,
-		index:   options.Index,
+		name:     name,
+		methods:  sorted,
+		index:    options.Index,
+		indexInt: options.IndexInt,
+		len:      options.Len,
+		iterate:  options.Iterate,
 	}, nil
 }
 
@@ -230,6 +265,37 @@ func (bridge *valueBridge) buildHandleMethodTable(handleType *HandleType) *rt.Ta
 	return methodTable
 }
 
+func extractHandleReceiver(rawValue rt.Value, expectedType *HandleType) (*handleData, bool) {
+	userData, isUserData := rawValue.TryUserData()
+	if !isUserData {
+		return nil, false
+	}
+	payload, ok := userData.Value().(runtimeHandlePayload)
+	if !ok || payload.data == nil || payload.data.handleType != expectedType {
+		return nil, false
+	}
+	return payload.data, true
+}
+
+func (bridge *valueBridge) recordHandleCallbackError(thread *rt.Thread, continuation *rt.GoCont, err error) {
+	thread.RequireMem(uint64(unsafe.Sizeof(err)))
+	bridge.callbackErrors = append(bridge.callbackErrors, err)
+	if !isInsideProtectedCall(thread, continuation) {
+		bridge.machine.MarkPendingReturnError(err)
+	}
+}
+
+func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuation *rt.GoCont, value Value) (rt.Value, error) {
+	converted, err := bridge.toRuntimeValue(value, 0, false)
+	if err != nil {
+		if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
+			bridge.machine.MarkPendingReturnError(err)
+		}
+		return rt.NilValue, err
+	}
+	return converted, nil
+}
+
 func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, methodTable *rt.Table) *rt.GoFunction {
 	functionName := handleType.name + ".__index"
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
@@ -256,47 +322,210 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 		}
 		rawSelf := rawArgs[0]
 		rawKey := rawArgs[1]
-		key, isString := rawKey.TryString()
-		if !isString {
-			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-		}
-		if methodTable != nil {
-			if methodValue := thread.TableGet(methodTable, rawKey); !methodValue.IsNil() {
-				return continuation.PushingNext1(thread.Runtime, methodValue), nil
+		if key, isString := rawKey.TryString(); isString {
+			if methodTable != nil {
+				if methodValue := thread.TableGet(methodTable, rawKey); !methodValue.IsNil() {
+					return continuation.PushingNext1(thread.Runtime, methodValue), nil
+				}
 			}
+			if handleType.index == nil {
+				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+			}
+			receiver, ok := extractHandleReceiver(rawSelf, handleType)
+			if !ok {
+				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+			}
+			thread.RequireCPU(uint64(len(rawArgs)))
+			hostCall = HostCall{
+				internal: bridge.machine.NewHostCall(thread.Runtime, nil),
+				receiver: receiver,
+			}
+			result, err := handleType.index(&hostCall, key)
+			hostCall.internal.Invalidate()
+			thread.CheckCanceledSync()
+			if err != nil {
+				bridge.recordHandleCallbackError(thread, continuation, err)
+				return nil, err
+			}
+			converted, err := bridge.convertHandleReturnValue(thread, continuation, result)
+			if err != nil {
+				return nil, err
+			}
+			return continuation.PushingNext1(thread.Runtime, converted), nil
 		}
-		userData, isUserData := rawSelf.TryUserData()
-		if !isUserData {
-			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		if intKey, isInt := rt.ToIntNoString(rawKey); isInt {
+			if handleType.indexInt == nil {
+				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+			}
+			receiver, ok := extractHandleReceiver(rawSelf, handleType)
+			if !ok {
+				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+			}
+			thread.RequireCPU(uint64(len(rawArgs)))
+			hostCall = HostCall{
+				internal: bridge.machine.NewHostCall(thread.Runtime, nil),
+				receiver: receiver,
+			}
+			result, err := handleType.indexInt(&hostCall, intKey)
+			hostCall.internal.Invalidate()
+			thread.CheckCanceledSync()
+			if err != nil {
+				bridge.recordHandleCallbackError(thread, continuation, err)
+				return nil, err
+			}
+			converted, err := bridge.convertHandleReturnValue(thread, continuation, result)
+			if err != nil {
+				return nil, err
+			}
+			return continuation.PushingNext1(thread.Runtime, converted), nil
 		}
-		payload, ok := userData.Value().(runtimeHandlePayload)
-		if !ok || payload.data == nil || payload.data.handleType != handleType {
-			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+	})
+}
+
+func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.GoFunction {
+	functionName := handleType.name + ".__len"
+	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		var hostCall HostCall
+		defer func() {
+			hostCall.internal.Invalidate()
+			if recovered := recover(); recovered != nil {
+				bridge.machine.CaptureUsage()
+				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+					panic(recovered)
+				}
+				if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+					panic(recovered)
+				}
+				panic(&vm.PanicError{
+					Value: recovered,
+					Stack: debug.Stack(),
+				})
+			}
+		}()
+		rawArgs := continuation.Etc()
+		if len(rawArgs) < 1 {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
 		}
-		thread.RequireCPU(uint64(len(rawArgs)))
+		receiver, ok := extractHandleReceiver(rawArgs[0], handleType)
+		if !ok {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
+		}
+		thread.RequireCPU(1)
 		hostCall = HostCall{
 			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-			receiver: payload.data,
+			receiver: receiver,
 		}
-		result, err := handleType.index(&hostCall, key)
+		length, err := handleType.len(&hostCall)
 		hostCall.internal.Invalidate()
 		thread.CheckCanceledSync()
 		if err != nil {
-			thread.RequireMem(uint64(unsafe.Sizeof(err)))
-			bridge.callbackErrors = append(bridge.callbackErrors, err)
-			if !isInsideProtectedCall(thread, continuation) {
-				bridge.machine.MarkPendingReturnError(err)
-			}
+			bridge.recordHandleCallbackError(thread, continuation, err)
 			return nil, err
 		}
-		converted, err := bridge.toRuntimeValue(result, 0, false)
+		if length < 0 {
+			return nil, errNegativeHandleLen
+		}
+		return continuation.PushingNext1(thread.Runtime, rt.IntValue(length)), nil
+	})
+}
+
+func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *rt.GoFunction {
+	functionName := handleType.name + ".__pairs.next"
+	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		var hostCall HostCall
+		defer func() {
+			hostCall.internal.Invalidate()
+			if recovered := recover(); recovered != nil {
+				bridge.machine.CaptureUsage()
+				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+					panic(recovered)
+				}
+				if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+					panic(recovered)
+				}
+				panic(&vm.PanicError{
+					Value: recovered,
+					Stack: debug.Stack(),
+				})
+			}
+		}()
+		rawArgs := continuation.Etc()
+		if len(rawArgs) < 1 {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
+		}
+		receiver, ok := extractHandleReceiver(rawArgs[0], handleType)
+		if !ok {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
+		}
+		thread.RequireCPU(1)
+		previousKey := Nil()
+		if len(rawArgs) >= 2 && !rawArgs[1].IsNil() {
+			decoder := newValueDecoder(thread.Runtime, bridge.strict)
+			var err error
+			previousKey, err = decoder.convert(rawArgs[1], 0)
+			if err != nil {
+				if bridge.strict {
+					caught := isInsideProtectedCall(thread, continuation)
+					argErr := &HostArgumentError{
+						Function: functionName,
+						Index:    2,
+						Err:      err,
+						Caught:   caught,
+					}
+					if bridge.argumentError == nil {
+						bridge.argumentError = argErr
+						if !caught {
+							bridge.machine.MarkPendingArgError()
+						}
+					} else if bridge.secondArgumentError == nil {
+						bridge.secondArgumentError = argErr
+					}
+				}
+				return nil, err
+			}
+		}
+		hostCall = HostCall{
+			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
+			receiver: receiver,
+		}
+		nextKey, nextValue, err := handleType.iterate(&hostCall, previousKey)
+		hostCall.internal.Invalidate()
+		thread.CheckCanceledSync()
 		if err != nil {
-			if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue)) && !isInsideProtectedCall(thread, continuation) {
-				bridge.machine.MarkPendingReturnError(err)
-			}
+			bridge.recordHandleCallbackError(thread, continuation, err)
 			return nil, err
 		}
-		return continuation.PushingNext1(thread.Runtime, converted), nil
+		if nextKey.IsNil() {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		convertedKey, err := bridge.convertHandleReturnValue(thread, continuation, nextKey)
+		if err != nil {
+			return nil, err
+		}
+		if convertedKey.IsNil() {
+			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
+		}
+		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
+		if err != nil {
+			return nil, err
+		}
+		return continuation.PushingNext(thread.Runtime, convertedKey, convertedValue), nil
+	})
+}
+
+func (bridge *valueBridge) newHandlePairsGoFunction(handleType *HandleType) *rt.GoFunction {
+	functionName := handleType.name + ".__pairs"
+	iteratorFunc := bridge.newHandleIterateGoFunction(handleType)
+	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
+		rawArgs := continuation.Etc()
+		if len(rawArgs) < 1 {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
+		}
+		if _, ok := extractHandleReceiver(rawArgs[0], handleType); !ok {
+			return nil, fmt.Errorf("expected %s handle", handleType.name)
+		}
+		return continuation.PushingNext(thread.Runtime, rt.FunctionValue(iteratorFunc), rawArgs[0], rt.NilValue), nil
 	})
 }
 
@@ -308,12 +537,19 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 	}
 	runtimeInstance := bridge.machine.Runtime()
 
-	meta := runtimeInstance.NewTableWithCapacity(0, 4)
+	metaCapacity := 4
+	if handleType.len != nil {
+		metaCapacity++
+	}
+	if handleType.iterate != nil {
+		metaCapacity++
+	}
+	meta := runtimeInstance.NewTableWithCapacity(0, metaCapacity)
 	typeNameValue := rt.StringValue(handleType.name)
 	runtimeInstance.RequireBytes(len(handleType.name))
 	runtimeInstance.SetTable(meta, metatableNameKey, typeNameValue)
 	runtimeInstance.SetTable(meta, metatableProtectedKey, typeNameValue)
-	if handleType.index == nil {
+	if handleType.index == nil && handleType.indexInt == nil {
 		methodTable := bridge.buildHandleMethodTable(handleType)
 		runtimeInstance.SetTable(meta, metatableIndexKey, rt.TableValue(methodTable))
 	} else {
@@ -325,6 +561,14 @@ func (bridge *valueBridge) handleMetatable(handleType *HandleType) *rt.Table {
 		runtimeInstance.SetTable(meta, metatableIndexKey, rt.FunctionValue(indexFunc))
 	}
 	runtimeInstance.SetTable(meta, metatableNewIndexKey, rt.FunctionValue(bridge.readOnlyNewIndexFunc()))
+	if handleType.len != nil {
+		lenFunc := bridge.newHandleLenGoFunction(handleType)
+		runtimeInstance.SetTable(meta, metatableLenKey, rt.FunctionValue(lenFunc))
+	}
+	if handleType.iterate != nil {
+		pairsFunc := bridge.newHandlePairsGoFunction(handleType)
+		runtimeInstance.SetTable(meta, metatablePairsKey, rt.FunctionValue(pairsFunc))
+	}
 	meta.Freeze()
 
 	if bridge.handleMetatables == nil {
