@@ -13,9 +13,22 @@ const (
 	randomSeedSpreadRounds = 16
 )
 
+// zeroSeedRandomState is the xoshiro256** state after seeding with (0, 0) and
+// discarding randomSeedSpreadRounds outputs.
+var zeroSeedRandomState = [4]uint64{
+	0xc4e5dc5a2a80f13a,
+	0xca305206fdc9963b,
+	0x8dafad280965941a,
+	0x673b6126b21db35c,
+}
+
 // SeedRandom initializes the runtime's xoshiro256** PRNG using Lua 5.5's
 // two-component seeding algorithm.
 func (r *Runtime) SeedRandom(first, second uint64) {
+	if first == 0 && second == 0 {
+		r.randomState = zeroSeedRandomState
+		return
+	}
 	r.randomState[0] = first
 	r.randomState[1] = 0xff
 	r.randomState[2] = second
