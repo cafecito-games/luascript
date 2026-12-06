@@ -499,9 +499,23 @@ type valueBridge struct {
 	decodeResultsFn     func(rawResults []rt.Value) error
 }
 
+const (
+	conversionCacheEntryBytes = uint64(unsafe.Sizeof(Value{}) + unsafe.Sizeof(cachedRuntimeValue{}))
+	iterateKeyEntryBytes      = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
+)
+
 func (bridge *valueBridge) cacheConvertedValue(key Value, runtimeValue rt.Value, subtreeHeight int) {
-	if bridge.convertedValues == nil {
-		bridge.convertedValues = make(map[Value]cachedRuntimeValue)
+	runtimeInstance := bridge.machine.Runtime()
+	if len(bridge.convertedValues) == 0 {
+		if runtimeInstance != nil {
+			runtimeInstance.RequireMem(decodedTableHeaderBytes)
+		}
+		if bridge.convertedValues == nil {
+			bridge.convertedValues = make(map[Value]cachedRuntimeValue)
+		}
+	}
+	if _, exists := bridge.convertedValues[key]; !exists && runtimeInstance != nil {
+		runtimeInstance.RequireMem(conversionCacheEntryBytes)
 	}
 	bridge.convertedValues[key] = cachedRuntimeValue{
 		value:         runtimeValue,
