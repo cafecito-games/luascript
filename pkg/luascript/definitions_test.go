@@ -330,16 +330,76 @@ func TestRenderDefinitionsFailClosed(t *testing.T) {
 			wantErr: "cannot specify both",
 		},
 		{
-			name: "shadow_structured_global_field",
+			name: "shadow_global_hosting_dotted_function_parent_first",
 			surface: luascript.HostSurface{
 				Fields: []luascript.SurfaceField{
-					{Name: "ctx", Fields: []luascript.SurfaceField{{Name: "id", Type: "string"}}},
+					{Name: "ctx", Type: "table"},
 				},
 				Functions: []luascript.SurfaceFunction{
 					{Name: "ctx"},
+					{Name: "ctx.get"},
 				},
 			},
-			wantErr: "cannot shadow structured",
+			wantErr: "hosts nested functions",
+		},
+		{
+			name: "shadow_global_hosting_dotted_function_child_first",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "ctx", Type: "table"},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{Name: "ctx.get"},
+					{Name: "ctx"},
+				},
+			},
+			wantErr: "hosts nested functions",
+		},
+		{
+			name: "shadow_nested_field_hosting_dotted_function",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "a", Fields: []luascript.SurfaceField{{Name: "b", Type: "table"}}},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{Name: "a.b"},
+					{Name: "a.b.c"},
+				},
+			},
+			wantErr: "hosts nested functions",
+		},
+		{
+			name: "multiline_field_type",
+			surface: luascript.HostSurface{
+				Fields: []luascript.SurfaceField{
+					{Name: "cb", Type: "fun(\n): integer"},
+				},
+			},
+			wantErr: "must not contain newlines",
+		},
+		{
+			name: "multiline_param_type",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:   "f",
+						Params: []luascript.SurfaceParam{{Name: "x", Type: "string\nfoo"}},
+					},
+				},
+			},
+			wantErr: "must not contain newlines",
+		},
+		{
+			name: "multiline_return_type",
+			surface: luascript.HostSurface{
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "f",
+						Returns: []luascript.SurfaceReturn{{Type: "string\r\nfoo"}},
+					},
+				},
+			},
+			wantErr: "must not contain newlines",
 		},
 		{
 			name: "variadic_not_last",
@@ -489,6 +549,74 @@ func TestRenderDefinitionsTypeMappingsAndOptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, empty)
+}
+
+func TestRenderDefinitionsReviewRegressions(t *testing.T) {
+	// Live handle method shadows structured field, and non-identifier method key uses bracket syntax.
+	mobHandle, err := luascript.NewHandleType("Mob", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"stats":      func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+			"get status": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+		Index: func(*luascript.HostCall, string) (luascript.Value, error) { return luascript.Nil(), nil },
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "Observed", Values: []string{"ok"}},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: mobHandle,
+				Fields: []luascript.SurfaceField{
+					{
+						Name:   "stats",
+						Fields: []luascript.SurfaceField{{Name: "hp", Type: "int32"}},
+					},
+				},
+			},
+		},
+		Fields: []luascript.SurfaceField{
+			{Name: "callbacks", Type: "list<fun(): string>"},
+		},
+		Functions: []luascript.SurfaceFunction{
+			{
+				Name: "observe",
+				Returns: []luascript.SurfaceReturn{
+					{
+						ClassName: "Observed",
+						Fields:    []luascript.SurfaceField{{Name: "id", Type: "string"}},
+					},
+				},
+			},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{
+		ClassPrefix: "Host",
+	})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("regressions.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	// Enum is prefixed to HostObserved while explicit return class Observed is referenced verbatim.
+	assert.Contains(t, output, "---@alias HostObserved\n")
+	assert.Contains(t, output, "---@class Observed\n")
+	assert.Contains(t, output, "---@return Observed\n")
+	assert.NotContains(t, output, "---@return HostObserved\n")
+
+	// Live handle method shadows structured field stats and quotes non-identifier key.
+	assert.Contains(t, output, "---@field stats fun(self: HostMob, ...: any): ...\n")
+	assert.Contains(t, output, "---@field [\"get status\"] fun(self: HostMob, ...: any): ...\n")
+	assert.NotContains(t, output, "---@class HostMobStats\n")
+
+	// List of callbacks parenthesizes the function element type.
+	assert.Contains(t, output, "---@type (fun(): string)[]\n")
 }
 
 func indexOf(t *testing.T, haystack, needle string) int {

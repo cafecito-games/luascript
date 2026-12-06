@@ -174,12 +174,18 @@ type emittedClass struct {
 
 type emittedField struct {
 	name        string
+	isIndexer   bool
 	optional    bool
 	typeExpr    string
 	description string
 }
 
 func (renderer *definitionRenderer) build(surface HostSurface) error {
+	if renderer.options.ClassPrefix != "" {
+		if err := validateLuaIdentifier(renderer.options.ClassPrefix, false); err != nil {
+			return fmt.Errorf("luascript: invalid class prefix %q: %w", renderer.options.ClassPrefix, err)
+		}
+	}
 	if err := renderer.registerEnums(surface.Enums); err != nil {
 		return err
 	}
@@ -192,7 +198,7 @@ func (renderer *definitionRenderer) build(surface HostSurface) error {
 	if err := renderer.registerFunctions(surface.Functions); err != nil {
 		return err
 	}
-	return nil
+	return renderer.validateShadowingConflicts()
 }
 
 func (renderer *definitionRenderer) claimTypeName(name, source string) error {
@@ -264,24 +270,42 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 			return err
 		}
 
+		if err := validateTypeExpression(item.IndexType); err != nil {
+			return fmt.Errorf("luascript: handle %q index_type: %w", name, err)
+		}
+
 		fields, err := buildRecordChildren(item.Fields, "handle "+name)
 		if err != nil {
 			return err
 		}
 
+		var runtimeMethods map[string]struct{}
+		if item.HandleType != nil {
+			runtimeMethods = make(map[string]struct{}, len(item.HandleType.methods))
+			for _, runtimeMethod := range item.HandleType.methods {
+				runtimeMethods[runtimeMethod.name] = struct{}{}
+			}
+		}
+
 		methods := make(map[string]*functionSpec, len(item.Methods))
 		for _, method := range item.Methods {
-			if strings.Contains(method.Name, ".") {
-				return fmt.Errorf("luascript: handle %q method %q must not be dotted", name, method.Name)
-			}
-			if err := validateFunctionSignature(method, false); err != nil {
-				return fmt.Errorf("luascript: handle %q method %q: %w", name, method.Name, err)
+			if item.HandleType != nil {
+				if _, ok := runtimeMethods[method.Name]; !ok {
+					return fmt.Errorf("luascript: method %q does not exist on handle type %q", method.Name, name)
+				}
+				if err := validateFunctionParamsAndReturns(method); err != nil {
+					return fmt.Errorf("luascript: handle %q method %q: %w", name, method.Name, err)
+				}
+			} else {
+				if strings.Contains(method.Name, ".") {
+					return fmt.Errorf("luascript: handle %q method %q must not be dotted", name, method.Name)
+				}
+				if err := validateFunctionSignature(method, false); err != nil {
+					return fmt.Errorf("luascript: handle %q method %q: %w", name, method.Name, err)
+				}
 			}
 			if _, exists := methods[method.Name]; exists {
 				return fmt.Errorf("luascript: handle %q has duplicate method %q", name, method.Name)
-			}
-			if existingField, shadowed := fields[method.Name]; shadowed && existingField.hasStructure() {
-				return fmt.Errorf("luascript: handle %q method %q cannot shadow structured field %q", name, method.Name, method.Name)
 			}
 			methods[method.Name] = &functionSpec{
 				name:        method.Name,
@@ -295,20 +319,8 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 		if item.HandleType != nil {
 			hasStringIndex = item.HandleType.index != nil
 			hasIntegerIndex = item.HandleType.indexInt != nil
-			runtimeMethods := make(map[string]struct{}, len(item.HandleType.methods))
-			for _, runtimeMethod := range item.HandleType.methods {
-				runtimeMethods[runtimeMethod.name] = struct{}{}
-			}
-			for methodName := range methods {
-				if _, ok := runtimeMethods[methodName]; !ok {
-					return fmt.Errorf("luascript: method %q does not exist on handle type %q", methodName, name)
-				}
-			}
 			for _, runtimeMethod := range item.HandleType.methods {
 				if _, ok := methods[runtimeMethod.name]; !ok {
-					if existingField, shadowed := fields[runtimeMethod.name]; shadowed && existingField.hasStructure() {
-						return fmt.Errorf("luascript: handle %q method %q cannot shadow structured field %q", name, runtimeMethod.name, runtimeMethod.name)
-					}
 					methods[runtimeMethod.name] = &functionSpec{
 						name:    runtimeMethod.name,
 						untyped: true,
@@ -368,6 +380,9 @@ func buildRecordChildren(fields []SurfaceField, scope string) (map[string]*recor
 }
 
 func buildRecordNode(field SurfaceField, path string) (*recordNode, error) {
+	if err := validateTypeExpression(field.Type); err != nil {
+		return nil, fmt.Errorf("luascript: field %q type: %w", path, err)
+	}
 	if len(field.Fields) > 0 && len(field.ElementFields) > 0 {
 		return nil, fmt.Errorf("luascript: field %q cannot specify both fields and element_fields", path)
 	}
@@ -411,6 +426,18 @@ func (node *recordNode) hasStructure() bool {
 	return len(node.children) > 0 || len(node.methods) > 0
 }
 
+func (node *recordNode) hasNestedMethods() bool {
+	if len(node.methods) > 0 {
+		return true
+	}
+	for _, child := range node.children {
+		if child.hasNestedMethods() {
+			return true
+		}
+	}
+	return false
+}
+
 func (node *recordNode) canHostMethods() bool {
 	if node.isListElement {
 		return false
@@ -444,9 +471,6 @@ func (renderer *definitionRenderer) registerFunctions(functions []SurfaceFunctio
 			}
 			if _, exists := renderer.rootFuncs[fn.Name]; exists {
 				return fmt.Errorf("luascript: duplicate function %q", fn.Name)
-			}
-			if existingField, shadowed := renderer.rootFields[fn.Name]; shadowed && existingField.hasStructure() {
-				return fmt.Errorf("luascript: function %q cannot shadow structured global field %q", fn.Name, fn.Name)
 			}
 			renderer.rootFuncs[fn.Name] = &functionSpec{
 				name:        fn.Name,
@@ -490,14 +514,44 @@ func (renderer *definitionRenderer) registerFunctions(functions []SurfaceFunctio
 		if _, exists := current.methods[methodName]; exists {
 			return fmt.Errorf("luascript: duplicate function %q", fn.Name)
 		}
-		if existingField, shadowed := current.children[methodName]; shadowed && existingField.hasStructure() {
-			return fmt.Errorf("luascript: function %q cannot shadow structured field %q", fn.Name, fn.Name)
-		}
 		current.methods[methodName] = &functionSpec{
 			name:        methodName,
 			description: fn.Description,
 			params:      fn.Params,
 			returns:     fn.Returns,
+		}
+	}
+	return nil
+}
+
+func (renderer *definitionRenderer) validateShadowingConflicts() error {
+	for _, globalName := range sortedMapKeys(renderer.rootFields) {
+		node := renderer.rootFields[globalName]
+		if _, shadowed := renderer.rootFuncs[globalName]; shadowed {
+			if node.hasNestedMethods() {
+				return fmt.Errorf("luascript: function %q cannot shadow field %q that hosts nested functions", globalName, globalName)
+			}
+			continue
+		}
+		if err := validateNodeShadowingConflicts(node, globalName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateNodeShadowingConflicts(node *recordNode, path string) error {
+	for _, childName := range sortedMapKeys(node.children) {
+		child := node.children[childName]
+		childPath := path + "." + childName
+		if _, shadowed := node.methods[childName]; shadowed {
+			if child.hasNestedMethods() {
+				return fmt.Errorf("luascript: function %q cannot shadow field %q that hosts nested functions", childPath, childPath)
+			}
+			continue
+		}
+		if err := validateNodeShadowingConflicts(child, childPath); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -513,6 +567,9 @@ func validateFunctionSignature(fn SurfaceFunction, rejectKeywordName bool) error
 func validateFunctionParamsAndReturns(fn SurfaceFunction) error {
 	seenParams := make(map[string]struct{}, len(fn.Params))
 	for index, param := range fn.Params {
+		if err := validateTypeExpression(param.Type); err != nil {
+			return fmt.Errorf("parameter #%d type: %w", index+1, err)
+		}
 		if param.Variadic {
 			if index != len(fn.Params)-1 {
 				return errors.New("variadic parameter must be the last parameter")
@@ -528,6 +585,9 @@ func validateFunctionParamsAndReturns(fn SurfaceFunction) error {
 		seenParams[param.Name] = struct{}{}
 	}
 	for index, ret := range fn.Returns {
+		if err := validateTypeExpression(ret.Type); err != nil {
+			return fmt.Errorf("return #%d type: %w", index+1, err)
+		}
 		if ret.Name != "" {
 			if err := validateLuaIdentifier(ret.Name, false); err != nil {
 				return fmt.Errorf("return #%d name %q: %w", index+1, ret.Name, err)
@@ -553,6 +613,7 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 		if len(renderer.options.Header) > 0 {
 			for _, rawLine := range renderer.options.Header {
 				normalized := strings.ReplaceAll(rawLine, "\r\n", "\n")
+				normalized = strings.ReplaceAll(normalized, "\r", "\n")
 				for line := range strings.SplitSeq(normalized, "\n") {
 					if strings.HasPrefix(line, "--") {
 						builder.WriteString(line)
@@ -691,8 +752,9 @@ func (renderer *definitionRenderer) buildHandleClass(handleItem *handleSpec, sup
 	}
 	if handleItem.hasStringIndex && len(handleItem.fields) == 0 {
 		fields = append(fields, emittedField{
-			name:     "[string]",
-			typeExpr: "any",
+			name:      "[string]",
+			isIndexer: true,
+			typeExpr:  "any",
 		})
 	}
 	if handleItem.indexType != "" || handleItem.hasIntegerIndex {
@@ -701,8 +763,9 @@ func (renderer *definitionRenderer) buildHandleClass(handleItem *handleSpec, sup
 			indexType = renderer.mapType(handleItem.indexType, "", false)
 		}
 		fields = append(fields, emittedField{
-			name:     "[integer]",
-			typeExpr: indexType,
+			name:      "[integer]",
+			isIndexer: true,
+			typeExpr:  indexType,
 		})
 	}
 	return emittedClass{
@@ -906,7 +969,7 @@ func (renderer *definitionRenderer) resolveSingleReturn(ret SurfaceReturn, index
 		*supporting = append(*supporting, classDef)
 		replaceTable = className
 		if rawType == "" {
-			rawType = className
+			rawType = "table"
 		}
 	}
 
@@ -1096,7 +1159,7 @@ func (renderer *definitionRenderer) mapTableGeneric(inner, replaceTable string) 
 }
 
 func formatArrayType(elementType string) string {
-	if len(splitTopLevel(elementType, '|')) > 1 {
+	if len(splitTopLevel(elementType, '|')) > 1 || strings.HasPrefix(elementType, "fun(") {
 		return "(" + elementType + ")[]"
 	}
 	return elementType + "[]"
@@ -1303,6 +1366,9 @@ func writeClass(builder *bytes.Buffer, classDef emittedClass) {
 	fmt.Fprintf(builder, "---@class %s\n", classDef.name)
 	for _, field := range classDef.fields {
 		name := field.name
+		if !field.isIndexer && validateLuaIdentifier(name, false) != nil {
+			name = "[" + strconv.Quote(name) + "]"
+		}
 		if field.optional {
 			name += "?"
 		}
@@ -1317,6 +1383,7 @@ func writeDocComment(builder *bytes.Buffer, description string) {
 		return
 	}
 	normalized := strings.ReplaceAll(description, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	for line := range strings.SplitSeq(normalized, "\n") {
 		if line == "" {
 			builder.WriteString("---\n")
@@ -1353,7 +1420,15 @@ func singleLineDescription(description string) string {
 	}
 	trimmed = strings.ReplaceAll(trimmed, "\r\n", " ")
 	trimmed = strings.ReplaceAll(trimmed, "\n", " ")
+	trimmed = strings.ReplaceAll(trimmed, "\r", " ")
 	return trimmed
+}
+
+func validateTypeExpression(typeExpr string) error {
+	if strings.ContainsAny(typeExpr, "\r\n") {
+		return errors.New("type expression must not contain newlines")
+	}
+	return nil
 }
 
 func toPascalCase(identifier string) string {
