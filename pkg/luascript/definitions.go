@@ -1542,6 +1542,9 @@ func longStringClosingIndex(text string, start int) (int, bool) {
 	if start >= len(text) || text[start] != '[' {
 		return 0, false
 	}
+	if start > 0 && isASCIIIdentChar(text[start-1]) {
+		return 0, false
+	}
 	equals := 0
 	index := start + 1
 	for index < len(text) && text[index] == '=' {
@@ -1554,9 +1557,13 @@ func longStringClosingIndex(text string, start int) (int, bool) {
 	closing := "]" + strings.Repeat("=", equals) + "]"
 	found := strings.Index(text[index+1:], closing)
 	if found < 0 {
-		return len(text) - 1, true
+		return 0, false
 	}
 	return index + 1 + found + len(closing) - 1, true
+}
+
+func isASCIIIdentChar(ch byte) bool {
+	return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'
 }
 
 func isQuotedLiteral(text string) bool {

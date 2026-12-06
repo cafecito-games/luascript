@@ -1127,6 +1127,11 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 				Type:   "[[{]] | table",
 				Fields: []luascript.SurfaceField{{Name: "value", Type: "string"}},
 			},
+			{
+				Name:   "indexed",
+				Type:   "map[[2]int]string | table",
+				Fields: []luascript.SurfaceField{{Name: "value", Type: "string"}},
+			},
 		},
 	}
 
@@ -1161,9 +1166,12 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 	assert.Contains(t, output, "---@param ...? integer | nil\n")
 	assert.Contains(t, output, "function write(key, value, tag, meta, cb, table_cb, ...) end\n")
 
-	// Brace inside Lua long string literal does not suppress top-level union separator.
+	// Brace inside Lua long string literal does not suppress top-level union separator,
+	// and Go map with array key is not mistaken for a Lua long string literal.
 	assert.Contains(t, output, "---@class Settings\n")
 	assert.Contains(t, output, "---@type [[{]] | Settings\n")
+	assert.Contains(t, output, "---@class Indexed\n")
+	assert.Contains(t, output, "---@type table<[2]int, string> | Indexed\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {
