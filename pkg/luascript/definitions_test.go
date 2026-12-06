@@ -1091,6 +1091,13 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 							{Variadic: true, Type: "string", Nullable: true},
 						},
 					},
+					{
+						Name: "set_callback_and_optional_variadic",
+						Params: []luascript.SurfaceParam{
+							{Name: "cb", Type: "fun(): string", Nullable: true},
+							{Variadic: true, Type: "string", Optional: true, Nullable: true},
+						},
+					},
 				},
 			},
 		},
@@ -1102,7 +1109,8 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 					{Name: "value", Type: "boolean | integer | string", Nullable: true},
 					{Name: "tag", Type: "string", Optional: true},
 					{Name: "meta", Type: "table", Optional: true, Nullable: true},
-					{Variadic: true, Type: "integer", Nullable: true},
+					{Name: "cb", Type: "fun(): string", Nullable: true},
+					{Variadic: true, Type: "integer", Optional: true, Nullable: true},
 				},
 			},
 		},
@@ -1126,14 +1134,16 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 	assert.Contains(t, output, "---@field set_optional_and_nullable fun(value?: string | nil)\n")
 	assert.Contains(t, output, "---@field set_optional_and_nullable_dedup fun(value?: string | nil)\n")
 	assert.Contains(t, output, "---@field set_empty_nullable fun(value: any | nil, ...: string | nil)\n")
+	assert.Contains(t, output, "---@field set_callback_and_optional_variadic fun(cb: (fun(): string) | nil, ...?: string | nil)\n")
 
 	// Global function annotations mirror the same distinction.
 	assert.Contains(t, output, "---@param key string\n")
 	assert.Contains(t, output, "---@param value boolean | integer | string | nil\n")
 	assert.Contains(t, output, "---@param tag? string\n")
 	assert.Contains(t, output, "---@param meta? table | nil\n")
-	assert.Contains(t, output, "---@param ... integer | nil\n")
-	assert.Contains(t, output, "function write(key, value, tag, meta, ...) end\n")
+	assert.Contains(t, output, "---@param cb (fun(): string) | nil\n")
+	assert.Contains(t, output, "---@param ...? integer | nil\n")
+	assert.Contains(t, output, "function write(key, value, tag, meta, cb, ...) end\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {

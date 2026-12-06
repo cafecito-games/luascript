@@ -852,8 +852,12 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 		var paramDecl []string
 		for _, param := range fn.params {
 			if param.Variadic {
-				paramType := renderer.mapVariadicParamType(param.Type, param.Nullable)
-				fmt.Fprintf(&builder, "---@param ... %s", paramType)
+				paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
+				namePart := "..."
+				if optional {
+					namePart += "?"
+				}
+				fmt.Fprintf(&builder, "---@param %s %s", namePart, paramType)
 				writeInlineComment(&builder, param.Description)
 				builder.WriteByte('\n')
 				paramDecl = append(paramDecl, "...")
@@ -1032,8 +1036,12 @@ func (renderer *definitionRenderer) formatMethodSignature(fn *functionSpec, owne
 	}
 	for _, param := range fn.params {
 		if param.Variadic {
-			paramType := renderer.mapVariadicParamType(param.Type, param.Nullable)
-			params = append(params, fmt.Sprintf("...: %s", paramType))
+			paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
+			if optional {
+				params = append(params, fmt.Sprintf("...?: %s", paramType))
+			} else {
+				params = append(params, fmt.Sprintf("...: %s", paramType))
+			}
 			continue
 		}
 		paramType, optional := renderer.mapParamType(param.Type, param.Optional, param.Nullable)
@@ -1143,22 +1151,7 @@ func (renderer *definitionRenderer) mapParamType(rawType string, optional, nulla
 	if optional && !nullable {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | "), optional
-}
-
-func (renderer *definitionRenderer) mapVariadicParamType(rawType string, nullable bool) string {
-	trimmed := strings.TrimSpace(rawType)
-	if trimmed == "" {
-		if nullable {
-			return "any | nil"
-		}
-		return "any"
-	}
-	members := renderer.expandUnionMembers(trimmed, "")
-	if nullable && !slices.Contains(members, "nil") {
-		members = append(members, "nil")
-	}
-	return strings.Join(members, " | ")
+	return joinUnionMembers(members), optional
 }
 
 func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, optional bool) (string, bool) {
@@ -1168,7 +1161,7 @@ func (renderer *definitionRenderer) mapFieldType(rawType, replaceTable string, o
 	if isOptional {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | "), isOptional
+	return joinUnionMembers(members), isOptional
 }
 
 func (renderer *definitionRenderer) mapType(rawType, replaceTable string, dropNil bool) string {
@@ -1179,7 +1172,22 @@ func (renderer *definitionRenderer) mapType(rawType, replaceTable string, dropNi
 	if dropNil {
 		members = dropNilIfNonEmpty(members)
 	}
-	return strings.Join(members, " | ")
+	return joinUnionMembers(members)
+}
+
+func joinUnionMembers(members []string) string {
+	if len(members) <= 1 {
+		return strings.Join(members, " | ")
+	}
+	formatted := make([]string, len(members))
+	for index, member := range members {
+		if strings.HasPrefix(member, "fun(") {
+			formatted[index] = "(" + member + ")"
+		} else {
+			formatted[index] = member
+		}
+	}
+	return strings.Join(formatted, " | ")
 }
 
 func (renderer *definitionRenderer) expandUnionMembers(rawType, replaceTable string) []string {
