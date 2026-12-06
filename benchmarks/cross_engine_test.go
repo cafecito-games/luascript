@@ -69,6 +69,10 @@ func prepareLuascriptWithReset(script benchmarkScript) (*preparedEngine, error) 
 	return prepareLuascript(script, true, false)
 }
 
+// prepareLuascriptUncheckedWithReset measures VMOptions.UncheckedBytecode, which
+// runs compiler-produced, verified bytecode without re-checking register,
+// opcode, and constant indexes. It is off by default; this row is what the
+// option buys. Chunks loaded from binary always run bounds-checked regardless.
 func prepareLuascriptUncheckedWithReset(script benchmarkScript) (*preparedEngine, error) {
 	return prepareLuascript(script, true, true)
 }

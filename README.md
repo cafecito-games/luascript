@@ -2,7 +2,7 @@
 
 # luascript
 
-**Lua 5.5 for untrusted game and application scripts — pure Go, deterministic, and bounded by quotas you set.**
+**Lua 5.5 for untrusted game and application scripts — pure Go, deterministic, bounded by quotas you set, and resumable when a script needs longer than your frame.**
 
 [![PR Checks](https://github.com/cafecito-games/luascript/actions/workflows/pr-checks.yml/badge.svg?branch=main)](https://github.com/cafecito-games/luascript/actions/workflows/pr-checks.yml)
 [![Release](https://github.com/cafecito-games/luascript/actions/workflows/release.yml/badge.svg)](https://github.com/cafecito-games/luascript/actions/workflows/release.yml)
@@ -11,7 +11,7 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/cafecito-games/luascript)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Install](#install) · [Agent skill](#agent-skill) · [Quick start](#quick-start) · [Quotas](#quotas) · [Host values](#host-values) · [CLI](#cli) · [Lua surface](#lua-surface)
+[Install](#install) · [Agent skill](#agent-skill) · [Quick start](#quick-start) · [Quotas](#quotas) · [Per-frame execution](#per-frame-execution) · [Host values](#host-values) · [CLI](#cli) · [Lua surface](#lua-surface) · [Conformance](#conformance) · [Performance](#performance)
 
 </div>
 
@@ -22,6 +22,12 @@ trust: mod files, designer-authored AI behaviors, player-written automation,
 rules shipped as content rather than code. It compiles once, runs many times in
 pooled VMs, meters every execution against explicit limits, and produces the
 same result on every machine and every run.
+
+When a script needs more than the budget you gave it, you do not have to choose
+between killing it and letting it overrun the frame: **suspend it at the limit
+and resume it on the next tick**, and it returns exactly what an uninterrupted
+run would have. No other Lua implementation for Go offers this — in every one of
+them, exhausting a budget is terminal.
 
 It is a focused derivative of [arnodel/golua](https://github.com/arnodel/golua):
 the language and compiler stay, everything that can escape the sandbox or make
@@ -43,11 +49,13 @@ result, err := vm.Call(chunk, luascript.CallOptions{}, mobContext, behaviorArgs)
 | Runaway script | hangs the frame, or needs a debug hook you wire yourself | `ErrExecutionLimitExceeded` at a limit you declared |
 | Memory growth | bounded by the process | metered per execution, `ErrMemoryLimitExceeded` |
 | Same input, same output? | pointer-dependent `tostring`, map iteration order, wall-clock RNG | deterministic: stable object IDs, sorted materialization, host-seeded PRNG |
-| Reach outside the sandbox | `io`, `os`, `require`, `debug`, bytecode loading | none of it is compiled in |
+| Reach outside the sandbox | `io`, `os`, `debug`, filesystem `require`, bytecode loading | none of it is compiled in; `require` resolves only through a loader you supply |
 | Toolchain | CGO, a C compiler, a cross-compilation story | `CGO_ENABLED=0`, standard library only |
 | Leftover state between runs | shared globals, mutated stdlib | fresh `_ENV` per call, frozen libraries |
+| Script needs longer than one frame | kill it, or overrun the frame | suspend at the budget, resume next frame, identical result |
+| Cost of a host callback the script triggers | unmetered | charged to the script with `ChargeExecution`/`ChargeMemory` |
 
-Three properties carry the design:
+Four properties carry the design:
 
 - **Bounded.** Source size (`16 KiB`), metered execution units (`10,000`), and
   metered guest allocations (`128 KiB`) are enforced by default and configurable
@@ -58,6 +66,11 @@ Three properties carry the design:
   Go/Lua boundary, host-seeded xoshiro256** PRNG for `math.random` (no
   `crypto/rand` or wall-clock seeding), no GC-timed `__gc` callbacks. The same
   chunk and the same inputs replay identically.
+- **Resumable.** A call that exhausts its execution-unit budget can come back
+  as a `*luascript.Suspended` instead of an error, and continue on a later
+  frame with a fresh slice. A host callback that genuinely waits can refresh
+  the budget with `HostCall.Renew`, so limits bound the work between waits
+  rather than the whole call.
 - **Isolated.** Compile to an immutable `*luascript.Chunk` at load time, then
   execute it in pooled single-threaded VMs with a fresh `_ENV` and frozen
   standard libraries on every call. One script cannot leave anything behind for
@@ -162,6 +175,12 @@ func main() {
 `vm.Call` invokes a chunk that returns a function; `vm.Eval` runs a chunk for
 its own return values.
 
+A compiled chunk can be cached between process starts with
+`Chunk.MarshalBinary` and `LoadChunk`, which verifies the bytecode and its
+checksum before accepting it; a chunk that fails either is rejected with
+`ErrInvalidChunk`. Loaded chunks always execute bounds-checked, whatever
+`VMOptions.UncheckedBytecode` says.
+
 ## Quotas
 
 Limits are declared, enforced, and reported. Nothing is best-effort.
@@ -200,6 +219,16 @@ same version, chunk, and inputs always produce identical unit counts. Across
 releases, adding new globals or standard library members can shift unit counts
 slightly (for example, due to environment setup and table hash-probe counts).
 
+Execution units bound work, not time, so to bound a call by the clock pass
+`CallOptions.Context`. Cancellation is terminal — `pcall` cannot swallow it —
+and the error wraps both `ErrCanceled` and `context.Cause`, so a deadline is
+distinguishable from an exhausted budget. A callback that blocks can see the
+same context through `HostCall.Context` and honor it itself.
+
+To find out *where* a budget went, set `CallOptions.Profile` and read
+`EvalResult.Profile`: per-line execution units and allocated bytes, sorted
+deterministically. Profiling does not change what is metered.
+
 `vm.Reset(limits)` returns a VM to a clean state for the next script, which is
 what makes a VM safe to pool. Runtime failures raised by Lua or by a host
 callback arrive as `*luascript.RuntimeError`, with the Lua traceback attached.
@@ -219,6 +248,64 @@ while serialized binary chunks loaded via `LoadChunk` or `LoadChunkWithOptions`
 always execute bounds-checked regardless of `UncheckedBytecode`. See
 [`benchmarks/BASELINE.md`](benchmarks/BASELINE.md) for both checked and
 unchecked benchmark numbers.
+
+## Per-frame execution
+
+`StartCall` and `StartEval` run a chunk under the VM's limits and hand back a
+`*luascript.Suspended` when the script hits its execution-unit budget without
+finishing. `Resume` gives it another slice:
+
+```go
+limits := luascript.Limits{MaxExecutionUnits: 2_500}
+vm, _ := luascript.NewVM(luascript.VMOptions{Limits: limits})
+
+result, pending, err := vm.StartCall(chunk, luascript.CallOptions{}, mobView)
+for pending != nil {
+	// Next frame: give the script another slice and see if it finishes.
+	result, done, err := pending.Resume(luascript.ResumeOptions{ExecutionUnits: 2_500})
+	if err != nil {
+		return err
+	}
+	if done {
+		break
+	}
+}
+// result.Usage.ExecutionUnits is the cumulative cost across every slice,
+// and result holds exactly what an uninterrupted run would have returned.
+```
+
+A suspended call holds its VM until it finishes or you `Discard` it, so a pool
+of VMs is what bounds how many scripts can be mid-think at once. `vm.Eval`,
+`vm.Call`, and `vm.Reset` return `ErrVMSuspended` while a suspension is
+outstanding.
+
+[`examples/frameloop`](examples/frameloop) is a runnable 100-mob tick built this
+way, where one behavior in ten is too expensive to decide in a single frame:
+
+```sh
+$ go run ./examples/frameloop
+frame   completed  suspended  deferred  units       wall
+    1          63          8        29  22083       555µs
+    2           0          8        29  20002       237µs
+    3          33          4         0  21452       357µs
+    4           2          2         0  5207        36µs
+    5           1          1         0  4260        28µs
+    6           1          0         0  103         1µs
+
+Mobs            100 (100 decided, 0 still thinking after 6 frames)
+Spread          10 mobs needed more than one frame to decide
+Total units     73107 across all mobs
+Per-mob slice   2500 units per frame, enforced; nothing overran it
+Worst frame     555µs of a 16.667ms budget (3.3%)
+Decisions       advance=46, attack=39, retreat=5, reposition=10
+Replay          identical (decision digest 6b02d38312d8b90b)
+```
+
+Every mob decided, nothing overran its slice, the expensive behaviors spread
+across frames, and a second run of the same world produced byte-identical
+decisions. Only the wall-clock column varies between machines: the unit counts
+and the digest are identical on `darwin/arm64` and `linux/amd64`, so determinism
+here means across machines, not just across runs.
 
 ## Host values
 
@@ -284,6 +371,10 @@ entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions
 - **Quota accounting and safety:** Every `Index` lookup is charged execution
   units like a `HostFunc`, propagates Go errors and quota limits, returns `nil`
   for non-string keys, and rejects writes (`__newindex` is read-only).
+- **Identity and type checks:** Two handles for the same Go value compare equal
+  in Lua and hash consistently, using the deterministic object-ID scheme rather
+  than pointer addresses. Read one back with `Value.AsHandle`, and type-check one
+  inside a method with `HostCall.ArgHandle`.
 - **`pairs` and `#` limitation:** Because lazy fields are resolved on demand and
   have no backing Lua table, handles cannot be iterated with `pairs()` or
   measured with `#`. If a script needs iteration or length checks, expose a
@@ -438,7 +529,7 @@ Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
 Deliberately absent, because each one breaks sandboxing, determinism, or the
 pure-Go build:
 
-- `io`, `os`, `package`/`require`, and `debug`
+- `io`, `os`, and `debug`
 - dynamic Go plugin compilation (`golib`)
 - source and bytecode loading (`load`, `loadfile`, `dofile`, `string.dump`,
   `string.pack`/`unpack`/`packsize`)
@@ -446,14 +537,66 @@ pure-Go build:
   instead
 - `%p` pointer formatting and `collectgarbage`
 
+`require` is available only when the host supplies one: set
+`VMOptions.ModuleLoader` and the sandbox resolves module names through it,
+never through a filesystem. Resolved modules are cached per call, so one call's
+mutations never reach the next.
+
 If you want a full-featured standalone Lua 5.5 interpreter in Go, use
 [arnodel/golua](https://github.com/arnodel/golua) directly. `luascript` is for
 the case where the script is input, not code you wrote.
 
+## Conformance
+
+[`conformance/`](conformance/) runs the **official Lua 5.5.0 test suite**, copied
+verbatim, against the embedding API, and
+[`conformance/CONFORMANCE.md`](conformance/CONFORMANCE.md) records what it
+establishes:
+
+- **11,924 of the suite's own assertions execute and pass.** The suite states
+  nearly every expectation as an `assert`, so this is a count of its checks that
+  ran and held. A test fails if the number drops.
+- **Every standard library member the suite references is present**, except five
+  omitted on purpose (`string.pack`/`unpack`/`packsize`/`dump` and `table.maxn`)
+  — 69 referenced, 64 present. Lua 5.5 additions such as `table.create` are
+  included, and a test fails if an omission quietly returns.
+- **Nothing in the suite disagrees with reference Lua about behavior.** Every
+  file that stops, stops on a feature the sandbox omits by design.
+
+The suite cannot run to completion here, and never will: eleven files need
+`load`, which the sandbox cannot provide even as a host function. So this is not
+a pass-rate claim, and `CONFORMANCE.md` states where each of the 34 files stops
+and why, hand-verified, pinned by a test that fails in both directions.
+
+## Performance
+
+Measured with [`benchmarks/`](benchmarks/), recorded in
+[`benchmarks/BASELINE.md`](benchmarks/BASELINE.md), against every other Lua
+implementation for Go. Against `gopher-lua`, the most widely used of them:
+
+| Script | `luascript` | `gopher-lua` | |
+|---|---:|---:|---|
+| integer loop | 165,767 ns | 292,099 ns | **1.8× faster**, 110× fewer allocations |
+| 20k tables | 4,797,285 ns | 12,423,386 ns | **2.6× faster**, 5.6× fewer allocations |
+| format/concat/pattern scan | 2,927,475 ns | 6,885,377 ns | **2.4× faster**, 2.3× fewer allocations |
+| recursive calls | 3,067,900 ns | 3,002,696 ns | 2% slower |
+
+Medians of five runs of every engine at the same commit, on an idle
+AMD Ryzen 7 PRO 8845HS.
+
+`lunar` and `glua` are faster than `luascript` on call-heavy code — see
+`BASELINE.md` for the full table, including what `VMOptions.UncheckedBytecode`
+buys. For the workload this library is built for, the absolute numbers matter
+more than the ratios: a 100-mob behavior tick costs **0.26 ms**, or 1.6% of a
+60 Hz frame.
+
 ## Project layout
 
 ```text
+benchmarks/         Cross-engine benchmarks and the recorded baseline
 cmd/luascript/      CLI runner for local testing and diagnostics
+conformance/        The official Lua 5.5.0 test suite and what it establishes
+examples/frameloop/ 100-mob tick with per-frame budgets and resumption
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime

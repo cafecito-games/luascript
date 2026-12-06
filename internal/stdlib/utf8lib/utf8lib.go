@@ -182,11 +182,11 @@ func codepoint(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	next := c.Next()
 	startIndex := luastrings.StringNormPos(s, rt.ClampToInt(startArg))
 	if startIndex < 1 {
-		return nil, errPosOutOfRange
+		return nil, errCodepointOutOfBounds
 	}
 	endIndex := luastrings.StringNormPos(s, rt.ClampToInt(endArg))
 	if endIndex > len(s) {
-		return nil, errPosOutOfRange
+		return nil, errCodepointOutOfBounds
 	}
 	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
@@ -224,8 +224,11 @@ func lenf(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		endIndex   = luastrings.StringNormPos(s, rt.ClampToInt(endArg))
 		count      int64
 	)
-	if startIndex <= 0 || startIndex > len(s)+1 || endIndex > len(s) {
-		return nil, errPosOutOfRange
+	if startIndex <= 0 || startIndex > len(s)+1 {
+		return nil, errInitialPositionOutOfBounds
+	}
+	if endIndex > len(s) {
+		return nil, errFinalPositionOutOfBounds
 	}
 	for k := startIndex - 1; k < endIndex; {
 		t.RequireCPU(1)
@@ -263,7 +266,7 @@ func offset(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 	}
 	index := luastrings.StringNormPos(s, rt.ClampToInt(initialPosition)) - 1
 	if index < 0 || index > len(s) {
-		return nil, errPosOutOfRange
+		return nil, errPositionOutOfBounds
 	}
 	if step == 0 {
 		// Locate the starting position of the current code point.
@@ -317,4 +320,14 @@ func offset(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 }
 
 var errInvalidCode = errors.New("invalid UTF-8 code")
-var errPosOutOfRange = errors.New("position out of range")
+
+// Reference Lua uses a different message in each of these functions, and the
+// official test suite matches on the exact text, so they are kept distinct
+// rather than folded into one error. See lutf8lib.c in the Lua 5.5.0 sources:
+// utf8.codepoint reports "out of bounds" for both bounds, utf8.len
+// distinguishes the initial and final position, and utf8.offset reports a
+// single position.
+var errCodepointOutOfBounds = errors.New("out of bounds")
+var errInitialPositionOutOfBounds = errors.New("initial position out of bounds")
+var errFinalPositionOutOfBounds = errors.New("final position out of bounds")
+var errPositionOutOfBounds = errors.New("position out of bounds")

@@ -161,6 +161,9 @@ jobs:
       - name: Test (race)
         run: task test:race
 
+      - name: Conformance (official Lua 5.5.0 test suite)
+        run: task conformance
+
       - uses: actions/cache/save@v6
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         # A key another run already reserved must never fail main's checks.

@@ -31,13 +31,31 @@ tasks:
     cmds:
       - go test -run '^$' -bench . -benchmem ./...
 
+  conformance:
+    desc: Run the official Lua 5.5.0 test suite and check the conformance ratchet
+    dir: conformance
+    cmds:
+      - go test -count=1 ./...
+
   vet:
     desc: Run go vet
     cmds:
       - go vet ./...
 
   lint:
-    desc: Run golangci-lint
+    desc: Run golangci-lint over the root and conformance modules
+    # The benchmarks module is not linted: it targets Go 1.27 because
+    # github.com/folbricht/glua does, and golangci-lint v2 built against Go
+    # 1.26 refuses to load a module with a newer language version.
+    cmds:
+      - golangci-lint run
+      - task: lint:module
+        vars: {MODULE: conformance}
+
+  lint:module:
+    desc: Run golangci-lint in a nested module
+    internal: true
+    dir: '{{.MODULE}}'
     cmds:
       - golangci-lint run
 
@@ -51,6 +69,15 @@ tasks:
     desc: Verify all Go source files are formatted
     cmds:
       - golangci-lint fmt --diff
+      - task: format:check:module
+        vars: {MODULE: conformance}
+
+  format:check:module:
+    desc: Verify a nested module's Go source files are formatted
+    internal: true
+    dir: '{{.MODULE}}'
+    cmds:
+      - golangci-lint fmt --diff
 
   ci:
     desc: Run all CI checks locally
@@ -59,4 +86,5 @@ tasks:
       - task: vet
       - task: lint
       - task: test:race
+      - task: conformance
       - task: build
