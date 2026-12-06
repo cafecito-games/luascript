@@ -245,3 +245,72 @@ func BenchmarkContextMarshaling(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkHostCallsFlatAllocs(b *testing.B) {
+	chunk, err := luascript.Compile("host_calls_loop.lua", []byte(`
+		return function(count, ping, handle)
+			local total = 0
+			for i = 1, count do
+				total = total + ping(i, i + 1) + handle.value
+			end
+			return total
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	handleType, err := luascript.NewHandleType("Counter", luascript.HandleTypeOptions{
+		Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+			if field == "value" {
+				return luascript.Int(call.Receiver().(int64)), nil
+			}
+			return luascript.Nil(), nil
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	var oneResult [1]luascript.Value
+	pingFunc := luascript.Func("ping", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		left, err := call.ArgInt(0)
+		if err != nil {
+			return nil, err
+		}
+		right, err := call.ArgInt(1)
+		if err != nil {
+			return nil, err
+		}
+		oneResult[0] = luascript.Int(left + right)
+		return oneResult[:], nil
+	})
+	handleVal := handleType.New(int64(7))
+
+	for _, testCase := range []struct {
+		name  string
+		count int64
+	}{
+		{name: "1_call", count: 1},
+		{name: "10_calls", count: 10},
+		{name: "100_calls", count: 100},
+	} {
+		b.Run(testCase.name, func(b *testing.B) {
+			instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+			if vmErr != nil {
+				b.Fatal(vmErr)
+			}
+			// Warm up once so the reusable argument arena is allocated before measuring.
+			if _, callErr := instance.Call(chunk, luascript.CallOptions{}, luascript.Int(testCase.count), pingFunc, handleVal); callErr != nil {
+				b.Fatal(callErr)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, callErr := instance.Call(chunk, luascript.CallOptions{}, luascript.Int(testCase.count), pingFunc, handleVal); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+	}
+}

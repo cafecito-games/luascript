@@ -493,6 +493,10 @@ type valueBridge struct {
 	handleByData        map[*handleData]*rt.UserData
 	convertedValues     map[any]cachedRuntimeValue
 	readOnlyNewIndex    *rt.GoFunction
+	rootHostCall        *HostCall
+	nestedHostCalls     []*HostCall
+	hostCallDepth       int
+	hostCallArgs        []Value
 	skipBaseFn          func(name string) bool
 	buildGlobalsFn      func(env *rt.Table) error
 	buildArgumentsFn    func(buffer []rt.Value) ([]rt.Value, error)
@@ -502,7 +506,73 @@ type valueBridge struct {
 const (
 	conversionCacheEntryBytes = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(cachedRuntimeValue{}))
 	iterateKeyEntryBytes      = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
+	maxHostCallArgsCacheCap   = 64
 )
+
+func (bridge *valueBridge) resetHostCallPool() {
+	bridge.rootHostCall = nil
+	bridge.nestedHostCalls = nil
+	bridge.hostCallDepth = 0
+	clear(bridge.hostCallArgs)
+	if cap(bridge.hostCallArgs) > maxHostCallArgsCacheCap {
+		bridge.hostCallArgs = nil
+	} else {
+		bridge.hostCallArgs = bridge.hostCallArgs[:0]
+	}
+}
+
+func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []Value, receiver *handleData) *HostCall {
+	depth := bridge.hostCallDepth
+	var slot *HostCall
+	if depth == 0 {
+		if bridge.rootHostCall == nil {
+			bridge.rootHostCall = new(HostCall)
+		}
+		slot = bridge.rootHostCall
+	} else {
+		nestedIndex := depth - 1
+		if nestedIndex < len(bridge.nestedHostCalls) {
+			slot = bridge.nestedHostCalls[nestedIndex]
+		} else {
+			slot = new(HostCall)
+			bridge.nestedHostCalls = append(bridge.nestedHostCalls, slot)
+		}
+	}
+	bridge.hostCallDepth = depth + 1
+	slot.internal = bridge.machine.NewHostCall(runtimeInstance, nil)
+	slot.args = args
+	slot.receiver = receiver
+	return slot
+}
+
+func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
+	if slot == nil {
+		return
+	}
+	slot.internal.Invalidate()
+	slot.args = nil
+	slot.receiver = nil
+	if bridge.hostCallDepth > 0 {
+		bridge.hostCallDepth--
+	}
+}
+
+func (bridge *valueBridge) acquireHostCallArgs(count int) ([]Value, int) {
+	base := len(bridge.hostCallArgs)
+	needed := base + count
+	if cap(bridge.hostCallArgs) < needed {
+		bridge.hostCallArgs = slices.Grow(bridge.hostCallArgs, count)
+	}
+	bridge.hostCallArgs = bridge.hostCallArgs[:needed]
+	return bridge.hostCallArgs[base:needed:needed], base
+}
+
+func (bridge *valueBridge) releaseHostCallArgs(base int) {
+	if base < len(bridge.hostCallArgs) {
+		clear(bridge.hostCallArgs[base:])
+		bridge.hostCallArgs = bridge.hostCallArgs[:base]
+	}
+}
 
 func (bridge *valueBridge) cacheConvertedValue(key any, runtimeValue rt.Value, subtreeHeight int) {
 	runtimeInstance := bridge.machine.Runtime()
@@ -714,9 +784,18 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 
 func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, callback HostFunc, receiverType *HandleType) *rt.GoFunction {
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-		var hostCall HostCall
+		var hostCall *HostCall
+		argsBase := 0
+		argsReserved := false
 		defer func() {
-			hostCall.internal.Invalidate()
+			if hostCall != nil {
+				bridge.releaseHostCall(hostCall)
+				hostCall = nil
+			}
+			if argsReserved {
+				bridge.releaseHostCallArgs(argsBase)
+				argsReserved = false
+			}
 			if recovered := recover(); recovered != nil {
 				bridge.machine.CaptureUsage()
 				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
@@ -737,11 +816,14 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 		if len(rawArgs) > 0 {
 			thread.RequireCPU(uint64(len(rawArgs)))
 			argsMem = thread.RequireArrSize(unsafe.Sizeof(Value{}), len(rawArgs))
-			goArgs = make([]Value, len(rawArgs))
+			goArgs, argsBase = bridge.acquireHostCallArgs(len(rawArgs))
+			argsReserved = true
 			decoder := newValueDecoder(thread.Runtime, bridge.strict)
 			for index, rawArg := range rawArgs {
 				converted, err := decoder.convert(rawArg, 0)
 				if err != nil {
+					bridge.releaseHostCallArgs(argsBase)
+					argsReserved = false
 					thread.ReleaseMem(argsMem)
 					if bridge.strict {
 						caught := isInsideProtectedCall(thread, continuation)
@@ -771,13 +853,14 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 				receiver = data
 			}
 		}
-		hostCall = HostCall{
-			internal: bridge.machine.NewHostCall(thread.Runtime, nil),
-			args:     goArgs,
-			receiver: receiver,
+		hostCall = bridge.acquireHostCall(thread.Runtime, goArgs, receiver)
+		results, err := callback(hostCall)
+		bridge.releaseHostCall(hostCall)
+		hostCall = nil
+		if argsReserved {
+			bridge.releaseHostCallArgs(argsBase)
+			argsReserved = false
 		}
-		results, err := callback(&hostCall)
-		hostCall.internal.Invalidate()
 		if argsMem > 0 {
 			thread.ReleaseMem(argsMem)
 		}
