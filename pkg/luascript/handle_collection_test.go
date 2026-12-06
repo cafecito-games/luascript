@@ -695,3 +695,60 @@ func TestHandleIteratePreservesHandleKeyIdentity(t *testing.T) {
 	assert.Equal(t, luascript.Int(2), res.Values[0])
 	assert.Equal(t, luascript.Int(30), res.Values[1])
 }
+
+func TestHandleNestedPairsWithSharedHandleKeyIdentity(t *testing.T) {
+	keyType, err := luascript.NewHandleType("SharedKey", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
+	outerFirstKey := keyType.New("id")
+	outerSecondKey := keyType.New("second")
+	innerOnlyKey := keyType.New("id")
+
+	outerType, err := luascript.NewHandleType("OuterCollection", luascript.HandleTypeOptions{
+		Iterate: func(_ *luascript.HostCall, previousKey luascript.Value) (luascript.Value, luascript.Value, error) {
+			switch {
+			case previousKey.IsNil():
+				return outerFirstKey, luascript.Int(10), nil
+			case previousKey == outerFirstKey:
+				return outerSecondKey, luascript.Int(20), nil
+			default:
+				return luascript.Nil(), luascript.Nil(), nil
+			}
+		},
+	})
+	require.NoError(t, err)
+
+	innerType, err := luascript.NewHandleType("InnerCollection", luascript.HandleTypeOptions{
+		Iterate: func(_ *luascript.HostCall, previousKey luascript.Value) (luascript.Value, luascript.Value, error) {
+			if previousKey.IsNil() {
+				return innerOnlyKey, luascript.Int(1), nil
+			}
+			return luascript.Nil(), luascript.Nil(), nil
+		},
+	})
+	require.NoError(t, err)
+
+	chunk, err := luascript.Compile("nested_pairs_shared_handle_key.lua", []byte(`
+		return function(outer, inner)
+			local outerCount = 0
+			local total = 0
+			for _, outerVal in pairs(outer) do
+				outerCount = outerCount + 1
+				for _, innerVal in pairs(inner) do
+					total = total + outerVal + innerVal
+				end
+			end
+			return outerCount, total
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+
+	res, err := instance.Call(chunk, luascript.CallOptions{}, outerType.New(struct{}{}), innerType.New(struct{}{}))
+	require.NoError(t, err)
+	require.Len(t, res.Values, 2)
+	assert.Equal(t, luascript.Int(2), res.Values[0])
+	assert.Equal(t, luascript.Int(32), res.Values[1])
+}

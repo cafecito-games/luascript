@@ -430,8 +430,26 @@ func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.Go
 	})
 }
 
+func iterateReferenceLookupKey(runtimeValue rt.Value) (any, bool) {
+	if table, ok := runtimeValue.TryTable(); ok && table != nil {
+		return table, true
+	}
+	if callable, ok := runtimeValue.TryCallable(); ok {
+		if goFunc, ok := callable.(*rt.GoFunction); ok && goFunc != nil {
+			return goFunc, true
+		}
+	}
+	if userData, ok := runtimeValue.TryUserData(); ok && userData != nil {
+		return userData, true
+	}
+	return nil, false
+}
+
 func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *rt.GoFunction {
 	functionName := handleType.name + ".__pairs.next"
+	var lastLookupKey any
+	var lastHostKey Value
+	hasLastKey := false
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall HostCall
 		defer func() {
@@ -461,9 +479,12 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 		thread.RequireCPU(1)
 		previousKey := Nil()
 		if len(rawArgs) >= 2 && !rawArgs[1].IsNil() {
-			if hostKey, found := bridge.lookupIterateKey(rawArgs[1]); found {
-				previousKey = hostKey
-			} else {
+			if hasLastKey {
+				if lookupKey, ok := iterateReferenceLookupKey(rawArgs[1]); ok && lookupKey == lastLookupKey {
+					previousKey = lastHostKey
+				}
+			}
+			if previousKey.IsNil() {
 				decoder := newValueDecoder(thread.Runtime, bridge.strict)
 				var err error
 				previousKey, err = decoder.convert(rawArgs[1], 0)
@@ -501,6 +522,9 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			return nil, err
 		}
 		if nextKey.IsNil() {
+			lastLookupKey = nil
+			lastHostKey = Value{}
+			hasLastKey = false
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
 		convertedKey, err := bridge.convertHandleReturnValue(thread, continuation, nextKey)
@@ -508,9 +532,20 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 			return nil, err
 		}
 		if convertedKey.IsNil() {
+			lastLookupKey = nil
+			lastHostKey = Value{}
+			hasLastKey = false
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
-		bridge.recordIterateKey(convertedKey, nextKey)
+		if lookupKey, ok := iterateReferenceLookupKey(convertedKey); ok {
+			lastLookupKey = lookupKey
+			lastHostKey = nextKey
+			hasLastKey = true
+		} else {
+			lastLookupKey = nil
+			lastHostKey = Value{}
+			hasLastKey = false
+		}
 		convertedValue, err := bridge.convertHandleReturnValue(thread, continuation, nextValue)
 		if err != nil {
 			return nil, err
@@ -521,7 +556,6 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType) *r
 
 func (bridge *valueBridge) newHandlePairsGoFunction(handleType *HandleType) *rt.GoFunction {
 	functionName := handleType.name + ".__pairs"
-	iteratorFunc := bridge.newHandleIterateGoFunction(handleType)
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		rawArgs := continuation.Etc()
 		if len(rawArgs) < 1 {
@@ -530,6 +564,7 @@ func (bridge *valueBridge) newHandlePairsGoFunction(handleType *HandleType) *rt.
 		if _, ok := extractHandleReceiver(rawArgs[0], handleType); !ok {
 			return nil, fmt.Errorf("expected %s handle", handleType.name)
 		}
+		iteratorFunc := bridge.newHandleIterateGoFunction(handleType)
 		return continuation.PushingNext(thread.Runtime, rt.FunctionValue(iteratorFunc), rawArgs[0], rt.NilValue), nil
 	})
 }

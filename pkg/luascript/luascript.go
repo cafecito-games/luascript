@@ -604,7 +604,6 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) 
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
-	clear(bridge.iterateKeys)
 	bridge.readOnlyNewIndex = nil
 }
 
@@ -694,7 +693,6 @@ func (bridge *valueBridge) clear() {
 	clear(bridge.handleByValue)
 	clear(bridge.handleByData)
 	clear(bridge.convertedValues)
-	clear(bridge.iterateKeys)
 	bridge.readOnlyNewIndex = nil
 }
 
