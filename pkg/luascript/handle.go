@@ -385,6 +385,7 @@ func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, meth
 
 func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.GoFunction {
 	functionName := handleType.name + ".__len"
+	bridge.machine.Runtime().RequireBytes(len(functionName))
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall HostCall
 		defer func() {
@@ -551,7 +552,9 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType, fu
 func (bridge *valueBridge) newHandlePairsGoFunction(handleType *HandleType) *rt.GoFunction {
 	functionName := handleType.name + ".__pairs"
 	iteratorName := handleType.name + ".__pairs.next"
-	bridge.machine.Runtime().RequireBytes(len(iteratorName))
+	runtimeInstance := bridge.machine.Runtime()
+	runtimeInstance.RequireBytes(len(functionName))
+	runtimeInstance.RequireBytes(len(iteratorName))
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		rawArgs := continuation.Etc()
 		if len(rawArgs) < 1 {

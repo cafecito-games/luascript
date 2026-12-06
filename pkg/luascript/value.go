@@ -491,7 +491,7 @@ type valueBridge struct {
 	handleMetatables    map[*HandleType]*rt.Table
 	handleByValue       map[handleIdentityKey]*rt.UserData
 	handleByData        map[*handleData]*rt.UserData
-	convertedValues     map[Value]cachedRuntimeValue
+	convertedValues     map[any]cachedRuntimeValue
 	readOnlyNewIndex    *rt.GoFunction
 	skipBaseFn          func(name string) bool
 	buildGlobalsFn      func(env *rt.Table) error
@@ -500,18 +500,18 @@ type valueBridge struct {
 }
 
 const (
-	conversionCacheEntryBytes = uint64(unsafe.Sizeof(Value{}) + unsafe.Sizeof(cachedRuntimeValue{}))
+	conversionCacheEntryBytes = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(cachedRuntimeValue{}))
 	iterateKeyEntryBytes      = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
 )
 
-func (bridge *valueBridge) cacheConvertedValue(key Value, runtimeValue rt.Value, subtreeHeight int) {
+func (bridge *valueBridge) cacheConvertedValue(key any, runtimeValue rt.Value, subtreeHeight int) {
 	runtimeInstance := bridge.machine.Runtime()
 	if len(bridge.convertedValues) == 0 {
 		if runtimeInstance != nil {
 			runtimeInstance.RequireMem(decodedTableHeaderBytes)
 		}
 		if bridge.convertedValues == nil {
-			bridge.convertedValues = make(map[Value]cachedRuntimeValue)
+			bridge.convertedValues = make(map[any]cachedRuntimeValue)
 		}
 	}
 	if _, exists := bridge.convertedValues[key]; !exists && runtimeInstance != nil {
@@ -548,7 +548,7 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 	case KindTable:
 		isFrozen := value.frozen || forceFrozen
 		if isFrozen && value.ref != nil {
-			if cached, ok := bridge.convertedValues[value]; ok {
+			if cached, ok := bridge.convertedValues[value.ref]; ok {
 				if depth+cached.subtreeHeight > vm.MaxValueDepth() {
 					return rt.NilValue, 0, ErrNestingTooDeep
 				}
@@ -578,7 +578,7 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 			}
 			table.Freeze()
 			result := rt.TableValue(table)
-			bridge.cacheConvertedValue(value, result, subtreeHeight)
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
 			return result, subtreeHeight, nil
 		}
 		var fields map[string]Value
@@ -624,13 +624,13 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		}
 		result := rt.TableValue(table)
 		if isFrozen && value.ref != nil {
-			bridge.cacheConvertedValue(value, result, subtreeHeight)
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
 		}
 		return result, subtreeHeight, nil
 	case KindList:
 		isFrozen := value.frozen || forceFrozen
 		if isFrozen && value.ref != nil {
-			if cached, ok := bridge.convertedValues[value]; ok {
+			if cached, ok := bridge.convertedValues[value.ref]; ok {
 				if depth+cached.subtreeHeight > vm.MaxValueDepth() {
 					return rt.NilValue, 0, ErrNestingTooDeep
 				}
@@ -684,7 +684,7 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		}
 		result := rt.TableValue(table)
 		if isFrozen && value.ref != nil {
-			bridge.cacheConvertedValue(value, result, subtreeHeight)
+			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
 		}
 		return result, subtreeHeight, nil
 	case KindFunc:
@@ -692,11 +692,11 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 		if data == nil || data.callback == nil {
 			return rt.NilValue, 0, nil
 		}
-		if cached, ok := bridge.convertedValues[value]; ok {
+		if cached, ok := bridge.convertedValues[data]; ok {
 			return cached.value, 0, nil
 		}
 		result := rt.FunctionValue(bridge.newHostGoFunction(value.text, data.callback))
-		bridge.cacheConvertedValue(value, result, 0)
+		bridge.cacheConvertedValue(data, result, 0)
 		return result, 0, nil
 	case KindHandle:
 		runtimeValue, err := bridge.handleToRuntimeValue(value)
