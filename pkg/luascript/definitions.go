@@ -348,26 +348,26 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 			if strings.TrimSpace(fn.Name) == "" {
 				return fmt.Errorf("luascript: handle %q: function name must not be empty", name)
 			}
-			if item.HandleType != nil {
-				if _, ok := runtimeMethods[fn.Name]; ok {
-					if err := validateFunctionParamsAndReturns(fn); err != nil {
-						return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
-					}
-					if _, exists := methods[fn.Name]; exists {
-						return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
-					}
-					methods[fn.Name] = &functionSpec{
-						name:        fn.Name,
-						description: fn.Description,
-						params:      fn.Params,
-						returns:     fn.Returns,
-						omitSelf:    true,
-					}
-					continue
-				}
-			}
 			parts := strings.Split(fn.Name, ".")
 			if len(parts) == 1 {
+				if item.HandleType != nil {
+					if _, ok := runtimeMethods[fn.Name]; ok {
+						if err := validateFunctionParamsAndReturns(fn); err != nil {
+							return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
+						}
+						if _, exists := methods[fn.Name]; exists {
+							return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
+						}
+						methods[fn.Name] = &functionSpec{
+							name:        fn.Name,
+							description: fn.Description,
+							params:      fn.Params,
+							returns:     fn.Returns,
+							omitSelf:    true,
+						}
+						continue
+					}
+				}
 				if err := validateFunctionSignature(fn, false); err != nil {
 					return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
 				}
@@ -382,6 +382,26 @@ func (renderer *definitionRenderer) registerHandles(handles []SurfaceHandle) err
 					omitSelf:    true,
 				}
 				continue
+			}
+			if item.HandleType != nil {
+				if _, isRuntime := runtimeMethods[fn.Name]; isRuntime {
+					if _, hasRootField := fields[parts[0]]; !hasRootField {
+						if err := validateFunctionParamsAndReturns(fn); err != nil {
+							return fmt.Errorf("luascript: handle %q function %q: %w", name, fn.Name, err)
+						}
+						if _, exists := methods[fn.Name]; exists {
+							return fmt.Errorf("luascript: handle %q has duplicate function %q", name, fn.Name)
+						}
+						methods[fn.Name] = &functionSpec{
+							name:        fn.Name,
+							description: fn.Description,
+							params:      fn.Params,
+							returns:     fn.Returns,
+							omitSelf:    true,
+						}
+						continue
+					}
+				}
 			}
 			if err := attachDottedFunction(fields, parts, fn, false); err != nil {
 				return fmt.Errorf("luascript: handle %q: %w", name, err)
@@ -796,7 +816,7 @@ func (renderer *definitionRenderer) render() ([]byte, error) {
 	for _, funcName := range sortedMapKeys(renderer.rootFuncs) {
 		fn := renderer.rootFuncs[funcName]
 		var supporting []emittedClass
-		returnTypes, err := renderer.resolveReturns(fn.returns, renderer.options.ClassPrefix+toPascalCase(funcName), &supporting)
+		returnTypes, err := renderer.resolveReturns(fn.returns, renderer.options.ClassPrefix+toPascalCaseForPrefix(renderer.options.ClassPrefix, funcName), &supporting)
 		if err != nil {
 			return nil, err
 		}
@@ -935,7 +955,7 @@ func (renderer *definitionRenderer) resolveFieldType(node *recordNode, parentPre
 	if node.hasStructure() {
 		className := node.className
 		if className == "" {
-			className = parentPrefix + toPascalCase(node.name)
+			className = parentPrefix + toPascalCaseForPrefix(parentPrefix, node.name)
 			if node.isListElement {
 				className += "Item"
 			}
@@ -1639,13 +1659,31 @@ var luaKeywords = map[string]struct{}{
 	"while":    {},
 }
 
+func toPascalCaseSegment(segment string) string {
+	converted := toPascalCase(segment)
+	if converted == "" {
+		return segment
+	}
+	if converted[0] >= '0' && converted[0] <= '9' {
+		return "_" + converted
+	}
+	return converted
+}
+
+func toPascalCaseForPrefix(prefix, identifier string) string {
+	if prefix == "" || strings.HasSuffix(prefix, ".") {
+		return toPascalCaseSegment(identifier)
+	}
+	return toPascalCase(identifier)
+}
+
 func toPascalCaseDotted(identifier string) string {
 	if !strings.Contains(identifier, ".") {
-		return toPascalCase(identifier)
+		return toPascalCaseSegment(identifier)
 	}
 	segments := strings.Split(identifier, ".")
 	for index, segment := range segments {
-		segments[index] = toPascalCase(segment)
+		segments[index] = toPascalCaseSegment(segment)
 	}
 	return strings.Join(segments, ".")
 }

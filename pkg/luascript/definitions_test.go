@@ -946,6 +946,63 @@ func TestRenderDefinitionsDottedClassPrefix(t *testing.T) {
 	assert.Contains(t, output, "---@class MyHost.ContextInspectResult\n")
 }
 
+func TestRenderDefinitionsDottedReviewRegressions(t *testing.T) {
+	// Live handle with a literal dotted method key alongside a separate blackboard record field.
+	liveHandle, err := luascript.NewHandleType("MyHost._3D", luascript.HandleTypeOptions{
+		Methods: map[string]luascript.HostFunc{
+			"blackboard.get": func(*luascript.HostCall) ([]luascript.Value, error) { return nil, nil },
+		},
+		Index: func(*luascript.HostCall, string) (luascript.Value, error) { return luascript.Nil(), nil },
+	})
+	require.NoError(t, err)
+
+	surface := luascript.HostSurface{
+		Enums: []luascript.SurfaceEnum{
+			{Name: "MyHost._3DMode", Values: []string{"enabled"}},
+		},
+		Handles: []luascript.SurfaceHandle{
+			{
+				HandleType: liveHandle,
+				Fields: []luascript.SurfaceField{
+					{Name: "blackboard", Type: "table"},
+				},
+				Methods: []luascript.SurfaceFunction{
+					{
+						Name:    "blackboard.get",
+						Returns: []luascript.SurfaceReturn{{Type: "string"}},
+					},
+				},
+				Functions: []luascript.SurfaceFunction{
+					{
+						Name:    "blackboard.get",
+						Params:  []luascript.SurfaceParam{{Name: "key", Type: "string"}},
+						Returns: []luascript.SurfaceReturn{{Type: "integer"}},
+					},
+				},
+			},
+		},
+		Fields: []luascript.SurfaceField{
+			{Name: "_3d", Fields: []luascript.SurfaceField{{Name: "x", Type: "int32"}}},
+		},
+	}
+
+	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
+	require.NoError(t, err)
+	output := string(rendered)
+
+	_, err = luascript.Compile("dotted_regressions.meta.lua", rendered, luascript.CompileOptions{
+		MaxSourceBytes: len(rendered) + 1024,
+	})
+	require.NoError(t, err, "rendered definitions must compile as valid Lua 5.5:\n%s", output)
+
+	assert.Contains(t, output, "---@alias MyHost._3DMode\n")
+	assert.Contains(t, output, "---@class MyHost._3D\n")
+	assert.Contains(t, output, "---@class MyHost._3DBlackboard\n")
+	assert.Contains(t, output, `---@field ["blackboard.get"] fun(self: MyHost._3D): string`+"\n")
+	assert.Contains(t, output, "---@field get fun(key: string): integer\n")
+	assert.Contains(t, output, "---@class _3d\n")
+}
+
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {
 	tests := []struct {
 		name    string
