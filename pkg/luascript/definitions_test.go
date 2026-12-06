@@ -1121,6 +1121,13 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 				},
 			},
 		},
+		Fields: []luascript.SurfaceField{
+			{
+				Name:   "settings",
+				Type:   "[[{]] | table",
+				Fields: []luascript.SurfaceField{{Name: "value", Type: "string"}},
+			},
+		},
 	}
 
 	rendered, err := luascript.RenderDefinitions(surface, luascript.DefinitionsOptions{})
@@ -1153,6 +1160,10 @@ func TestRenderDefinitionsNullableVsOptionalParams(t *testing.T) {
 	assert.Contains(t, output, "---@param table_cb fun(): {value: string | boolean}\n")
 	assert.Contains(t, output, "---@param ...? integer | nil\n")
 	assert.Contains(t, output, "function write(key, value, tag, meta, cb, table_cb, ...) end\n")
+
+	// Brace inside Lua long string literal does not suppress top-level union separator.
+	assert.Contains(t, output, "---@class Settings\n")
+	assert.Contains(t, output, "---@type [[{]] | Settings\n")
 }
 
 func TestRenderDefinitionsDottedAndSelflessValidationErrors(t *testing.T) {

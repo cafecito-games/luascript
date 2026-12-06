@@ -1455,6 +1455,12 @@ func hasMatchingEnclosingDelimiters(text string, openChar, closeChar byte) bool 
 			quote = ch
 			continue
 		}
+		if ch == '[' {
+			if endIndex, ok := longStringClosingIndex(text, index); ok {
+				index = endIndex
+				continue
+			}
+		}
 		switch ch {
 		case openChar:
 			depth++
@@ -1487,6 +1493,12 @@ func splitTopLevel(text string, separator byte) []string {
 				quote = 0
 			}
 			continue
+		}
+		if ch == '[' {
+			if endIndex, ok := longStringClosingIndex(text, index); ok {
+				index = endIndex
+				continue
+			}
 		}
 		switch ch {
 		case '"', '\'':
@@ -1524,6 +1536,27 @@ func splitTopLevel(text string, separator byte) []string {
 	}
 	parts = append(parts, text[start:])
 	return parts
+}
+
+func longStringClosingIndex(text string, start int) (int, bool) {
+	if start >= len(text) || text[start] != '[' {
+		return 0, false
+	}
+	equals := 0
+	index := start + 1
+	for index < len(text) && text[index] == '=' {
+		equals++
+		index++
+	}
+	if index >= len(text) || text[index] != '[' {
+		return 0, false
+	}
+	closing := "]" + strings.Repeat("=", equals) + "]"
+	found := strings.Index(text[index+1:], closing)
+	if found < 0 {
+		return len(text) - 1, true
+	}
+	return index + 1 + found + len(closing) - 1, true
 }
 
 func isQuotedLiteral(text string) bool {
