@@ -449,6 +449,59 @@ func (t *Thread) CallContextUsage(definition RuntimeContextDef, fn func() error)
 	return
 }
 
+// CallRootContextUsage is a single-frame fast path for CallContextUsage when
+// executing directly on a clean unlimited root context. It configures and
+// restores the root frame in place without pushing onto or popping from the
+// parent context stack, falling back to CallContextUsage otherwise.
+func (t *Thread) CallRootContextUsage(definition RuntimeContextDef, fn func() error) (used RuntimeResources, err error) {
+	if len(t.parents) != 0 || t.view != nil ||
+		t.hardLimits != (RuntimeResources{}) || t.softLimits != (RuntimeResources{}) ||
+		t.requiredFlags != 0 || t.stopLevel != 0 || t.Runtime.status != StatusLive {
+		return t.CallContextUsage(definition, fn)
+	}
+	t.beginRootCallContext(definition)
+	startCont, closeStackHeight := t.CurrentCont(), t.size()
+	t.startCont = startCont
+	protectedCallDepth := t.protectedCallDepth
+	defer func() {
+		t.protectedCallDepth = protectedCallDepth
+		if recovered := recover(); recovered != nil {
+			termErr, ok := recovered.(ContextTerminationError)
+			if ok {
+				activeCont := t.CurrentCont()
+				if t.runningThread != nil && t.runningThread.currentCont != nil {
+					activeCont = t.runningThread.currentCont
+				}
+				termErr = attachTerminationLocation(termErr, activeCont)
+			}
+			t.resetActiveCoroutines()
+			t.truncateCloseStack(closeStackHeight)
+			used = t.endRootCallContext()
+			if !ok {
+				panic(recovered)
+			}
+			err = termErr
+			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
+		}
+		used = t.endRootCallContext()
+	}()
+	err = fn()
+	if t.Runtime.Status() == StatusKilled {
+		termErr := attachTerminationLocation(t.termErr, t.CurrentCont())
+		t.truncateCloseStack(closeStackHeight)
+		err = termErr
+		return
+	}
+	err = t.cleanupCloseStack(startCont, closeStackHeight, err)
+	if err != nil {
+		t.setStatus(StatusError)
+	}
+	return
+}
+
 // StartCallContext pushes a quota context and runs f. If f returns ErrBudgetSuspended,
 // the quota context, close stack, and protected call depth remain live so execution
 // can be resumed via ResumeCallContext or abandoned by resetting the runtime.

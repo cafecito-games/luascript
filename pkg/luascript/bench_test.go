@@ -787,6 +787,37 @@ func BenchmarkVMCallPinnedFloor(b *testing.B) {
 				}
 			}
 		})
+
+		b.Run(testCase.name+"Call1", func(b *testing.B) {
+			instance, vmErr := luascript.NewVM(luascript.VMOptions{
+				Limits:            luascript.DefaultLimits(),
+				UncheckedBytecode: true,
+			})
+			if vmErr != nil {
+				b.Fatal(vmErr)
+			}
+			pinnedCtx, pinErr := instance.Pin(ctxTable)
+			if pinErr != nil {
+				b.Fatal(pinErr)
+			}
+			pinnedArgs, pinErr := instance.Pin(argsTable)
+			if pinErr != nil {
+				b.Fatal(pinErr)
+			}
+			var argumentBuffer [2]luascript.Value
+			argumentBuffer[0] = pinnedCtx
+			argumentBuffer[1] = pinnedArgs
+			if _, callErr := instance.Call1(testCase.chunk, luascript.CallOptions{}, argumentBuffer[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, callErr := instance.Call1(testCase.chunk, luascript.CallOptions{}, argumentBuffer[:]...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
 	}
 }
 

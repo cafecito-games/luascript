@@ -267,6 +267,7 @@ func newVM(options VMOptions, strict bool) (*VM, error) {
 	bridge.buildGlobalsFn = bridge.applyPendingGlobals
 	bridge.buildArgumentsFn = bridge.buildPendingArguments
 	bridge.decodeResultsFn = bridge.decodeResults
+	bridge.decodeResult1Fn = bridge.decodeResult1
 	return &VM{
 		limits:  limits,
 		machine: machine,
@@ -497,6 +498,50 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 	return instance.bridge.finalizeResult(usage, profileEntries, options.RandomSeed, err)
 }
 
+// Call1 executes a precompiled chunk that returns a Lua function and invokes
+// that function with arguments inside a single fresh call environment and
+// metered quota budget, returning only the first decoded return value (or Nil()
+// when the function returns no values).
+//
+// Call1 avoids constructing an EvalResult or allocating a return-value slice
+// and decodes scalar returns (nil, bool, int, float, string) on a fast path.
+// CallOptions.Profile and CallOptions.ResultBuffer are ignored.
+func (instance *VM) Call1(chunk *Chunk, options CallOptions, arguments ...Value) (Value, error) {
+	if chunk == nil || chunk.unit == nil {
+		return Nil(), ErrNilChunk
+	}
+	if instance.machine.IsRunning() {
+		return Nil(), &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return Nil(), ErrVMSuspended
+	}
+
+	instance.bridge.prepare(options.Globals, arguments, nil)
+	buildArguments := emptyArgumentsBuilder
+	if len(arguments) > 0 {
+		buildArguments = instance.bridge.buildArgumentsFn
+	}
+	envCapacity := envTableLayout(instance.machine, options.Globals)
+	var skipBase func(name string) bool
+	var buildGlobals func(env *rt.Table) error
+	if len(options.Globals) > 0 {
+		skipBase = instance.bridge.skipBaseFn
+		buildGlobals = instance.bridge.buildGlobalsFn
+	}
+	err := instance.machine.Call1(
+		options.Context,
+		chunk.unit,
+		options.RandomSeed,
+		envCapacity,
+		skipBase,
+		buildGlobals,
+		buildArguments,
+		instance.bridge.decodeResult1Fn,
+	)
+	return instance.bridge.finalizeResult1(err)
+}
+
 // StartEval starts executing chunk in resumable mode.
 //   - If execution finishes within the budget: suspended == nil, err == nil,
 //     result.Values holds return values, result.Usage holds total usage.
@@ -715,27 +760,31 @@ func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
 
 func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value, resultBuffer []Value) {
 	bridge.callSequence++
-	bridge.argumentError = nil
-	bridge.secondArgumentError = nil
-	bridge.callbackErrors = nil
-	bridge.results = nil
+	if bridge.dirty {
+		bridge.argumentError = nil
+		bridge.secondArgumentError = nil
+		bridge.callbackErrors = nil
+		bridge.results = nil
+		bridge.result1 = Value{}
+		if len(bridge.handleByValue) > 0 {
+			clear(bridge.handleByValue)
+		}
+		if len(bridge.handleByData) > 0 {
+			clear(bridge.handleByData)
+		}
+		if len(bridge.convertedValues) > 0 {
+			clear(bridge.convertedValues)
+		}
+		for index := range bridge.userDataPoolUsed {
+			bridge.userDataPool[index].Clear()
+		}
+		bridge.userDataPoolUsed = 0
+		bridge.resetHostCallPool()
+	}
+	bridge.dirty = true
 	bridge.resultBuffer = resultBuffer[:0]
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
-	if len(bridge.handleByValue) > 0 {
-		clear(bridge.handleByValue)
-	}
-	if len(bridge.handleByData) > 0 {
-		clear(bridge.handleByData)
-	}
-	if len(bridge.convertedValues) > 0 {
-		clear(bridge.convertedValues)
-	}
-	for index := range bridge.userDataPoolUsed {
-		bridge.userDataPool[index].Clear()
-	}
-	bridge.userDataPoolUsed = 0
-	bridge.resetHostCallPool()
 }
 
 func (bridge *valueBridge) hasPendingGlobal(name string) bool {
@@ -749,7 +798,43 @@ func (bridge *valueBridge) buildPendingArguments(buffer []rt.Value) ([]rt.Value,
 	if cap(converted) < len(arguments) {
 		converted = make([]rt.Value, 0, len(arguments))
 	}
+	runtimeInstance := bridge.machine.Runtime()
 	for _, argument := range arguments {
+		if argument.ref == nil {
+			switch argument.kind {
+			case KindNil:
+				converted = append(converted, rt.NilValue)
+				continue
+			case KindBool:
+				converted = append(converted, rt.BoolValue(argument.scalar != 0))
+				continue
+			case KindInt:
+				converted = append(converted, rt.IntValue(int64(argument.scalar)))
+				continue
+			case KindFloat:
+				converted = append(converted, rt.FloatValue(math.Float64frombits(argument.scalar)))
+				continue
+			case KindString:
+				runtimeInstance.RequireBytes(len(argument.text))
+				converted = append(converted, rt.StringValue(argument.text))
+				continue
+			}
+		} else if pinned, ok := argument.ref.(*pinnedValue); ok && pinned != nil && pinned.owner == bridge {
+			if pinned.subtreeHeight > vm.MaxValueDepth() {
+				return nil, ErrNestingTooDeep
+			}
+			if pinned.lastChargedCall != bridge.callSequence {
+				pinned.lastChargedCall = bridge.callSequence
+				if pinned.cpuCost > 0 {
+					runtimeInstance.RequireCPU(pinned.cpuCost)
+				}
+				if pinned.memCost > 0 {
+					runtimeInstance.RequireMem(pinned.memCost)
+				}
+			}
+			converted = append(converted, pinned.runtimeValue)
+			continue
+		}
 		runtimeValue, err := bridge.toRuntimeValue(argument, 0, false)
 		if err != nil {
 			return nil, err
@@ -804,9 +889,33 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	} else {
 		values = make([]Value, len(rawResults))
 	}
+	for index, rawVal := range rawResults {
+		if scalar, ok := decodeScalar(rawVal); ok {
+			values[index] = scalar
+			continue
+		}
+		return bridge.decodeResultsComplex(runtimeInstance, rawResults, values, index, useResultBuffer)
+	}
+	bridge.results = values
+	return nil
+}
+
+//go:noinline
+func (bridge *valueBridge) decodeResultsComplex(
+	runtimeInstance *rt.Runtime,
+	rawResults []rt.Value,
+	values []Value,
+	startIndex int,
+	useResultBuffer bool,
+) error {
 	decoder := newValueDecoder(runtimeInstance, bridge.strict)
 	decoder.detachHandles = true
-	for index, rawVal := range rawResults {
+	for index := startIndex; index < len(rawResults); index++ {
+		rawVal := rawResults[index]
+		if scalar, ok := decodeScalar(rawVal); ok {
+			values[index] = scalar
+			continue
+		}
 		converted, convErr := decoder.convert(rawVal, 0)
 		if convErr != nil {
 			if useResultBuffer {
@@ -823,11 +932,42 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	return nil
 }
 
+func (bridge *valueBridge) decodeResult1(rawVal rt.Value, hasResult bool) error {
+	if bridge.argumentError != nil || !hasResult {
+		bridge.result1 = Nil()
+		return nil
+	}
+	runtimeInstance := bridge.machine.Runtime()
+	runtimeInstance.RequireCPU(1)
+	if scalar, ok := decodeScalar(rawVal); ok {
+		bridge.result1 = scalar
+		return nil
+	}
+	return bridge.decodeResult1Complex(runtimeInstance, rawVal)
+}
+
+//go:noinline
+func (bridge *valueBridge) decodeResult1Complex(runtimeInstance *rt.Runtime, rawVal rt.Value) error {
+	decoder := newValueDecoder(runtimeInstance, bridge.strict)
+	decoder.detachHandles = true
+	converted, convErr := decoder.convert(rawVal, 0)
+	if convErr != nil {
+		if bridge.strict {
+			return fmt.Errorf("return value 1: %w", convErr)
+		}
+		return convErr
+	}
+	bridge.result1 = converted
+	return nil
+}
+
 func (bridge *valueBridge) clear() {
+	bridge.dirty = false
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
 	bridge.results = nil
+	bridge.result1 = Value{}
 	bridge.resultBuffer = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
@@ -840,22 +980,55 @@ func (bridge *valueBridge) clear() {
 	if len(bridge.convertedValues) > 0 {
 		clear(bridge.convertedValues)
 	}
-	for index := range bridge.userDataPoolUsed {
-		bridge.userDataPool[index].Clear()
+	if bridge.userDataPoolUsed > 0 {
+		for index := range bridge.userDataPoolUsed {
+			bridge.userDataPool[index].Clear()
+		}
+		bridge.userDataPoolUsed = 0
 	}
-	bridge.userDataPoolUsed = 0
-	for index := range bridge.handlePoolUsed {
-		data := bridge.handlePool[index]
-		data.handleType = nil
-		data.value = nil
-		data.generation = 0
-	}
-	bridge.handlePoolUsed = 0
-	bridge.handleGeneration++
-	if bridge.handleGeneration == 0 {
-		bridge.handleGeneration = 1
+	if bridge.handlePoolUsed > 0 {
+		for index := range bridge.handlePoolUsed {
+			data := bridge.handlePool[index]
+			data.handleType = nil
+			data.value = nil
+			data.generation = 0
+		}
+		bridge.handlePoolUsed = 0
+		bridge.handleGeneration++
+		if bridge.handleGeneration == 0 {
+			bridge.handleGeneration = 1
+		}
 	}
 	bridge.resetHostCallPool()
+}
+
+func (bridge *valueBridge) finalizeResult1(err error) (Value, error) {
+	argumentError := bridge.argumentError
+	secondArgumentError := bridge.secondArgumentError
+	result := bridge.result1
+
+	if argumentError == nil && err == nil {
+		bridge.clear()
+		return result, nil
+	}
+	if argumentError != nil {
+		var joined []error
+		if err != nil && !bridge.machine.MatchesObservedArgError(err) {
+			joined = append(joined, translateObservedError(bridge.machine, err))
+		}
+		joined = append(joined, argumentError)
+		if secondArgumentError != nil {
+			joined = append(joined, secondArgumentError)
+		}
+		bridge.clear()
+		if len(joined) == 1 {
+			return Nil(), argumentError
+		}
+		return Nil(), errors.Join(joined...)
+	}
+	translated := translateObservedError(bridge.machine, err)
+	bridge.clear()
+	return Nil(), translated
 }
 
 func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.ProfileEntry, randomSeed uint64, err error) (EvalResult, error) {
@@ -863,7 +1036,6 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.Pr
 	secondArgumentError := bridge.secondArgumentError
 	callbackErrors := bridge.callbackErrors
 	results := bridge.results
-	defer bridge.clear()
 
 	var profile []ProfileEntry
 	if len(profileEntries) > 0 {
@@ -897,14 +1069,18 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.Pr
 		if secondArgumentError != nil {
 			joined = append(joined, secondArgumentError)
 		}
+		bridge.clear()
 		if len(joined) == 1 {
 			return result, argumentError
 		}
 		return result, errors.Join(joined...)
 	}
 	if err != nil {
-		return result, translateObservedError(bridge.machine, err)
+		translated := translateObservedError(bridge.machine, err)
+		bridge.clear()
+		return result, translated
 	}
+	bridge.clear()
 	result.Values = results
 	return result, nil
 }

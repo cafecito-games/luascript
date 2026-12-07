@@ -213,6 +213,67 @@ func TestPopContextUsageMatchesPopContextAndZeroAllocs(t *testing.T) {
 	assert.Zero(t, allocs, "CallContextUsage should allocate 0 objects")
 }
 
+func TestCallRootContextUsageMatchesCallContextAndZeroAllocs(t *testing.T) {
+	runtimeInstance := New(io.Discard)
+	mainThread := runtimeInstance.MainThread()
+
+	definition := RuntimeContextDef{
+		HardLimits:    RuntimeResources{Cpu: 1000, Memory: 4096},
+		RequiredFlags: ComplyCpuSafe | ComplyMemSafe,
+	}
+
+	genBefore := runtimeInstance.ResetGeneration()
+	used, err := mainThread.CallRootContextUsage(definition, func() error {
+		runtimeInstance.RequireCPU(42)
+		runtimeInstance.RequireMem(128)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, RuntimeResources{Cpu: 42, Memory: 128}, used)
+	assert.Greater(t, runtimeInstance.ResetGeneration(), genBefore, "CallRootContextUsage must advance ResetGeneration")
+	assert.Equal(t, StatusLive, runtimeInstance.Status())
+	assert.Equal(t, RuntimeResources{}, runtimeInstance.HardLimits())
+
+	// Verify killed context clamping matches CallContextUsage.
+	tightDefinition := RuntimeContextDef{
+		HardLimits:    RuntimeResources{Cpu: 10, Memory: 4096},
+		RequiredFlags: ComplyCpuSafe | ComplyMemSafe,
+	}
+	killedUsed, killedErr := mainThread.CallRootContextUsage(tightDefinition, func() error {
+		runtimeInstance.RequireCPU(25)
+		return nil
+	})
+	require.Error(t, killedErr)
+	assert.Equal(t, uint64(10), killedUsed.Cpu)
+	assert.Equal(t, StatusLive, runtimeInstance.Status())
+	assert.Equal(t, RuntimeResources{}, runtimeInstance.HardLimits())
+
+	// Verify fallback when called inside an already-pushed nested context.
+	runtimeInstance.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100}})
+	nestedUsed, nestedErr := mainThread.CallRootContextUsage(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 50}}, func() error {
+		runtimeInstance.RequireCPU(15)
+		return nil
+	})
+	require.NoError(t, nestedErr)
+	assert.Equal(t, uint64(15), nestedUsed.Cpu)
+	outerUsed, ok := runtimeInstance.PopContextUsage()
+	require.True(t, ok)
+	assert.Equal(t, uint64(15), outerUsed.Cpu)
+
+	// Verify zero allocations on the hot CallRootContextUsage path.
+	fn := func() error {
+		runtimeInstance.RequireCPU(5)
+		return nil
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_, callErr := mainThread.CallRootContextUsage(definition, fn)
+		if callErr != nil {
+			t.Fatalf("unexpected error: %v", callErr)
+		}
+	})
+	assert.Zero(t, allocs, "CallRootContextUsage should allocate 0 objects")
+}
+
 func TestClosurePoolReusesSlotsAndPreservesAccounting(t *testing.T) {
 	runtimeInstance := New(io.Discard, WithClosurePool())
 	code0 := &Code{code: []code.Opcode{code.Call(0)}, RegCount: 1, UpvalueCount: 0}
