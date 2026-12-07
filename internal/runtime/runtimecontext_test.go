@@ -1,10 +1,14 @@
 package runtime
 
 import (
+	"io"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/cafecito-games/luascript/internal/code"
 )
 
 func TestRuntimeResourcesDominates(t *testing.T) {
@@ -136,4 +140,169 @@ func TestAllocatedMemUnchangedByKilledChildPop(t *testing.T) {
 	manager.ReleaseMem(5)
 	assert.Equal(t, uint64(5), manager.UsedResources().Memory)
 	assert.Equal(t, uint64(10), manager.AllocatedMem())
+}
+
+func TestPopContextUsageMatchesPopContextAndZeroAllocs(t *testing.T) {
+	runtimeInstance := New(io.Discard)
+	mainThread := runtimeInstance.MainThread()
+
+	definition := RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 1000, Memory: 4096},
+	}
+
+	ctx, err := mainThread.CallContext(definition, func() error {
+		runtimeInstance.RequireCPU(42)
+		runtimeInstance.RequireMem(128)
+		return nil
+	})
+	require.NoError(t, err)
+
+	used, err := mainThread.CallContextUsage(definition, func() error {
+		runtimeInstance.RequireCPU(42)
+		runtimeInstance.RequireMem(128)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ctx.TotalUsedResources(), used)
+
+	// Verify killed context clamping matches PopContext.
+	tightDefinition := RuntimeContextDef{
+		HardLimits: RuntimeResources{Cpu: 10, Memory: 4096},
+	}
+	killedCtx, killedErr := mainThread.CallContext(tightDefinition, func() error {
+		runtimeInstance.RequireCPU(25)
+		return nil
+	})
+	require.Error(t, killedErr)
+	killedUsed, killedUsageErr := mainThread.CallContextUsage(tightDefinition, func() error {
+		runtimeInstance.RequireCPU(25)
+		return nil
+	})
+	require.Error(t, killedUsageErr)
+	assert.Equal(t, killedCtx.TotalUsedResources(), killedUsed)
+
+	// Verify Parent() view detaches cleanly when PopContextUsage pops a viewed frame.
+	var manager runtimeContextManager
+	manager.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 100}})
+	manager.RequireCPU(15)
+	manager.PushContext(RuntimeContextDef{HardLimits: RuntimeResources{Cpu: 50}})
+	parentView := manager.Parent()
+	require.NotNil(t, parentView)
+	manager.RequireCPU(7)
+	innerUsed, ok := manager.PopContextUsage()
+	require.True(t, ok)
+	assert.Equal(t, RuntimeResources{Cpu: 7}, innerUsed)
+	assert.Equal(t, uint64(22), parentView.UsedResources().Cpu)
+	outerUsed, ok := manager.PopContextUsage()
+	require.True(t, ok)
+	assert.Equal(t, RuntimeResources{Cpu: 22}, outerUsed)
+	assert.Equal(t, StatusDone, parentView.Status())
+	assert.Equal(t, uint64(22), parentView.TotalUsedResources().Cpu)
+
+	// Verify zero allocations on the hot PopContextUsage path.
+	fn := func() error {
+		runtimeInstance.RequireCPU(5)
+		return nil
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_, callErr := mainThread.CallContextUsage(definition, fn)
+		if callErr != nil {
+			t.Fatalf("unexpected error: %v", callErr)
+		}
+	})
+	assert.Zero(t, allocs, "CallContextUsage should allocate 0 objects")
+}
+
+func TestClosurePoolReusesSlotsAndPreservesAccounting(t *testing.T) {
+	runtimeInstance := New(io.Discard, WithClosurePool())
+	code0 := &Code{code: []code.Opcode{code.Call(0)}, RegCount: 1, UpvalueCount: 0}
+	code1 := &Code{code: []code.Opcode{code.Call(0)}, RegCount: 1, UpvalueCount: 1}
+	code2 := &Code{code: []code.Opcode{code.Call(0)}, RegCount: 1, UpvalueCount: 2}
+	code3 := &Code{code: []code.Opcode{code.Call(0)}, RegCount: 1, UpvalueCount: 3}
+
+	// Warm up chunk 0.
+	closure0 := NewClosure(runtimeInstance, code0)
+	assert.Empty(t, closure0.Upvalues)
+	closure1 := NewClosure(runtimeInstance, code1)
+	closure1.AddUpvalue(NewCell(IntValue(1)))
+	closure2 := NewClosure(runtimeInstance, code2)
+	closure2.AddUpvalue(NewCell(IntValue(2)))
+	closure2.AddUpvalue(NewCell(IntValue(3)))
+	assert.Equal(t, IntValue(1), closure1.GetUpvalue(0))
+	assert.Equal(t, IntValue(3), closure2.GetUpvalue(1))
+	runtimeInstance.ResetClosurePool()
+
+	// Exact memory accounting must match Closure struct size + upvalue Cell sizes.
+	used, err := runtimeInstance.MainThread().CallContextUsage(RuntimeContextDef{
+		HardLimits: RuntimeResources{Memory: 4096},
+	}, func() error {
+		_ = NewClosure(runtimeInstance, code0)
+		_ = NewClosure(runtimeInstance, code1)
+		_ = NewClosure(runtimeInstance, code2)
+		_ = NewClosure(runtimeInstance, code3)
+		return nil
+	})
+	require.NoError(t, err)
+	wantMemory := uint64(4)*uint64(unsafe.Sizeof(Closure{})) + uint64(6)*uint64(unsafe.Sizeof(Cell{}))
+	assert.Equal(t, wantMemory, used.Memory)
+	runtimeInstance.ResetClosurePool()
+
+	// Overflowing beyond max pooled slots falls back to heap and drops extra chunks on reset.
+	for range closurePoolChunkSize*closurePoolMaxChunks + 10 {
+		closure := NewClosure(runtimeInstance, code1)
+		assert.Len(t, closure.Upvalues, 1)
+	}
+	runtimeInstance.ResetClosurePool()
+	assert.NotNil(t, runtimeInstance.closurePool.chunks[0])
+	for index := 1; index < closurePoolMaxChunks; index++ {
+		assert.Nil(t, runtimeInstance.closurePool.chunks[index])
+	}
+
+	// Zero allocations for up to 2 upvalues on pooled runtime.
+	cell := NewCell(IntValue(7))
+	allocs := testing.AllocsPerRun(50, func() {
+		first := NewClosure(runtimeInstance, code0)
+		second := NewClosure(runtimeInstance, code1)
+		second.AddUpvalue(cell)
+		third := NewClosure(runtimeInstance, code2)
+		third.AddUpvalue(cell)
+		third.AddUpvalue(cell)
+		_ = first
+		runtimeInstance.ResetClosurePool()
+	})
+	assert.Zero(t, allocs, "pooled NewClosure with <=2 upvalues should allocate 0 objects")
+}
+
+func TestTableTemplateDirtyTrackingAndRestore(t *testing.T) {
+	runtimeInstance := New(io.Discard)
+	base := runtimeInstance.NewTableWithCapacity(0, 4)
+	runtimeInstance.SetTable(base, StringValue("alpha"), IntValue(1))
+	runtimeInstance.SetTable(base, StringValue("beta"), IntValue(2))
+	runtimeInstance.SetTable(base, StringValue("_G"), TableValue(base))
+	template := NewTableTemplate(base, StringValue("_G"))
+	assert.Equal(t, 4, template.HashSlotCount())
+
+	reused := runtimeInstance.PrepareReusedFromTemplate(nil, template)
+	assert.False(t, reused.IsDirty())
+	assert.Equal(t, TableValue(reused), reused.Get(StringValue("_G")))
+	assert.Equal(t, IntValue(1), reused.Get(StringValue("alpha")))
+	firstID := reused.objectID()
+
+	// Read-only reuse assigns a new ID and keeps dirty == false.
+	reused2 := runtimeInstance.PrepareReusedFromTemplate(reused, template)
+	assert.Same(t, reused, reused2)
+	assert.NotEqual(t, firstID, reused2.objectID())
+	assert.False(t, reused2.IsDirty())
+
+	// Mutation via setIndexStringAt marks dirty and RestoreFromTemplate restores cleanly.
+	var hint lookupHint
+	require.NoError(t, setIndexStringAt(runtimeInstance.MainThread(), TableValue(reused2), StringValue("alpha"), NilValue, &hint))
+	assert.True(t, reused2.IsDirty())
+	assert.True(t, reused2.Get(StringValue("alpha")).IsNil())
+
+	reused3 := runtimeInstance.PrepareReusedFromTemplate(reused2, template)
+	assert.Same(t, reused2, reused3)
+	assert.False(t, reused3.IsDirty())
+	assert.Equal(t, IntValue(1), reused3.Get(StringValue("alpha")))
+	assert.Equal(t, TableValue(reused3), reused3.Get(StringValue("_G")))
 }

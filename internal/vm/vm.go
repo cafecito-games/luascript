@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -386,6 +387,12 @@ type Machine struct {
 	stdlib                     *stdlib.Bundle
 	baseEnvEntries             []baseEnvEntry
 	baseEnvKeySet              map[string]struct{}
+	baseEnvTemplate            rt.TableTemplate
+	baseEnvCPU                 uint64
+	baseEnvMem                 uint64
+	reusableEnv                *rt.Table
+	usedReusableEnv            bool
+	envCell                    rt.Cell
 	limits                     Limits
 	moduleLoader               ModuleLoader
 	maxModules                 int
@@ -453,7 +460,7 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 		}
 	}
 
-	var runtimeOptions []rt.RuntimeOption
+	runtimeOptions := []rt.RuntimeOption{rt.WithClosurePool()}
 	if config.uncheckedBytecode {
 		runtimeOptions = append(runtimeOptions, rt.WithUncheckedBytecode())
 	}
@@ -510,6 +517,22 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 	})
 	machine.baseEnvEntries = baseEnvEntries
 	machine.baseEnvKeySet = baseEnvKeySet
+
+	savedObjectID := runtimeInstance.ObjectIDCounter()
+	runtimeInstance.ResetRoot(rt.RuntimeResources{Cpu: math.MaxUint64, Memory: math.MaxUint64}, 0)
+	templateTable := runtimeInstance.NewTableWithCapacity(0, len(baseEnvEntries)+1)
+	for _, entry := range baseEnvEntries {
+		runtimeInstance.SetTable(templateTable, entry.key, entry.value)
+	}
+	runtimeInstance.SetTable(templateTable, globalEnvKey, rt.TableValue(templateTable))
+	baseEnvUsage := runtimeInstance.TotalUsedResources()
+	machine.baseEnvCPU = baseEnvUsage.Cpu
+	machine.baseEnvMem = baseEnvUsage.Memory
+	machine.baseEnvTemplate = rt.NewTableTemplate(templateTable, globalEnvKey)
+	machine.reusableEnv = machine.baseEnvTemplate.Clone()
+	machine.envCell = rt.NewCell(rt.NilValue)
+	runtimeInstance.ResetObjectIDs(savedObjectID)
+
 	machine.observer.machine = machine
 	machine.runInContext = machine.executeInContext
 	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
@@ -708,9 +731,27 @@ func (machine *Machine) discardSuspended() {
 	}
 	machine.suspendGeneration++
 	machine.clearPerCallState()
+	machine.cleanupCallResources(false)
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
+}
+
+func (machine *Machine) cleanupCallResources(detachOnError bool) {
+	if detachOnError {
+		if machine.usedReusableEnv {
+			machine.reusableEnv = nil
+		}
+		machine.usedReusableEnv = false
+		machine.envCell = rt.NewCell(rt.NilValue)
+		return
+	}
+	if machine.reusableEnv != nil && machine.reusableEnv.IsDirty() {
+		machine.reusableEnv.RestoreFromTemplate(machine.baseEnvTemplate)
+	}
+	machine.usedReusableEnv = false
+	machine.envCell.Set(rt.NilValue)
+	machine.runtime.ResetClosurePool()
 }
 
 func (machine *Machine) clearPerCallState() {
@@ -752,6 +793,7 @@ func (machine *Machine) Reset(limits Limits) {
 	machine.activeEnv = nil
 	clear(machine.activeModules)
 	machine.requireStack = machine.requireStack[:0]
+	machine.cleanupCallResources(false)
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
@@ -1009,6 +1051,7 @@ func (machine *Machine) executeGuarded(
 			profileEntries = machine.capturedProfile
 			err = translatePanic(recovered)
 		}
+		machine.cleanupCallResources(err != nil)
 		machine.capturedProfile = nil
 		machine.capturedUsage = Usage{}
 	}()
@@ -1022,16 +1065,13 @@ func (machine *Machine) executeGuarded(
 		MessageHandler: &machine.observer,
 	}
 
-	callContext, callErr := machine.runtime.MainThread().CallContext(contextDefinition, machine.runInContext)
+	used, callErr := machine.runtime.MainThread().CallContextUsage(contextDefinition, machine.runInContext)
 	hostError := machine.activeHostError
 	profileEntries = machine.capturedProfile
 
-	if callContext != nil {
-		used := callContext.TotalUsedResources()
-		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
-		}
+	usage = Usage{
+		ExecutionUnits: used.Cpu,
+		MemoryBytes:    used.Memory,
 	}
 	if callErr != nil {
 		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
@@ -1165,6 +1205,7 @@ func (machine *Machine) startResumable(
 		}
 		if !isSuspended {
 			machine.clearPerCallState()
+			machine.cleanupCallResources(err != nil)
 		}
 		machine.capturedUsage = Usage{}
 	}()
@@ -1182,7 +1223,7 @@ func (machine *Machine) startResumable(
 		SuspendCPUBudget: sliceBudget,
 	}
 
-	suspendedCont, callContext, callErr := machine.runtime.MainThread().StartCallContext(contextDefinition, machine.startInContext)
+	suspendedCont, used, callErr := machine.runtime.MainThread().StartCallContextUsage(contextDefinition, machine.startInContext)
 	hostError := machine.activeHostError
 
 	if errors.Is(callErr, rt.ErrBudgetSuspended) {
@@ -1192,20 +1233,17 @@ func (machine *Machine) startResumable(
 			cont:           suspendedCont,
 			consumeResults: consumeResults,
 		}
-		used := machine.runtime.TotalUsedResources()
+		liveUsed := machine.runtime.TotalUsedResources()
 		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
+			ExecutionUnits: liveUsed.Cpu,
+			MemoryBytes:    liveUsed.Memory,
 		}
 		return usage, machine.suspendGeneration, true, nil
 	}
 
-	if callContext != nil {
-		used := callContext.TotalUsedResources()
-		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
-		}
+	usage = Usage{
+		ExecutionUnits: used.Cpu,
+		MemoryBytes:    used.Memory,
 	}
 	if callErr != nil {
 		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
@@ -1237,7 +1275,8 @@ func (machine *Machine) startInContext() (rt.Cont, error) {
 
 	chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
 	if machine.activeCodeBlock.UpvalueCount > 0 {
-		chunkClosure.AddUpvalue(rt.NewCell(rt.TableValue(env)))
+		machine.envCell.Set(rt.TableValue(env))
+		chunkClosure.AddUpvalue(machine.envCell)
 	}
 
 	thread := machine.runtime.MainThread()
@@ -1334,12 +1373,13 @@ func (machine *Machine) Resume(
 			machine.suspended = nil
 			machine.suspendGeneration++
 			machine.clearPerCallState()
+			machine.cleanupCallResources(err != nil)
 		}
 		machine.capturedUsage = Usage{}
 	}()
 
 	state := machine.suspended
-	nextCont, callContext, callErr := machine.runtime.MainThread().ResumeCallContext(
+	nextCont, used, callErr := machine.runtime.MainThread().ResumeCallContextUsage(
 		sliceBudget,
 		state.cont,
 		func() error {
@@ -1356,20 +1396,17 @@ func (machine *Machine) Resume(
 	if errors.Is(callErr, rt.ErrBudgetSuspended) {
 		stillSuspended = true
 		state.cont = nextCont
-		used := machine.runtime.TotalUsedResources()
+		liveUsed := machine.runtime.TotalUsedResources()
 		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
+			ExecutionUnits: liveUsed.Cpu,
+			MemoryBytes:    liveUsed.Memory,
 		}
 		return usage, false, nil
 	}
 
-	if callContext != nil {
-		used := callContext.TotalUsedResources()
-		usage = Usage{
-			ExecutionUnits: used.Cpu,
-			MemoryBytes:    used.Memory,
-		}
+	usage = Usage{
+		ExecutionUnits: used.Cpu,
+		MemoryBytes:    used.Memory,
 	}
 	if callErr != nil {
 		if machine.lastUncaughtReturnError != nil && machine.observedReturnCont != nil {
@@ -1404,7 +1441,8 @@ func (machine *Machine) executeInContext() error {
 
 	chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
 	if machine.activeCodeBlock.UpvalueCount > 0 {
-		chunkClosure.AddUpvalue(rt.NewCell(rt.TableValue(env)))
+		machine.envCell.Set(rt.TableValue(env))
+		chunkClosure.AddUpvalue(machine.envCell)
 	}
 
 	thread := machine.runtime.MainThread()
@@ -1452,6 +1490,14 @@ func (machine *Machine) executeInContext() error {
 }
 
 func (machine *Machine) buildCallEnv(recordCount int, skipBase func(name string) bool) *rt.Table {
+	if skipBase == nil && rt.HashSlotCapacity(recordCount) == machine.baseEnvTemplate.HashSlotCount() {
+		machine.runtime.RequireMem(machine.baseEnvMem)
+		machine.runtime.RequireCPU(machine.baseEnvCPU)
+		env := machine.runtime.PrepareReusedFromTemplate(machine.reusableEnv, machine.baseEnvTemplate)
+		machine.reusableEnv = env
+		machine.usedReusableEnv = true
+		return env
+	}
 	env := machine.runtime.NewTableWithCapacity(0, recordCount)
 	if skipBase == nil {
 		for _, entry := range machine.baseEnvEntries {

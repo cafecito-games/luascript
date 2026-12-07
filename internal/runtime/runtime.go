@@ -38,12 +38,14 @@ type Runtime struct {
 	luaContPool luaContPool     // Reuses Lua continuations.
 	goContPool  goContPool      // Reuses Go continuations.
 	termPool    terminationPool // Reuses single-result Termination continuations.
+	closurePool closurePool     // Reuses per-call Closure structs when enabled.
 }
 
 type runtimeOptions struct {
 	regPoolSize       uint
 	reservedGlobal    bool
 	uncheckedBytecode bool
+	closurePool       bool
 	runtimeContextDef *RuntimeContextDef
 }
 
@@ -84,6 +86,15 @@ func WithUncheckedBytecode() RuntimeOption {
 	}
 }
 
+// WithClosurePool enables per-call Closure pooling on the Runtime.
+// Callers enabling this option must invoke ResetClosurePool only after all
+// closures created during the prior execution are no longer reachable.
+func WithClosurePool() RuntimeOption {
+	return func(rtOpts *runtimeOptions) {
+		rtOpts.closurePool = true
+	}
+}
+
 // New returns a new pointer to a Runtime with the given stdout writer.
 func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 	rtOpts := defaultRuntimeOptions
@@ -96,6 +107,7 @@ func New(stdout io.Writer, opts ...RuntimeOption) *Runtime {
 		uncheckedBytecode: rtOpts.uncheckedBytecode,
 		regPool:           mkValuePool(rtOpts.regPoolSize),
 		argsPool:          mkValuePool(rtOpts.regPoolSize),
+		closurePool:       closurePool{enabled: rtOpts.closurePool},
 	}
 	r.globalEnv = &Table{id: r.nextID()}
 	r.registry = &Table{id: r.nextID()}
@@ -128,6 +140,12 @@ func (r *Runtime) ResetObjectIDs(base uint64) {
 // ObjectIDCounter returns the current value of the monotonic object ID counter.
 func (r *Runtime) ObjectIDCounter() uint64 {
 	return r.objectCounter
+}
+
+// ResetClosurePool clears and reclaims pooled Closure slots for reuse.
+// Callers must ensure no closures from prior executions remain reachable.
+func (r *Runtime) ResetClosurePool() {
+	r.closurePool.reset()
 }
 
 // maxRetainedCloseStackCap bounds the closeStack backing array retained by ResetThread.

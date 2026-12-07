@@ -37,6 +37,13 @@ func (c Cell) get() Value {
 	return c.box.val
 }
 
+// Set updates the value contained by c to v.
+func (c Cell) Set(v Value) {
+	if c.box != nil {
+		c.box.val = v
+	}
+}
+
 // set sets the value contained by c to v.
 func (c Cell) set(v Value) {
 	c.box.val = v

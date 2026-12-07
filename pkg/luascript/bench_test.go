@@ -598,3 +598,122 @@ func BenchmarkUzirLeafTickShape(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkVMCallOverhead(b *testing.B) {
+	zeroGlobalChunk, err := luascript.Compile("trivial_zero_global.lua", []byte(`
+		return function(ctx, args)
+			if ctx.hp < args.threshold then
+				return "low"
+			end
+			return "ok"
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	mathGlobalChunk, err := luascript.Compile("global_math_abs.lua", []byte(`
+		return function(ctx, args)
+			if math.abs(ctx.hp - args.threshold) > 10 then
+				return "far"
+			end
+			return "near"
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	pairsGlobalChunk, err := luascript.Compile("global_pairs.lua", []byte(`
+		return function(ctx, args)
+			local sum = ctx.hp
+			for _, value in pairs(args) do
+				sum = sum + value
+			end
+			return sum
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	contextHandleType, err := luascript.NewHandleType("BenchCtx", luascript.HandleTypeOptions{
+		Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+			if field == "hp" {
+				return luascript.Int(call.Receiver().(*benchLeafContext).hp), nil
+			}
+			return luascript.Nil(), nil
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	argsTable := luascript.FrozenTable(map[string]luascript.Value{
+		"threshold": luascript.Int(50),
+		"bonus":     luascript.Int(5),
+	})
+	state := &benchLeafContext{hp: 80}
+
+	setupVM := func(b *testing.B) (*luascript.VM, luascript.PinnedValue) {
+		b.Helper()
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		if _, pinErr := instance.Pin(contextHandleType.New(nil)); pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		pinnedArgs, pinErr := instance.Pin(argsTable)
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		return instance, pinnedArgs
+	}
+
+	for _, testCase := range []struct {
+		name  string
+		chunk *luascript.Chunk
+	}{
+		{name: "ZeroGlobal", chunk: zeroGlobalChunk},
+		{name: "GlobalMathAbs", chunk: mathGlobalChunk},
+		{name: "GlobalPairs", chunk: pairsGlobalChunk},
+	} {
+		b.Run(testCase.name, func(b *testing.B) {
+			instance, pinnedArgs := setupVM(b)
+			var argumentBuffer [2]luascript.Value
+			argumentBuffer[1] = pinnedArgs
+			// Warm up pooled runtime structures.
+			argumentBuffer[0] = instance.NewHandle(contextHandleType, state)
+			if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{}, argumentBuffer[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				argumentBuffer[0] = instance.NewHandle(contextHandleType, state)
+				if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{}, argumentBuffer[:]...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+
+		b.Run(testCase.name+"ResultBuffer", func(b *testing.B) {
+			instance, pinnedArgs := setupVM(b)
+			var argumentBuffer [2]luascript.Value
+			var resultBuffer [1]luascript.Value
+			argumentBuffer[1] = pinnedArgs
+			// Warm up pooled runtime structures.
+			argumentBuffer[0] = instance.NewHandle(contextHandleType, state)
+			if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{ResultBuffer: resultBuffer[:0]}, argumentBuffer[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				argumentBuffer[0] = instance.NewHandle(contextHandleType, state)
+				if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{ResultBuffer: resultBuffer[:0]}, argumentBuffer[:]...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+	}
+}

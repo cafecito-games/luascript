@@ -12,6 +12,10 @@ type Table struct {
 	id     uint64
 	meta   *Table
 	frozen bool
+	// dirty tracks whether the table's entries, metatable, or frozen state were
+	// mutated since creation or last RestoreFromTemplate. Fits in trailing padding
+	// so TableHeaderSize is unchanged.
+	dirty bool
 }
 
 func (t *Table) objectID() uint64 {
@@ -20,12 +24,18 @@ func (t *Table) objectID() uint64 {
 
 // Freeze marks the table read-only so Lua scripts cannot mutate its entries or metatable.
 func (t *Table) Freeze() {
+	t.dirty = true
 	t.frozen = true
 }
 
 // IsFrozen reports whether the table is read-only.
 func (t *Table) IsFrozen() bool {
 	return t.frozen
+}
+
+// IsDirty reports whether the table was mutated since creation or last RestoreFromTemplate.
+func (t *Table) IsDirty() bool {
+	return t != nil && t.dirty
 }
 
 // NewTable returns a new Table without memory accounting.
@@ -108,6 +118,7 @@ func (t *Table) Metatable() *Table {
 
 // SetMetatable sets the table's metatable.
 func (t *Table) SetMetatable(m *Table) {
+	t.dirty = true
 	t.meta = m
 }
 
@@ -156,6 +167,7 @@ func (t *Table) resetStringWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	if t.frozen {
 		return false
 	}
+	t.dirty = true
 	if v.IsNil() {
 		return t.removeWithRuntime(r, k)
 	}
@@ -167,11 +179,16 @@ func (t *Table) setInArrayRoom(r *Runtime, k, v Value) bool {
 		return false
 	}
 	i, ok := ToIntNoString(k)
-	return ok && t.setValue(i, v)
+	if ok && t.setValue(i, v) {
+		t.dirty = true
+		return true
+	}
+	return false
 }
 
 // Set implements t[k] = v without checking nil/NaN keys, returning allocated growth bytes.
 func (t *Table) Set(k, v Value) uint64 {
+	t.dirty = true
 	if v.IsNil() {
 		t.remove(k)
 		return 0
@@ -182,6 +199,7 @@ func (t *Table) Set(k, v Value) uint64 {
 }
 
 func (t *Table) setWithRuntime(r *Runtime, k, v Value) {
+	t.dirty = true
 	if v.IsNil() {
 		t.removeWithRuntime(r, k)
 		return
@@ -201,6 +219,7 @@ func (t *Table) resetWithRuntime(r *Runtime, k, v Value) (wasSet bool) {
 	if t.frozen {
 		return false
 	}
+	t.dirty = true
 	if v.IsNil() {
 		return t.removeWithRuntime(r, k)
 	}
@@ -229,4 +248,88 @@ func (r *Runtime) TableGet(t *Table, k Value) Value {
 // CPU as holes or tombstones are skipped during the scan.
 func (r *Runtime) TableNext(t *Table, k Value) (next Value, val Value, ok bool) {
 	return t.nextWithRuntime(r, k)
+}
+
+// TableTemplate holds a pre-hashed hash-only table snapshot and the slot index
+// of an optional self-referencing key (such as "_G") so callers can initialize
+// or restore a reusable Table without re-hashing entries.
+type TableTemplate struct {
+	table    *Table
+	selfSlot int
+}
+
+// NewTableTemplate wraps a hash-only table (with array == nil) as an immutable
+// template, locating selfKey's slot if non-nil and present.
+func NewTableTemplate(table *Table, selfKey Value) TableTemplate {
+	selfSlot := -1
+	if table != nil && !selfKey.IsNil() && len(table.slots) > 0 {
+		if it, idx := findSlotWithRuntime(nil, table.slots, (uintptr(1)<<table.base)-1, selfKey, anyKey); it != nil {
+			selfSlot = int(idx)
+		}
+	}
+	return TableTemplate{
+		table:    table,
+		selfSlot: selfSlot,
+	}
+}
+
+// HashSlotCount returns the number of hash slots in the template.
+func (template TableTemplate) HashSlotCount() int {
+	if template.table == nil {
+		return 0
+	}
+	return len(template.table.slots)
+}
+
+// HashSlotCapacity returns the power-of-2 hash slot count allocated by
+// NewTableWithCapacity(0, recordCount).
+func HashSlotCapacity(recordCount int) int {
+	if recordCount <= 0 {
+		return 0
+	}
+	return 1 << uint(bits.Len(uint(recordCount-1)))
+}
+
+// Clone allocates a fresh Table initialized from template with dirty=false and
+// selfSlot pointing to the new table.
+func (template TableTemplate) Clone() *Table {
+	destination := &Table{}
+	destination.RestoreFromTemplate(template)
+	return destination
+}
+
+// RestoreFromTemplate resets t to match template, reusing t's hash slot slice when
+// its length matches, clearing array/meta/frozen/dirty, and pointing selfSlot to t.
+func (t *Table) RestoreFromTemplate(template TableTemplate) {
+	source := template.table
+	if len(t.slots) != len(source.slots) {
+		t.slots = make([]hashTableSlot, len(source.slots))
+	}
+	copy(t.slots, source.slots)
+	t.nextFree = source.nextFree
+	t.live = source.live
+	t.base = source.base
+	t.metaAbsent = source.metaAbsent
+	t.array = nil
+	t.meta = nil
+	t.frozen = false
+	t.dirty = false
+	if template.selfSlot >= 0 {
+		t.slots[template.selfSlot].value = TableValue(t)
+	}
+}
+
+// PrepareReusedFromTemplate prepares a reusable table for a fresh call: if t is
+// nil it clones template; if t was mutated it restores from template; otherwise it
+// resets metaAbsent and assigns a fresh deterministic object ID from r.
+func (r *Runtime) PrepareReusedFromTemplate(t *Table, template TableTemplate) *Table {
+	if t == nil {
+		t = template.Clone()
+	} else if t.dirty {
+		t.RestoreFromTemplate(template)
+	} else {
+		t.metaAbsent = template.table.metaAbsent
+	}
+	t.id = r.nextID()
+	return t
 }

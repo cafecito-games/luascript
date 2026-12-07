@@ -176,6 +176,7 @@ func setIndexStringAt(t *Thread, coll Value, k, v Value, hint *lookupHint) error
 			} else if v.IsNil() {
 				tbl.live--
 			}
+			tbl.dirty = true
 			it.value = v
 			return nil
 		}
