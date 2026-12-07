@@ -78,11 +78,13 @@ func (kind ValueKind) String() string {
 	}
 }
 
-// HostCall provides argument inspection and explicit resource charging to host callbacks.
-// A HostCall is valid only for the duration of the callback invocation; retaining it
-// and calling ChargeExecution or ChargeMemory after the callback returns has no effect.
+// HostCall provides argument inspection, pooled handle creation, and explicit
+// resource charging to host callbacks. A HostCall is valid only for the
+// duration of the callback invocation; retaining it and calling ChargeExecution
+// or ChargeMemory after the callback returns has no effect.
 type HostCall struct {
 	internal vm.HostCall
+	bridge   *valueBridge
 	args     []Value
 	receiver *handleData
 }
@@ -615,6 +617,7 @@ func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []V
 	}
 	bridge.hostCallDepth = depth + 1
 	slot.internal = bridge.machine.NewHostCall(runtimeInstance, nil)
+	slot.bridge = bridge
 	slot.args = args
 	slot.receiver = receiver
 	return slot
@@ -625,6 +628,7 @@ func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
 		return
 	}
 	slot.internal.Invalidate()
+	slot.bridge = nil
 	slot.args = nil
 	slot.receiver = nil
 	if bridge.hostCallDepth > 0 {

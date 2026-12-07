@@ -1158,10 +1158,14 @@ func TestHostFuncReturnNestingTooDeepPreservesSentinel(t *testing.T) {
 }
 
 func TestNilAndZeroHostCallGuardsDoNotPanic(t *testing.T) {
+	handleType, err := luascript.NewHandleType("GuardHandle", luascript.HandleTypeOptions{})
+	require.NoError(t, err)
+
 	var nilCall *luascript.HostCall
 	assert.Nil(t, nilCall.Args())
 	assert.True(t, nilCall.Arg(0).IsNil())
-	_, err := nilCall.ArgInt(0)
+	assert.True(t, nilCall.NewHandle(handleType, "value").IsNil())
+	_, err = nilCall.ArgInt(0)
 	require.Error(t, err)
 	_, err = nilCall.ArgString(0)
 	require.Error(t, err)
@@ -1173,6 +1177,7 @@ func TestNilAndZeroHostCallGuardsDoNotPanic(t *testing.T) {
 	})
 
 	zeroCall := luascript.HostCall{}
+	assert.True(t, zeroCall.NewHandle(handleType, "value").IsNil())
 	assert.NotPanics(t, func() {
 		zeroCall.ChargeExecution(10)
 		zeroCall.ChargeMemory(10)

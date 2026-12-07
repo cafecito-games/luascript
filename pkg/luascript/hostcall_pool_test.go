@@ -248,6 +248,7 @@ func TestRetainedHostCallRemainsPoisonedAfterSlotReuse(t *testing.T) {
 		assert.Nil(t, retained.Receiver())
 		assert.Nil(t, retained.Args())
 		assert.Equal(t, Nil(), retained.Arg(0))
+		assert.True(t, retained.NewHandle(itemType, &item{name: "late"}).IsNil())
 	}
 
 	// During a subsequent VM.Call, charging the retained pointers must not bill the later call.

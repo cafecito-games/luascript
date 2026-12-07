@@ -191,13 +191,14 @@ func (call *HostCall) Invalidate() {
 // Context returns the context.Context associated with the active VM call,
 // or context.Background() if none was provided or the HostCall has expired.
 func (call *HostCall) Context() context.Context {
-	if !call.isValid() || call.ctx == nil {
+	if !call.IsValid() || call.ctx == nil {
 		return context.Background()
 	}
 	return call.ctx
 }
 
-func (call *HostCall) isValid() bool {
+// IsValid reports whether the HostCall is still bound to an active VM call.
+func (call *HostCall) IsValid() bool {
 	if call == nil || call.runtime == nil {
 		return false
 	}
@@ -218,7 +219,7 @@ func (call *HostCall) Arguments() []rt.Value {
 // ChargeExecution charges execution units to the active VM quota context.
 // Charges on an expired HostCall are ignored.
 func (call *HostCall) ChargeExecution(units uint64) {
-	if !call.isValid() || units == 0 {
+	if !call.IsValid() || units == 0 {
 		return
 	}
 	call.runtime.RequireCPU(units)
@@ -227,7 +228,7 @@ func (call *HostCall) ChargeExecution(units uint64) {
 // ChargeMemory charges guest memory bytes to the active VM quota context.
 // Charges on an expired HostCall are ignored.
 func (call *HostCall) ChargeMemory(bytes uint64) {
-	if !call.isValid() || bytes == 0 {
+	if !call.IsValid() || bytes == 0 {
 		return
 	}
 	call.runtime.RequireMem(bytes)
@@ -237,7 +238,7 @@ func (call *HostCall) ChargeMemory(bytes uint64) {
 // current call while preserving cumulative resource usage.
 // Calls on an expired HostCall are ignored.
 func (call *HostCall) Renew() {
-	if !call.isValid() {
+	if !call.IsValid() {
 		return
 	}
 	call.runtime.RenewResources()
