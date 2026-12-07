@@ -40,6 +40,10 @@ type Code struct {
 	// fromBinary marks code deserialized from external binary chunks.
 	// Deserialized code always runs on the bounds-checked run loop.
 	fromBinary bool
+
+	// statelessTarget is populated for top-level chunks whose bytecode strictly
+	// constructs and returns a single closure with at most _ENV as an upvalue.
+	statelessTarget *StatelessCallTarget
 }
 
 func (c *Code) objectID() uint64 {
@@ -158,6 +162,7 @@ func (r *Runtime) RefactorCodeConsts(c *Code) *Code {
 	cc := *c
 	cc.code = opcodes
 	cc.consts = consts
+	cc.statelessTarget = nil
 	r.RequireArrSize(unsafe.Sizeof(lookupHint{}), len(opcodes))
 	cc.slotCache = make([]lookupHint, len(opcodes))
 	return &cc
@@ -249,6 +254,7 @@ func (r *Runtime) LoadLuaUnitWithOrigin(unit *code.Unit, env Value, fromBinary b
 	if !ok || mainCode == nil {
 		panic("golua: code unit constant 0 is not code")
 	}
+	mainCode.statelessTarget = detectStatelessCallTarget(mainCode)
 	clos := NewClosure(r, mainCode)
 	if mainCode.UpvalueCount > 0 {
 		clos.AddUpvalue(NewCell(env))

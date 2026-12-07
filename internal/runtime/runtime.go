@@ -142,6 +142,11 @@ func (r *Runtime) ObjectIDCounter() uint64 {
 	return r.objectCounter
 }
 
+// AdvanceObjectID increments the deterministic object ID counter by one.
+func (r *Runtime) AdvanceObjectID() {
+	r.objectCounter++
+}
+
 // ResetClosurePool clears and reclaims pooled Closure slots for reuse.
 // Callers must ensure no closures from prior executions remain reachable.
 func (r *Runtime) ResetClosurePool() {

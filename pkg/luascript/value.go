@@ -730,7 +730,9 @@ func (bridge *valueBridge) resetHostCallPool() {
 	bridge.rootHostCall = nil
 	bridge.nestedHostCalls = nil
 	bridge.hostCallDepth = 0
-	clear(bridge.hostCallArgs)
+	if len(bridge.hostCallArgs) > 0 {
+		clear(bridge.hostCallArgs)
+	}
 	if cap(bridge.hostCallArgs) > maxHostCallArgsCacheCap {
 		bridge.hostCallArgs = nil
 	} else {

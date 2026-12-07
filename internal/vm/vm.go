@@ -761,7 +761,9 @@ func (machine *Machine) clearPerCallState() {
 	machine.observedReturnCont = nil
 	machine.activeCodeBlock = nil
 	machine.activeEnv = nil
-	clear(machine.activeModules)
+	if len(machine.activeModules) > 0 {
+		clear(machine.activeModules)
+	}
 	machine.requireStack = machine.requireStack[:0]
 	machine.activeEnvCapacity = 0
 	machine.activeSkipBase = nil
@@ -792,7 +794,9 @@ func (machine *Machine) Reset(limits Limits) {
 	}
 	machine.limits = limits
 	machine.activeEnv = nil
-	clear(machine.activeModules)
+	if len(machine.activeModules) > 0 {
+		clear(machine.activeModules)
+	}
 	machine.requireStack = machine.requireStack[:0]
 	machine.cleanupCallResources(false)
 	machine.runtime.ResetThread()
@@ -991,7 +995,9 @@ func (machine *Machine) executeGuarded(
 	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
 	machine.activeEnv = nil
-	clear(machine.activeModules)
+	if len(machine.activeModules) > 0 {
+		clear(machine.activeModules)
+	}
 	machine.requireStack = machine.requireStack[:0]
 	machine.activeSkipBase = skipBase
 	machine.activeBuildGlobals = buildGlobals
@@ -1028,7 +1034,9 @@ func (machine *Machine) executeGuarded(
 		machine.observedReturnCont = nil
 		machine.activeCodeBlock = nil
 		machine.activeEnv = nil
-		clear(machine.activeModules)
+		if len(machine.activeModules) > 0 {
+			clear(machine.activeModules)
+		}
 		machine.requireStack = machine.requireStack[:0]
 		machine.activeEnvCapacity = 0
 		machine.activeSkipBase = nil
@@ -1163,7 +1171,9 @@ func (machine *Machine) startResumable(
 	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
 	machine.activeEnv = nil
-	clear(machine.activeModules)
+	if len(machine.activeModules) > 0 {
+		clear(machine.activeModules)
+	}
 	machine.requireStack = machine.requireStack[:0]
 	machine.activeSkipBase = skipBase
 	machine.activeBuildGlobals = buildGlobals
@@ -1440,14 +1450,13 @@ func (machine *Machine) executeInContext() error {
 		}
 	}
 
-	chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
-	if machine.activeCodeBlock.UpvalueCount > 0 {
-		machine.envCell.Set(rt.TableValue(env))
-		chunkClosure.AddUpvalue(machine.envCell)
-	}
-
 	thread := machine.runtime.MainThread()
 	if machine.activeBuildArguments == nil {
+		chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
+		if machine.activeCodeBlock.UpvalueCount > 0 {
+			machine.envCell.Set(rt.TableValue(env))
+			chunkClosure.AddUpvalue(machine.envCell)
+		}
 		machine.resultValues = machine.resultValues[:0]
 		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.resultTermination); err != nil {
 			return err
@@ -1461,14 +1470,35 @@ func (machine *Machine) executeInContext() error {
 		return nil
 	}
 
-	machine.chunkTermination.Reset()
-	if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
-		return err
-	}
-	functionValue := machine.chunkTermination.Get(0)
-	if _, ok := functionValue.TryCallable(); !ok {
-		machine.activeHostError = ErrNotCallable
-		return nil
+	var functionValue rt.Value
+	if target := machine.activeCodeBlock.StatelessCallTarget(); target != nil &&
+		machine.activeProfiler == nil &&
+		machine.runtime.HasHeadroom(target.OuterCPU, target.OuterPeakMem) {
+		machine.runtime.RequireMem(target.OuterClosureMem + target.OuterFrameMem)
+		machine.runtime.AdvanceObjectID()
+		machine.runtime.RequireCPU(target.OuterCPU)
+		innerClosure := rt.NewClosure(machine.runtime, target.Inner)
+		if target.NeedsEnvUpvalue {
+			machine.envCell.Set(rt.TableValue(env))
+			innerClosure.AddUpvalue(machine.envCell)
+		}
+		machine.runtime.ReleaseMem(target.OuterFrameMem)
+		functionValue = rt.FunctionValue(innerClosure)
+	} else {
+		chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
+		if machine.activeCodeBlock.UpvalueCount > 0 {
+			machine.envCell.Set(rt.TableValue(env))
+			chunkClosure.AddUpvalue(machine.envCell)
+		}
+		machine.chunkTermination.Reset()
+		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
+			return err
+		}
+		functionValue = machine.chunkTermination.Get(0)
+		if _, ok := functionValue.TryCallable(); !ok {
+			machine.activeHostError = ErrNotCallable
+			return nil
+		}
 	}
 
 	arguments, argErr := machine.activeBuildArguments(machine.argumentBuffer[:0])

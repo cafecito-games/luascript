@@ -799,6 +799,24 @@ func (m *runtimeContextManager) UnusedCPU() uint64 {
 	return m.hardLimits.Cpu - m.usedResources.Cpu
 }
 
+// HasHeadroom reports whether the active context is live, uncanceled, and has
+// strict fast-path headroom above cpu execution units and mem bytes.
+func (m *runtimeContextManager) HasHeadroom(cpu, mem uint64) bool {
+	if m.status != StatusLive || m.stopLevel&HardStop != 0 {
+		return false
+	}
+	if m.cancelFlag != nil && m.cancelFlag.Load() {
+		return false
+	}
+	if m.trackCpu && (m.usedResources.Cpu >= m.cpuFastLimit || m.cpuFastLimit-m.usedResources.Cpu <= cpu) {
+		return false
+	}
+	if m.trackMem && (m.usedResources.Memory >= m.memFastLimit || m.memFastLimit-m.usedResources.Memory <= mem) {
+		return false
+	}
+	return true
+}
+
 func (m *runtimeContextManager) RequireMem(memAmount uint64) {
 	if m.memFastLimit-m.usedResources.Memory > memAmount {
 		m.usedResources.Memory += memAmount
