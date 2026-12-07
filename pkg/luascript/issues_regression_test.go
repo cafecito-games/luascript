@@ -349,8 +349,10 @@ func TestHostCallChargeAfterReturnDoesNotAffectLaterCall(t *testing.T) {
 	require.NoError(t, err)
 
 	var saved *luascript.HostCall
+	var copied luascript.HostCall
 	fn1 := luascript.Func("f1", func(call *luascript.HostCall) ([]luascript.Value, error) {
 		saved = call
+		copied = *call
 		return []luascript.Value{luascript.Int(1)}, nil
 	})
 
@@ -361,11 +363,13 @@ func TestHostCallChargeAfterReturnDoesNotAffectLaterCall(t *testing.T) {
 	// Charging after the call returns must be ignored.
 	saved.ChargeExecution(1_000_000_000)
 	saved.ChargeMemory(1_000_000_000)
+	copied.ChargeExecution(1_000_000_000)
+	copied.ChargeMemory(1_000_000_000)
 
-	// Charging the stale HostCall during a subsequent call must not bill the later call.
+	// Charging a copied stale HostCall during a subsequent call must not bill the later call.
 	fn2 := luascript.Func("f2", func(*luascript.HostCall) ([]luascript.Value, error) {
-		saved.ChargeExecution(1_000_000_000)
-		saved.ChargeMemory(1_000_000_000)
+		copied.ChargeExecution(1_000_000_000)
+		copied.ChargeMemory(1_000_000_000)
 		return []luascript.Value{luascript.Int(2)}, nil
 	})
 

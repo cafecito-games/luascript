@@ -789,3 +789,132 @@ func BenchmarkVMCallPinnedFloor(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkHandleFieldAccessZeroAllocs(b *testing.B) {
+	entityType, err := luascript.NewHandleType("Entity", luascript.HandleTypeOptions{
+		Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+			entity := call.Receiver().(*testEntity)
+			switch field {
+			case "hp":
+				return luascript.Int(entity.hp), nil
+			case "max_hp":
+				return luascript.Int(entity.maxHP), nil
+			default:
+				return luascript.Nil(), nil
+			}
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	contextType, err := luascript.NewHandleType("Context", luascript.HandleTypeOptions{
+		Index: func(call *luascript.HostCall, field string) (luascript.Value, error) {
+			ctx := call.Receiver().(*testContext)
+			switch field {
+			case "has_target":
+				return luascript.Bool(ctx.hasTarget), nil
+			case "distance":
+				return luascript.Int(ctx.distance), nil
+			case "self":
+				return call.NewHandle(entityType, ctx.self), nil
+			default:
+				return luascript.Nil(), nil
+			}
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	ctx := &testContext{
+		distance:  3,
+		hasTarget: true,
+		self: &testEntity{
+			hp:    20,
+			maxHP: 100,
+		},
+	}
+
+	fieldChunk, err := luascript.Compile("handle_fields_zero_alloc.lua", []byte(`
+		return function(ctx)
+			if ctx.has_target and ctx.self.hp < 30 and ctx.distance <= 5 then
+				return "retreat"
+			end
+			return "hold"
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	hostCallChunk, err := luascript.Compile("handle_and_hostcall_zero_alloc.lua", []byte(`
+		return function(ctx, score)
+			return score(ctx.self.hp, ctx.distance)
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	var oneResult [1]luascript.Value
+	scoreFunc := luascript.Func("score", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		hp, argErr := call.ArgInt(0)
+		if argErr != nil {
+			return nil, argErr
+		}
+		dist, argErr := call.ArgInt(1)
+		if argErr != nil {
+			return nil, argErr
+		}
+		oneResult[0] = luascript.Int(hp - dist)
+		return oneResult[:], nil
+	})
+
+	b.Run("HandleFields", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		var argBuf [1]luascript.Value
+		var resBuf [1]luascript.Value
+		argBuf[0] = instance.NewHandle(contextType, ctx)
+		if _, callErr := instance.Call(fieldChunk, luascript.CallOptions{ResultBuffer: resBuf[:0]}, argBuf[:]...); callErr != nil {
+			b.Fatal(callErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			argBuf[0] = instance.NewHandle(contextType, ctx)
+			if _, callErr := instance.Call(fieldChunk, luascript.CallOptions{ResultBuffer: resBuf[:0]}, argBuf[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
+
+	b.Run("HandleAndHostFunc", func(b *testing.B) {
+		instance, vmErr := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+		if vmErr != nil {
+			b.Fatal(vmErr)
+		}
+		pinnedScore, pinErr := instance.Pin(scoreFunc)
+		if pinErr != nil {
+			b.Fatal(pinErr)
+		}
+		var argBuf [2]luascript.Value
+		var resBuf [1]luascript.Value
+		argBuf[0] = instance.NewHandle(contextType, ctx)
+		argBuf[1] = pinnedScore
+		if _, callErr := instance.Call(hostCallChunk, luascript.CallOptions{ResultBuffer: resBuf[:0]}, argBuf[:]...); callErr != nil {
+			b.Fatal(callErr)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			argBuf[0] = instance.NewHandle(contextType, ctx)
+			argBuf[1] = pinnedScore
+			if _, callErr := instance.Call(hostCallChunk, luascript.CallOptions{ResultBuffer: resBuf[:0]}, argBuf[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+		}
+	})
+}
