@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"math"
 	"math/bits"
@@ -222,6 +223,17 @@ type frozenTableData struct {
 	nonNilCount int
 }
 
+const smallTableMaxEntries = 8
+
+type tableEntry struct {
+	key   string
+	value Value
+}
+
+type compactTableData struct {
+	entries []tableEntry
+}
+
 type tableKey struct {
 	name  string
 	value rt.Value
@@ -346,6 +358,13 @@ func newTableValueOwned(fields map[string]Value) Value {
 		return Value{kind: KindTable}
 	}
 	return Value{kind: KindTable, ref: &tableData{fields: fields}}
+}
+
+func newCompactTableValueOwned(entries []tableEntry) Value {
+	if len(entries) == 0 {
+		return Value{kind: KindTable}
+	}
+	return Value{kind: KindTable, ref: &compactTableData{entries: entries}}
 }
 
 // FrozenTable returns a read-only Lua table initialized from string-keyed entries.
@@ -514,12 +533,130 @@ func (value Value) AsTable() (map[string]Value, bool) {
 			copied[entry.name] = entry.value
 		}
 		return copied, true
+	case *compactTableData:
+		copied := make(map[string]Value, len(data.entries))
+		for _, entry := range data.entries {
+			copied[entry.key] = entry.value
+		}
+		return copied, true
 	case *tableData:
 		copied := make(map[string]Value, len(data.fields))
 		maps.Copy(copied, data.fields)
 		return copied, true
 	default:
 		return make(map[string]Value), true
+	}
+}
+
+// TableLen returns the number of entries in a KindTable value, or 0 if value
+// is not a KindTable. It reads directly from the underlying table without cloning.
+func (value Value) TableLen() int {
+	if value.kind != KindTable {
+		return 0
+	}
+	switch data := value.ref.(type) {
+	case *pinnedValue:
+		return data.original.TableLen()
+	case *frozenTableData:
+		return len(data.entries)
+	case *compactTableData:
+		return len(data.entries)
+	case *tableData:
+		return len(data.fields)
+	default:
+		return 0
+	}
+}
+
+// TableGet returns the entry for key and true if value is KindTable and key is
+// present. It reads directly from the underlying table without cloning.
+func (value Value) TableGet(key string) (Value, bool) {
+	if value.kind != KindTable {
+		return Nil(), false
+	}
+	switch data := value.ref.(type) {
+	case *pinnedValue:
+		return data.original.TableGet(key)
+	case *frozenTableData:
+		entries := data.entries
+		if len(entries) <= smallTableMaxEntries {
+			for _, entry := range entries {
+				if entry.name == key {
+					return entry.value, true
+				}
+			}
+			return Nil(), false
+		}
+		low, high := 0, len(entries)
+		for low < high {
+			middle := int(uint(low+high) >> 1)
+			if entries[middle].name < key {
+				low = middle + 1
+			} else {
+				high = middle
+			}
+		}
+		if low < len(entries) && entries[low].name == key {
+			return entries[low].value, true
+		}
+		return Nil(), false
+	case *compactTableData:
+		for _, entry := range data.entries {
+			if entry.key == key {
+				return entry.value, true
+			}
+		}
+		return Nil(), false
+	case *tableData:
+		entry, ok := data.fields[key]
+		if !ok {
+			return Nil(), false
+		}
+		return entry, true
+	default:
+		return Nil(), false
+	}
+}
+
+// TableEntries returns an iterator over the key-value entries of a KindTable
+// value without cloning the underlying table. For non-table values or empty
+// tables, the iterator yields no entries. Iteration order is unspecified.
+func (value Value) TableEntries() iter.Seq2[string, Value] {
+	return func(yield func(string, Value) bool) {
+		if yield == nil || value.kind != KindTable {
+			return
+		}
+		current := value
+		for {
+			pinned, ok := current.ref.(*pinnedValue)
+			if !ok || pinned == nil {
+				break
+			}
+			current = pinned.original
+		}
+		if current.kind != KindTable {
+			return
+		}
+		switch data := current.ref.(type) {
+		case *frozenTableData:
+			for _, entry := range data.entries {
+				if !yield(entry.name, entry.value) {
+					return
+				}
+			}
+		case *compactTableData:
+			for _, entry := range data.entries {
+				if !yield(entry.key, entry.value) {
+					return
+				}
+			}
+		case *tableData:
+			for key, entry := range data.fields {
+				if !yield(key, entry) {
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -740,6 +877,54 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 			table.Freeze()
 			result := rt.TableValue(table)
 			bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
+			return result, subtreeHeight, nil
+		}
+		if compact, ok := value.ref.(*compactTableData); ok && compact != nil {
+			if unusedMem := runtimeInstance.UnusedMem(); unusedMem > 0 && rt.TableHeaderSize >= unusedMem {
+				runtimeInstance.RequireMem(rt.TableHeaderSize)
+			}
+			if unusedCPU := runtimeInstance.UnusedCPU(); unusedCPU > 0 && uint64(len(compact.entries)) >= unusedCPU {
+				runtimeInstance.RequireCPU(unusedCPU)
+			}
+			var sortedBuffer [smallTableMaxEntries]tableEntry
+			var sorted []tableEntry
+			if len(compact.entries) <= len(sortedBuffer) {
+				sorted = sortedBuffer[:len(compact.entries)]
+				copy(sorted, compact.entries)
+			} else {
+				sorted = slices.Clone(compact.entries)
+			}
+			slices.SortFunc(sorted, func(left, right tableEntry) int {
+				return cmp.Compare(left.key, right.key)
+			})
+			nonNilCount := 0
+			for _, entry := range sorted {
+				if !entry.value.marshalsAsNil() {
+					nonNilCount++
+				}
+			}
+			table := runtimeInstance.NewTableWithCapacity(0, nonNilCount)
+			subtreeHeight := 0
+			for _, entry := range sorted {
+				runtimeVal, childHeight, err := bridge.toRuntimeValueWithHeight(entry.value, depth+1, isFrozen)
+				if err != nil {
+					return rt.NilValue, 0, err
+				}
+				if childHeight+1 > subtreeHeight {
+					subtreeHeight = childHeight + 1
+				}
+				if !runtimeVal.IsNil() {
+					runtimeInstance.RequireBytes(len(entry.key))
+				}
+				runtimeInstance.SetTable(table, rt.StringValue(entry.key), runtimeVal)
+			}
+			if isFrozen {
+				table.Freeze()
+			}
+			result := rt.TableValue(table)
+			if isFrozen {
+				bridge.cacheConvertedValue(value.ref, result, subtreeHeight)
+			}
 			return result, subtreeHeight, nil
 		}
 		var data *tableData
@@ -1004,12 +1189,25 @@ const (
 
 var metatableNameKey = rt.StringValue("__name")
 
+const decoderInlineCap = 4
+
+type decoderMemoEntry struct {
+	table *rt.Table
+	value Value
+}
+
 type valueDecoder struct {
 	runtime       *rt.Runtime
 	strict        bool
 	detachHandles bool
+	seenSmall     [decoderInlineCap]*rt.Table
+	seenCount     int
 	seen          map[*rt.Table]struct{}
+	activeSmall   [decoderInlineCap]*rt.Table
+	activeCount   int
 	active        map[*rt.Table]struct{}
+	memoSmall     [decoderInlineCap]decoderMemoEntry
+	memoCount     int
 	memo          map[*rt.Table]Value
 }
 
@@ -1018,6 +1216,119 @@ func newValueDecoder(runtimeInstance *rt.Runtime, strict bool) valueDecoder {
 		runtime: runtimeInstance,
 		strict:  strict,
 	}
+}
+
+func (decoder *valueDecoder) markSeen(table *rt.Table) bool {
+	if decoder.seen != nil {
+		if _, exists := decoder.seen[table]; exists {
+			return false
+		}
+		decoder.seen[table] = struct{}{}
+		return true
+	}
+	for index := range decoder.seenCount {
+		if decoder.seenSmall[index] == table {
+			return false
+		}
+	}
+	if decoder.seenCount < len(decoder.seenSmall) {
+		decoder.seenSmall[decoder.seenCount] = table
+		decoder.seenCount++
+		return true
+	}
+	decoder.seen = make(map[*rt.Table]struct{}, decoder.seenCount+1)
+	for index := range decoder.seenCount {
+		decoder.seen[decoder.seenSmall[index]] = struct{}{}
+		decoder.seenSmall[index] = nil
+	}
+	decoder.seenCount = 0
+	decoder.seen[table] = struct{}{}
+	return true
+}
+
+func (decoder *valueDecoder) markActive(table *rt.Table) bool {
+	if decoder.active != nil {
+		if _, cyclic := decoder.active[table]; cyclic {
+			return false
+		}
+		decoder.active[table] = struct{}{}
+		return true
+	}
+	for index := range decoder.activeCount {
+		if decoder.activeSmall[index] == table {
+			return false
+		}
+	}
+	if decoder.activeCount < len(decoder.activeSmall) {
+		decoder.activeSmall[decoder.activeCount] = table
+		decoder.activeCount++
+		return true
+	}
+	decoder.active = make(map[*rt.Table]struct{}, decoder.activeCount+1)
+	for index := range decoder.activeCount {
+		decoder.active[decoder.activeSmall[index]] = struct{}{}
+		decoder.activeSmall[index] = nil
+	}
+	decoder.activeCount = 0
+	decoder.active[table] = struct{}{}
+	return true
+}
+
+func (decoder *valueDecoder) unmarkActive(table *rt.Table) {
+	if decoder.active != nil {
+		delete(decoder.active, table)
+		return
+	}
+	if decoder.activeCount > 0 && decoder.activeSmall[decoder.activeCount-1] == table {
+		decoder.activeCount--
+		decoder.activeSmall[decoder.activeCount] = nil
+		return
+	}
+	for index := range decoder.activeCount {
+		if decoder.activeSmall[index] == table {
+			last := decoder.activeCount - 1
+			decoder.activeSmall[index] = decoder.activeSmall[last]
+			decoder.activeSmall[last] = nil
+			decoder.activeCount = last
+			return
+		}
+	}
+}
+
+func (decoder *valueDecoder) lookupMemo(table *rt.Table) (Value, bool) {
+	if decoder.memo != nil {
+		cached, ok := decoder.memo[table]
+		return cached, ok
+	}
+	for index := range decoder.memoCount {
+		if decoder.memoSmall[index].table == table {
+			return decoder.memoSmall[index].value, true
+		}
+	}
+	return Value{}, false
+}
+
+func (decoder *valueDecoder) storeMemo(table *rt.Table, value Value) {
+	if decoder.memo != nil {
+		decoder.memo[table] = value
+		return
+	}
+	if decoder.memoCount < len(decoder.memoSmall) {
+		decoder.memoSmall[decoder.memoCount] = decoderMemoEntry{
+			table: table,
+			value: value,
+		}
+		decoder.memoCount++
+		return
+	}
+	decoder.memo = make(map[*rt.Table]Value, decoder.memoCount+1)
+	for index := range decoder.memoCount {
+		entry := decoder.memoSmall[index]
+		decoder.memo[entry.table] = entry.value
+		decoder.memoSmall[index] = decoderMemoEntry{}
+	}
+	decoder.memoCount = 0
+	decoder.memo[table] = value
 }
 
 func (decoder *valueDecoder) chargeTable() {
@@ -1102,36 +1413,68 @@ func (decoder *valueDecoder) tableNext(table *rt.Table, key rt.Value) (rt.Value,
 }
 
 func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, error) {
-	if decoder.memo != nil {
-		if cached, ok := decoder.memo[table]; ok {
-			return cached, nil
-		}
+	if cached, ok := decoder.lookupMemo(table); ok {
+		return cached, nil
 	}
-	if decoder.active == nil {
-		decoder.active = make(map[*rt.Table]struct{})
-	}
-	if _, cyclic := decoder.active[table]; cyclic {
+	if !decoder.markActive(table) {
 		return Value{}, fmt.Errorf("%w: cyclic table", ErrUnsupportedValue)
 	}
 	decoder.chargeTable()
-	decoder.active[table] = struct{}{}
-	defer delete(decoder.active, table)
+	defer decoder.unmarkActive(table)
 
+	var smallEntries [smallTableMaxEntries]tableEntry
+	smallCount := 0
 	var fields map[string]Value
+	inTableMode := false
 	var sequence []Value
 	var items map[int64]Value
 	var lastIndex int64
 
+	insertTableEntry := func(keyString string, converted Value) error {
+		if fields != nil {
+			if _, exists := fields[keyString]; exists {
+				return fmt.Errorf("%w: table key %q collides with another key", ErrUnsupportedValue, keyString)
+			}
+			fields[keyString] = converted
+			return nil
+		}
+		for index := range smallCount {
+			if smallEntries[index].key == keyString {
+				return fmt.Errorf("%w: table key %q collides with another key", ErrUnsupportedValue, keyString)
+			}
+		}
+		if smallCount < len(smallEntries) {
+			smallEntries[smallCount] = tableEntry{key: keyString, value: converted}
+			smallCount++
+			return nil
+		}
+		fields = make(map[string]Value, smallCount+1)
+		for index := range smallCount {
+			entry := smallEntries[index]
+			fields[entry.key] = entry.value
+		}
+		smallCount = 0
+		fields[keyString] = converted
+		return nil
+	}
+
 	flushIntegers := func() {
-		if fields == nil {
-			fields = make(map[string]Value, len(sequence)+len(items)+1)
+		inTableMode = true
+		totalIntegers := len(sequence) + len(items)
+		if fields == nil && totalIntegers > len(smallEntries) {
+			fields = make(map[string]Value, totalIntegers+1)
 		}
 		for seqIndex, seqVal := range sequence {
 			keyString := strconv.FormatInt(int64(seqIndex+1), 10)
 			if decoder.runtime != nil {
 				decoder.runtime.RequireBytes(len(keyString))
 			}
-			fields[keyString] = seqVal
+			if fields != nil {
+				fields[keyString] = seqVal
+			} else {
+				smallEntries[smallCount] = tableEntry{key: keyString, value: seqVal}
+				smallCount++
+			}
 		}
 		sequence = nil
 		for itemIndex, itemVal := range items {
@@ -1139,7 +1482,12 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 			if decoder.runtime != nil {
 				decoder.runtime.RequireBytes(len(keyString))
 			}
-			fields[keyString] = itemVal
+			if fields != nil {
+				fields[keyString] = itemVal
+			} else {
+				smallEntries[smallCount] = tableEntry{key: keyString, value: itemVal}
+				smallCount++
+			}
 		}
 		items = nil
 	}
@@ -1150,7 +1498,7 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 		if err != nil {
 			return Value{}, err
 		}
-		if fields == nil && key.Type() == rt.IntType && key.AsInt() >= 1 {
+		if !inTableMode && key.Type() == rt.IntType && key.AsInt() >= 1 {
 			index := key.AsInt()
 			if items == nil && index == int64(len(sequence)+1) {
 				sequence = append(sequence, converted)
@@ -1168,7 +1516,7 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 			}
 			continue
 		}
-		if fields == nil {
+		if !inTableMode {
 			flushIntegers()
 		}
 		keyString, extraBytes, err := decoder.formatLooseKey(key)
@@ -1178,16 +1526,19 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 		if extraBytes > 0 && decoder.runtime != nil {
 			decoder.runtime.RequireBytes(extraBytes)
 		}
-		if _, exists := fields[keyString]; exists {
-			return Value{}, fmt.Errorf("%w: table key %q collides with another key", ErrUnsupportedValue, keyString)
+		if err := insertTableEntry(keyString, converted); err != nil {
+			return Value{}, err
 		}
-		fields[keyString] = converted
 	}
 
 	var result Value
 	switch {
 	case fields != nil:
 		result = newTableValueOwned(fields)
+	case smallCount > 0:
+		entries := make([]tableEntry, smallCount)
+		copy(entries, smallEntries[:smallCount])
+		result = newCompactTableValueOwned(entries)
 	case sequence != nil:
 		result = newListValueOwned(sequence)
 	case items == nil:
@@ -1200,13 +1551,16 @@ func (decoder *valueDecoder) looseTable(table *rt.Table, depth int) (Value, erro
 		result = newListValueOwned(list)
 	default:
 		flushIntegers()
-		result = newTableValueOwned(fields)
+		if fields != nil {
+			result = newTableValueOwned(fields)
+		} else {
+			entries := make([]tableEntry, smallCount)
+			copy(entries, smallEntries[:smallCount])
+			result = newCompactTableValueOwned(entries)
+		}
 	}
 
-	if decoder.memo == nil {
-		decoder.memo = make(map[*rt.Table]Value)
-	}
-	decoder.memo[table] = result
+	decoder.storeMemo(table, result)
 	return result, nil
 }
 
@@ -1281,15 +1635,13 @@ func isInsideProtectedCall(thread *rt.Thread, continuation rt.Cont) bool {
 }
 
 func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, error) {
-	if decoder.seen == nil {
-		decoder.seen = make(map[*rt.Table]struct{})
-	}
-	if _, seen := decoder.seen[table]; seen {
+	if !decoder.markSeen(table) {
 		return Value{}, fmt.Errorf("%w: cyclic or shared table", ErrUnsupportedValue)
 	}
 	decoder.chargeTable()
-	decoder.seen[table] = struct{}{}
 
+	var smallEntries [smallTableMaxEntries]tableEntry
+	smallCount := 0
 	var fields map[string]Value
 	var sequence []Value
 	var items map[int64]Value
@@ -1301,16 +1653,27 @@ func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, err
 				return Value{}, fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
 			}
 			decoder.chargeEntry(0)
-			if fields == nil {
-				fields = make(map[string]Value)
-			}
 			converted, err := decoder.convert(val, depth+1)
 			if err != nil {
 				return Value{}, fmt.Errorf("table key %q: %w", key.AsString(), err)
 			}
-			fields[key.AsString()] = converted
-		case rt.IntType:
+			keyString := key.AsString()
 			if fields != nil {
+				fields[keyString] = converted
+			} else if smallCount < len(smallEntries) {
+				smallEntries[smallCount] = tableEntry{key: keyString, value: converted}
+				smallCount++
+			} else {
+				fields = make(map[string]Value, smallCount+1)
+				for index := range smallCount {
+					entry := smallEntries[index]
+					fields[entry.key] = entry.value
+				}
+				smallCount = 0
+				fields[keyString] = converted
+			}
+		case rt.IntType:
+			if fields != nil || smallCount > 0 {
 				return Value{}, fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
 			}
 			index := key.AsInt()
@@ -1344,10 +1707,15 @@ func (decoder *valueDecoder) strictTable(table *rt.Table, depth int) (Value, err
 		return newListValueOwned(sequence), nil
 	}
 	if items == nil {
-		if fields == nil {
-			fields = make(map[string]Value)
+		if fields != nil {
+			return newTableValueOwned(fields), nil
 		}
-		return newTableValueOwned(fields), nil
+		if smallCount > 0 {
+			entries := make([]tableEntry, smallCount)
+			copy(entries, smallEntries[:smallCount])
+			return newCompactTableValueOwned(entries), nil
+		}
+		return newTableValueOwned(nil), nil
 	}
 	if lastIndex != int64(len(items)) {
 		return Value{}, fmt.Errorf("%w: table has sparse integer keys", ErrUnsupportedValue)
