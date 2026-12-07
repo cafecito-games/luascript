@@ -81,8 +81,11 @@ func (kind ValueKind) String() string {
 
 // HostCall provides argument inspection, pooled handle creation, and explicit
 // resource charging to host callbacks. A HostCall is valid only for the
-// duration of the callback invocation; retaining it and calling ChargeExecution
-// or ChargeMemory after the callback returns has no effect.
+// duration of the callback invocation; HostCall slots are pooled per VM across
+// sibling callbacks and subsequent VM calls, so callers must not retain the
+// *HostCall pointer past the callback return. After the callback returns, the
+// slot is invalidated and cleared so late calls outside an active callback (as
+// well as value copies of an expired HostCall) have no effect.
 type HostCall struct {
 	internal       vm.HostCall
 	bridge         *valueBridge
@@ -709,7 +712,7 @@ type valueBridge struct {
 	readOnlyNewIndexCPU             uint64
 	readOnlyNewIndexMem             uint64
 	readOnlyNewIndexLastChargedCall uint64
-	rootHostCall                    *HostCall
+	rootHostCall                    HostCall
 	nestedHostCalls                 []*HostCall
 	hostCallDepth                   int
 	hostCallGeneration              uint64
@@ -721,15 +724,36 @@ type valueBridge struct {
 }
 
 const (
-	conversionCacheEntryBytes = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(cachedRuntimeValue{}))
-	iterateKeyEntryBytes      = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
-	maxHostCallArgsCacheCap   = 64
+	conversionCacheEntryBytes  = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(cachedRuntimeValue{}))
+	iterateKeyEntryBytes       = uint64(unsafe.Sizeof(any(nil)) + unsafe.Sizeof(Value{}))
+	maxHostCallArgsCacheCap    = 64
+	maxNestedHostCallsCacheCap = 16
 )
 
+func (call *HostCall) reset() {
+	if call == nil {
+		return
+	}
+	call.internal.Invalidate()
+	call.bridge = nil
+	call.callGeneration = 0
+	call.callDepth = 0
+	call.args = nil
+	call.receiver = nil
+}
+
 func (bridge *valueBridge) resetHostCallPool() {
-	bridge.rootHostCall = nil
-	bridge.nestedHostCalls = nil
-	bridge.hostCallDepth = 0
+	if bridge.hostCallDepth > 0 {
+		bridge.rootHostCall.reset()
+		for i := 0; i < bridge.hostCallDepth-1 && i < len(bridge.nestedHostCalls); i++ {
+			bridge.nestedHostCalls[i].reset()
+		}
+		bridge.hostCallDepth = 0
+	}
+	if cap(bridge.nestedHostCalls) > maxNestedHostCallsCacheCap {
+		clear(bridge.nestedHostCalls)
+		bridge.nestedHostCalls = nil
+	}
 	if len(bridge.hostCallArgs) > 0 {
 		clear(bridge.hostCallArgs)
 	}
@@ -744,10 +768,7 @@ func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []V
 	depth := bridge.hostCallDepth
 	var slot *HostCall
 	if depth == 0 {
-		if bridge.rootHostCall == nil {
-			bridge.rootHostCall = new(HostCall)
-		}
-		slot = bridge.rootHostCall
+		slot = &bridge.rootHostCall
 	} else {
 		nestedIndex := depth - 1
 		if nestedIndex < len(bridge.nestedHostCalls) {
@@ -777,7 +798,7 @@ func (bridge *valueBridge) isActiveHostCall(call *HostCall) bool {
 	}
 	var activeSlot *HostCall
 	if call.callDepth == 0 {
-		activeSlot = bridge.rootHostCall
+		activeSlot = &bridge.rootHostCall
 	} else {
 		nestedIndex := call.callDepth - 1
 		if nestedIndex < len(bridge.nestedHostCalls) {
@@ -791,12 +812,7 @@ func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
 	if slot == nil {
 		return
 	}
-	slot.internal.Invalidate()
-	slot.bridge = nil
-	slot.callGeneration = 0
-	slot.callDepth = 0
-	slot.args = nil
-	slot.receiver = nil
+	slot.reset()
 	if bridge.hostCallDepth > 0 {
 		bridge.hostCallDepth--
 	}

@@ -217,7 +217,7 @@ func (instance *VM) NewHandle(handleType *HandleType, value any) Value {
 //
 // Returns Nil() if call is nil or expired, or if handleType is nil. Like other
 // HostCall methods, call must not be retained past its callback invocation;
-// HostCall slots are pooled across sibling callbacks within a single VM call.
+// HostCall slots are pooled per VM across sibling callbacks and subsequent VM calls.
 func (call *HostCall) NewHandle(handleType *HandleType, value any) Value {
 	if call == nil || call.bridge == nil || !call.internal.IsValid() || !call.bridge.isActiveHostCall(call) || handleType == nil {
 		return Nil()
