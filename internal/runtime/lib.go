@@ -96,6 +96,9 @@ func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, de
 		var ok bool
 		tbl, ok = metaIdx.TryTable()
 		if !ok {
+			if gof, isGoFn := metaIdx.iface.(*GoFunction); isGoFn && gof.fastIndex != nil && t.DebugHookFlags&(HookFlagCall|HookFlagReturn) == 0 {
+				return callFastIndex(t, gof, coll, k, nil)
+			}
 			res := t.getTermination1(t.CurrentCont())
 			err := Call(t, metaIdx, []Value{coll, k}, res)
 			val := res.Get(0)
@@ -121,6 +124,31 @@ func indexChainFrom(t *Thread, coll Value, k Value, tbl *Table, kind keyKind, de
 
 func indexError(coll Value) error {
 	return fmt.Errorf("attempt to index a %s value", coll.CustomTypeName())
+}
+
+func callFastIndex(t *Thread, gof *GoFunction, coll Value, k Value, hint *uint16) (Value, error) {
+	if err := t.CheckRequiredFlags(gof.safetyFlags); err != nil {
+		return NilValue, err
+	}
+	t.RequireCPU(1)
+	t.CheckCanceled()
+	if t.goFunctionCallDepth >= maxGoFunctionCallDepth {
+		return NilValue, errors.New("stack overflow")
+	}
+	noYieldAcross := gof.noYieldAcross
+	t.goFunctionCallDepth++
+	t.totalGoFunctionCallDepth++
+	if noYieldAcross {
+		t.noYieldDepth++
+	}
+	val, err := gof.fastIndex(t, coll, k, hint)
+	if noYieldAcross {
+		t.noYieldDepth--
+	}
+	t.goFunctionCallDepth--
+	t.totalGoFunctionCallDepth--
+	t.CheckCanceled()
+	return val, err
 }
 
 // SetIndex sets the item in a collection for the given key, using the

@@ -835,14 +835,29 @@ func (machine *Machine) WithPersistentObjectIDs(fn func()) {
 func (machine *Machine) NewGoFunction(
 	name string,
 	callback func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error),
+	opts ...rt.GoFunctionOption,
 ) *rt.GoFunction {
-	goFunction := machine.runtime.NewGoFunction(
-		callback,
-		name,
-		0,
-		true,
-		rt.NoYieldAcross,
-	)
+	var goFunction *rt.GoFunction
+	if len(opts) == 0 {
+		goFunction = machine.runtime.NewGoFunction(
+			callback,
+			name,
+			0,
+			true,
+			rt.NoYieldAcross,
+		)
+	} else {
+		allOpts := make([]rt.GoFunctionOption, 0, len(opts)+1)
+		allOpts = append(allOpts, rt.NoYieldAcross)
+		allOpts = append(allOpts, opts...)
+		goFunction = machine.runtime.NewGoFunction(
+			callback,
+			name,
+			0,
+			true,
+			allOpts...,
+		)
+	}
 	goFunction.SolemnlyDeclareCompliance(
 		rt.ComplyCpuSafe | rt.ComplyMemSafe | rt.ComplyTimeSafe | rt.ComplyIoSafe,
 	)

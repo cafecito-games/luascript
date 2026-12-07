@@ -150,6 +150,7 @@ func TestRepeatedHostFuncTableDecodingIsMetered(t *testing.T) {
 			_, evalErr := instance.Eval(chunk, luascript.CallOptions{
 				Globals: map[string]luascript.Value{
 					"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+						_ = call.Arg(0)
 						return nil, nil
 					}),
 				},
@@ -733,6 +734,7 @@ func TestValueDecoderMetersSparseAndClearedTables(t *testing.T) {
 			_, evalErr := instance.Eval(chunk, luascript.CallOptions{
 				Globals: map[string]luascript.Value{
 					"sink": luascript.Func("sink", func(call *luascript.HostCall) ([]luascript.Value, error) {
+						_ = call.Arg(0)
 						return nil, nil
 					}),
 				},

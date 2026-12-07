@@ -94,9 +94,17 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 	// the hint; anything else is the general chain.  The depth passed on
 	// keeps the chain's length limit where it was.  A table's metatable is
 	// one table per site, like the class, so __index is hinted in it too.
+	var meta *Table
+	if isTable {
+		meta = tbl.meta
+	} else if ud, isUD := coll.TryUserData(); isUD {
+		meta = ud.meta
+	} else {
+		meta = t.RawMetatable(coll)
+	}
 	var idxVal Value
-	if isTable && tbl.meta != nil && len(tbl.meta.slots) > 0 {
-		mh := &tbl.meta.hashTable
+	if meta != nil && len(meta.slots) > 0 {
+		mh := &meta.hashTable
 		if mh.metaAbsent&(1<<metaIndex) == 0 {
 			var collided bool
 			idxVal, collided = hintedStringWithCollision(t.Runtime, mh, metaNames[metaIndex], &hint.metaSlot)
@@ -104,8 +112,6 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 				mh.metaAbsent |= 1 << metaIndex
 			}
 		}
-	} else {
-		idxVal = t.metaGet(coll, metaIndex)
 	}
 	if idxVal.IsNil() {
 		if isTable {
@@ -121,6 +127,9 @@ func indexStringAt(t *Thread, coll Value, k Value, hint *lookupHint) (Value, err
 			}
 		}
 		return indexChainFrom(t, TableValue(idx), k, idx, stringKey, 2)
+	}
+	if gof, ok := idxVal.iface.(*GoFunction); ok && gof.fastIndex != nil && t.DebugHookFlags&(HookFlagCall|HookFlagReturn) == 0 {
+		return callFastIndex(t, gof, coll, k, &hint.indexSlot)
 	}
 	res := t.getTermination1(t.CurrentCont())
 	err := Call(t, idxVal, []Value{coll, k}, res)

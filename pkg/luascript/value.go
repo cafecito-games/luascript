@@ -90,9 +90,14 @@ type HostCall struct {
 	internal       vm.HostCall
 	bridge         *valueBridge
 	callGeneration uint64
-	callDepth      int
+	rawArgs        []rt.Value
 	args           []Value
+	decodedMask    uint64
+	argDecodeErr   error
 	receiver       *handleData
+	callDepth      int32
+	argsBase       int32
+	argsReserved   bool
 }
 
 // Receiver returns the underlying Go value of the receiver handle for a handle
@@ -108,6 +113,13 @@ func (call *HostCall) Receiver() any {
 func (call *HostCall) Args() []Value {
 	if call == nil {
 		return nil
+	}
+	if len(call.rawArgs) > 0 {
+		out := make([]Value, len(call.rawArgs))
+		for index := range call.rawArgs {
+			out[index] = call.Arg(index)
+		}
+		return out
 	}
 	if len(call.args) == 0 {
 		if call.receiver != nil && call.receiver.handleType != nil {
@@ -129,6 +141,12 @@ func (call *HostCall) Arg(index int) Value {
 	if call == nil {
 		return Nil()
 	}
+	if len(call.rawArgs) > 0 {
+		if index < 0 || index >= len(call.rawArgs) {
+			return Nil()
+		}
+		return call.decodeRawArg(index)
+	}
 	if index == 0 && len(call.args) == 0 && call.receiver != nil && call.receiver.handleType != nil {
 		return Value{
 			kind:   KindHandle,
@@ -144,8 +162,47 @@ func (call *HostCall) Arg(index int) Value {
 	return call.args[index]
 }
 
+func (call *HostCall) decodeRawArg(index int) Value {
+	raw := call.rawArgs[index]
+	strict := call.bridge != nil && call.bridge.strict
+	if converted, ok := decodeFastRuntimeValue(raw, strict); ok {
+		return converted
+	}
+	if index < 64 && call.decodedMask&(uint64(1)<<uint(index)) != 0 {
+		return call.args[index]
+	}
+	var runtimeInstance *rt.Runtime
+	if call.bridge != nil {
+		runtimeInstance = call.bridge.machine.Runtime()
+	}
+	decoder := newValueDecoder(runtimeInstance, strict)
+	converted, err := decoder.convert(raw, 0)
+	if err != nil {
+		if call.argDecodeErr == nil {
+			call.argDecodeErr = err
+		}
+		return Nil()
+	}
+	if index < 64 && call.bridge != nil {
+		if !call.argsReserved {
+			var base int
+			call.args, base = call.bridge.acquireHostCallArgs(len(call.rawArgs))
+			call.argsBase = int32(base)
+			call.argsReserved = true
+		}
+		call.args[index] = converted
+		call.decodedMask |= uint64(1) << uint(index)
+	}
+	return converted
+}
+
 // ArgInt extracts an integer argument at zero-based index.
 func (call *HostCall) ArgInt(index int) (int64, error) {
+	if call != nil && index >= 0 && index < len(call.rawArgs) {
+		if v, ok := call.rawArgs[index].TryInt(); ok {
+			return v, nil
+		}
+	}
 	value := call.Arg(index)
 	if value.kind != KindInt {
 		return 0, fmt.Errorf("argument #%d: expected integer, got %s", index+1, value.typeName())
@@ -155,6 +212,11 @@ func (call *HostCall) ArgInt(index int) (int64, error) {
 
 // ArgString extracts a string argument at zero-based index.
 func (call *HostCall) ArgString(index int) (string, error) {
+	if call != nil && index >= 0 && index < len(call.rawArgs) {
+		if s, ok := call.rawArgs[index].TryString(); ok {
+			return s, nil
+		}
+	}
 	value := call.Arg(index)
 	if value.kind != KindString {
 		return "", fmt.Errorf("argument #%d: expected string, got %s", index+1, value.typeName())
@@ -164,6 +226,11 @@ func (call *HostCall) ArgString(index int) (string, error) {
 
 // ArgBool extracts a boolean argument at zero-based index.
 func (call *HostCall) ArgBool(index int) (bool, error) {
+	if call != nil && index >= 0 && index < len(call.rawArgs) {
+		if b, ok := call.rawArgs[index].TryBool(); ok {
+			return b, nil
+		}
+	}
 	value := call.Arg(index)
 	if value.kind != KindBool {
 		return false, fmt.Errorf("argument #%d: expected boolean, got %s", index+1, value.typeName())
@@ -739,7 +806,12 @@ func (call *HostCall) reset() {
 	call.bridge = nil
 	call.callGeneration = 0
 	call.callDepth = 0
+	call.rawArgs = nil
 	call.args = nil
+	call.decodedMask = 0
+	call.argsBase = 0
+	call.argsReserved = false
+	call.argDecodeErr = nil
 	call.receiver = nil
 }
 
@@ -765,7 +837,7 @@ func (bridge *valueBridge) resetHostCallPool() {
 	}
 }
 
-func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []Value, receiver *handleData) *HostCall {
+func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, rawArgs []rt.Value, args []Value, receiver *handleData) *HostCall {
 	depth := bridge.hostCallDepth
 	var slot *HostCall
 	if depth == 0 {
@@ -787,21 +859,26 @@ func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []V
 	slot.internal = bridge.machine.NewHostCall(runtimeInstance, nil)
 	slot.bridge = bridge
 	slot.callGeneration = bridge.hostCallGeneration
-	slot.callDepth = depth
+	slot.callDepth = int32(depth)
+	slot.rawArgs = rawArgs
 	slot.args = args
+	slot.decodedMask = 0
+	slot.argsBase = 0
+	slot.argsReserved = false
+	slot.argDecodeErr = nil
 	slot.receiver = receiver
 	return slot
 }
 
 func (bridge *valueBridge) isActiveHostCall(call *HostCall) bool {
-	if call == nil || call.callGeneration == 0 || call.callDepth < 0 || call.callDepth >= bridge.hostCallDepth {
+	if call == nil || call.callGeneration == 0 || call.callDepth < 0 || int(call.callDepth) >= bridge.hostCallDepth {
 		return false
 	}
 	var activeSlot *HostCall
 	if call.callDepth == 0 {
 		activeSlot = &bridge.rootHostCall
 	} else {
-		nestedIndex := call.callDepth - 1
+		nestedIndex := int(call.callDepth) - 1
 		if nestedIndex < len(bridge.nestedHostCalls) {
 			activeSlot = bridge.nestedHostCalls[nestedIndex]
 		}
@@ -812,6 +889,9 @@ func (bridge *valueBridge) isActiveHostCall(call *HostCall) bool {
 func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
 	if slot == nil {
 		return
+	}
+	if slot.argsReserved {
+		bridge.releaseHostCallArgs(int(slot.argsBase))
 	}
 	slot.reset()
 	if bridge.hostCallDepth > 0 {
@@ -1108,16 +1188,15 @@ func (bridge *valueBridge) newHostGoFunction(functionName string, callback HostF
 func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, callback HostFunc, receiverType *HandleType) *rt.GoFunction {
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
 		var hostCall *HostCall
-		argsBase := 0
-		argsReserved := false
+		var argsMem uint64
 		defer func() {
 			if hostCall != nil {
 				bridge.releaseHostCall(hostCall)
 				hostCall = nil
 			}
-			if argsReserved {
-				bridge.releaseHostCallArgs(argsBase)
-				argsReserved = false
+			if argsMem > 0 {
+				thread.ReleaseMem(argsMem)
+				argsMem = 0
 			}
 			if recovered := recover(); recovered != nil {
 				bridge.machine.CaptureUsage()
@@ -1134,21 +1213,16 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 			}
 		}()
 		rawArgs := continuation.Etc()
-		var goArgs []Value
-		var argsMem uint64
 		if len(rawArgs) > 0 {
 			thread.RequireCPU(uint64(len(rawArgs)))
 			argsMem = thread.RequireArrSize(unsafe.Sizeof(Value{}), len(rawArgs))
-			goArgs, argsBase = bridge.acquireHostCallArgs(len(rawArgs))
-			argsReserved = true
-			decoder := newValueDecoder(thread.Runtime, bridge.strict)
-			for index, rawArg := range rawArgs {
-				converted, err := decoder.convert(rawArg, 0)
-				if err != nil {
-					bridge.releaseHostCallArgs(argsBase)
-					argsReserved = false
-					thread.ReleaseMem(argsMem)
-					if bridge.strict {
+			if bridge.strict {
+				var validator strictValidator
+				validatorInit := false
+				for index, rawArg := range rawArgs {
+					if err := validateStrictArg(thread.Runtime, &validator, &validatorInit, rawArg); err != nil {
+						thread.ReleaseMem(argsMem)
+						argsMem = 0
 						caught := isInsideProtectedCall(thread, continuation)
 						argErr := &HostArgumentError{
 							Function: functionName,
@@ -1164,30 +1238,30 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 						} else if bridge.secondArgumentError == nil {
 							bridge.secondArgumentError = argErr
 						}
+						return nil, err
 					}
-					return nil, err
 				}
-				goArgs[index] = converted
 			}
 		}
 		var receiver *handleData
-		if receiverType != nil && len(goArgs) > 0 && goArgs[0].kind == KindHandle {
-			if data, ok := goArgs[0].ref.(*handleData); ok && data != nil && data.handleType == receiverType {
+		if receiverType != nil && len(rawArgs) > 0 {
+			if data, ok := extractHandleReceiver(rawArgs[0], receiverType); ok {
 				receiver = data
 			}
 		}
-		hostCall = bridge.acquireHostCall(thread.Runtime, goArgs, receiver)
+		hostCall = bridge.acquireHostCall(thread.Runtime, rawArgs, nil, receiver)
 		results, err := callback(hostCall)
+		decodeErr := hostCall.argDecodeErr
 		bridge.releaseHostCall(hostCall)
 		hostCall = nil
-		if argsReserved {
-			bridge.releaseHostCallArgs(argsBase)
-			argsReserved = false
-		}
 		if argsMem > 0 {
 			thread.ReleaseMem(argsMem)
+			argsMem = 0
 		}
 		thread.CheckCanceledSync()
+		if err == nil && decodeErr != nil {
+			return nil, decodeErr
+		}
 		if err != nil {
 			thread.RequireMem(uint64(unsafe.Sizeof(err)))
 			bridge.callbackErrors = append(bridge.callbackErrors, err)
@@ -1229,6 +1303,180 @@ func (bridge *valueBridge) newHostGoFunctionWithReceiver(functionName string, ca
 			return next, nil
 		}
 	})
+}
+
+func decodeFastRuntimeValue(value rt.Value, strict bool) (Value, bool) {
+	switch value.Type() {
+	case rt.NilType:
+		return Nil(), true
+	case rt.BoolType:
+		return Bool(value.AsBool()), true
+	case rt.IntType:
+		return Int(value.AsInt()), true
+	case rt.FloatType:
+		return Float(value.AsFloat()), true
+	case rt.StringType:
+		return String(value.AsString()), true
+	case rt.TableType:
+		return Value{}, false
+	case rt.UserDataType:
+		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
+			data := payload.data
+			return Value{
+				kind:   KindHandle,
+				frozen: true,
+				scalar: data.generation,
+				text:   data.handleType.name,
+				ref:    data,
+			}, true
+		}
+		if strict {
+			return Value{}, false
+		}
+		return Value{kind: KindUnsupported, text: value.TypeName()}, true
+	default:
+		if strict {
+			return Value{}, false
+		}
+		return Value{kind: KindUnsupported, text: value.TypeName()}, true
+	}
+}
+
+type strictValidator struct {
+	runtime   *rt.Runtime
+	seenSmall [decoderInlineCap]*rt.Table
+	seenCount int
+	seen      map[*rt.Table]struct{}
+}
+
+func validateStrictArg(runtimeInstance *rt.Runtime, validator *strictValidator, initialized *bool, value rt.Value) error {
+	switch value.Type() {
+	case rt.NilType, rt.BoolType, rt.IntType, rt.FloatType, rt.StringType:
+		return nil
+	case rt.UserDataType:
+		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
+			return nil
+		}
+		return fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+	case rt.TableType:
+		if !*initialized {
+			validator.runtime = runtimeInstance
+			*initialized = true
+		}
+		return validator.validateTable(value.AsTable(), 0)
+	default:
+		return fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+	}
+}
+
+func (v *strictValidator) markSeen(table *rt.Table) bool {
+	if v.seen != nil {
+		if _, exists := v.seen[table]; exists {
+			return false
+		}
+		v.seen[table] = struct{}{}
+		return true
+	}
+	for index := range v.seenCount {
+		if v.seenSmall[index] == table {
+			return false
+		}
+	}
+	if v.seenCount < len(v.seenSmall) {
+		v.seenSmall[v.seenCount] = table
+		v.seenCount++
+		return true
+	}
+	v.seen = make(map[*rt.Table]struct{}, v.seenCount+1)
+	for index := range v.seenCount {
+		v.seen[v.seenSmall[index]] = struct{}{}
+		v.seenSmall[index] = nil
+	}
+	v.seenCount = 0
+	v.seen[table] = struct{}{}
+	return true
+}
+
+func (v *strictValidator) validateValue(value rt.Value, depth int) error {
+	if depth > vm.MaxValueDepth() {
+		return ErrNestingTooDeep
+	}
+	switch value.Type() {
+	case rt.NilType, rt.BoolType, rt.IntType, rt.FloatType, rt.StringType:
+		return nil
+	case rt.TableType:
+		return v.validateTable(value.AsTable(), depth)
+	case rt.UserDataType:
+		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
+			return nil
+		}
+		return fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+	default:
+		return fmt.Errorf("%w: %s", ErrUnsupportedValue, value.TypeName())
+	}
+}
+
+func (v *strictValidator) validateTable(table *rt.Table, depth int) error {
+	if depth > vm.MaxValueDepth() {
+		return ErrNestingTooDeep
+	}
+	if !v.markSeen(table) {
+		return fmt.Errorf("%w: cyclic or shared table", ErrUnsupportedValue)
+	}
+	if v.runtime != nil {
+		v.runtime.RequireCPU(1)
+	}
+	hasString := false
+	hasInt := false
+	var intCount int64
+	var maxIntKey int64
+	for key, val, ok := v.tableNext(table, rt.NilValue); ok && !key.IsNil(); key, val, ok = v.tableNext(table, key) {
+		switch key.Type() {
+		case rt.StringType:
+			if hasInt {
+				return fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
+			}
+			hasString = true
+			if v.runtime != nil {
+				v.runtime.RequireCPU(1)
+			}
+			if err := v.validateValue(val, depth+1); err != nil {
+				return fmt.Errorf("table key %q: %w", key.AsString(), err)
+			}
+		case rt.IntType:
+			if hasString {
+				return fmt.Errorf("%w: table mixes string and integer keys", ErrUnsupportedValue)
+			}
+			index := key.AsInt()
+			if index < 1 {
+				return fmt.Errorf("%w: table index %d must be positive", ErrUnsupportedValue, index)
+			}
+			hasInt = true
+			intCount++
+			if index > maxIntKey {
+				maxIntKey = index
+			}
+			if v.runtime != nil {
+				v.runtime.RequireCPU(1)
+			}
+			if err := v.validateValue(val, depth+1); err != nil {
+				return fmt.Errorf("table index %d: %w", index, err)
+			}
+		default:
+			return fmt.Errorf("%w: table key of type %s", ErrUnsupportedValue, key.TypeName())
+		}
+	}
+	if hasInt && maxIntKey != intCount {
+		return fmt.Errorf("%w: table has sparse integer keys", ErrUnsupportedValue)
+	}
+	return nil
+}
+
+func (v *strictValidator) tableNext(table *rt.Table, key rt.Value) (rt.Value, rt.Value, bool) {
+	if v.runtime != nil {
+		return v.runtime.TableNext(table, key)
+	}
+	return table.Next(key)
 }
 
 const (
