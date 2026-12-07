@@ -157,7 +157,7 @@ func TestNestedHostCallsIsolateArgsAndReceivers(t *testing.T) {
 	h3 := levelType.New(&levelReceiver{level: 3, label: "L3"})
 	h4 := levelType.New(&levelReceiver{level: 4, label: "L4"})
 
-	instance.bridge.prepare(nil, nil)
+	instance.bridge.prepare(nil, nil, nil)
 	envCapacity := envTableLayout(instance.machine, nil) + 1
 	usage, _, evalErr := instance.machine.Call(
 		context.Background(),

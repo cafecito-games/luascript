@@ -703,6 +703,37 @@ func (m *runtimeContextManager) PopContext() RuntimeContext {
 	return popped
 }
 
+// PopContextUsage pops the active context and returns its total used resources
+// without allocating a detached RuntimeContext snapshot when no parent view is attached.
+func (m *runtimeContextManager) PopContextUsage() (RuntimeResources, bool) {
+	if m == nil || len(m.parents) == 0 {
+		return RuntimeResources{}, false
+	}
+	if m.view != nil {
+		popped := m.PopContext()
+		return popped.TotalUsedResources(), true
+	}
+	last := len(m.parents) - 1
+	status := m.status
+	if status == StatusLive {
+		status = StatusDone
+	}
+	poppedTotal := totalUsed(m.renewedResources, m.UsedResources(), m.hardLimits, status, m.termErr.kind)
+	m.contextFrame = m.parents[last]
+	m.parents[last] = contextFrame{}
+	m.parents = m.parents[:last]
+	if m.status == StatusKilled {
+		m.recordKilledUsage(poppedTotal)
+		if !m.inCallContext {
+			return poppedTotal, true
+		}
+		panic(m.termErr)
+	}
+	m.RequireCPU(poppedTotal.Cpu)
+	m.RequireMem(poppedTotal.Memory)
+	return poppedTotal, true
+}
+
 func (m *runtimeContextManager) recordKilledUsage(used RuntimeResources) {
 	if m.trackCpu {
 		cpuUsed := m.usedResources.Cpu + used.Cpu

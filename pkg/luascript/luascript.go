@@ -116,6 +116,12 @@ type CallOptions struct {
 	// Profile enables opt-in per-line usage attribution without affecting
 	// metered execution units or memory bytes.
 	Profile bool
+	// ResultBuffer optionally provides caller-owned backing storage for
+	// EvalResult.Values. When its capacity is at least the number of returned
+	// values, decoded values are written into ResultBuffer[:len] without
+	// allocating a new slice. Callers reusing ResultBuffer across calls must
+	// not retain EvalResult.Values past the next call that reuses the buffer.
+	ResultBuffer []Value
 }
 
 // ResumeOptions configures a single resumption slice of a Suspended call.
@@ -421,7 +427,7 @@ func (instance *VM) Eval(chunk *Chunk, options CallOptions) (EvalResult, error) 
 		return EvalResult{}, ErrVMSuspended
 	}
 
-	instance.bridge.prepare(options.Globals, nil)
+	instance.bridge.prepare(options.Globals, nil, options.ResultBuffer)
 	envCapacity := envTableLayout(instance.machine, options.Globals)
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
@@ -460,7 +466,7 @@ func (instance *VM) Call(chunk *Chunk, options CallOptions, arguments ...Value) 
 		return EvalResult{}, ErrVMSuspended
 	}
 
-	instance.bridge.prepare(options.Globals, arguments)
+	instance.bridge.prepare(options.Globals, arguments, options.ResultBuffer)
 	buildArguments := emptyArgumentsBuilder
 	if len(arguments) > 0 {
 		buildArguments = instance.bridge.buildArgumentsFn
@@ -503,7 +509,7 @@ func (instance *VM) StartEval(chunk *Chunk, options CallOptions) (EvalResult, *S
 		return EvalResult{}, nil, ErrVMSuspended
 	}
 
-	instance.bridge.prepare(options.Globals, nil)
+	instance.bridge.prepare(options.Globals, nil, options.ResultBuffer)
 	envCapacity := envTableLayout(instance.machine, options.Globals)
 	var skipBase func(name string) bool
 	var buildGlobals func(env *rt.Table) error
@@ -552,7 +558,7 @@ func (instance *VM) StartCall(chunk *Chunk, options CallOptions, arguments ...Va
 		return EvalResult{}, nil, ErrVMSuspended
 	}
 
-	instance.bridge.prepare(options.Globals, arguments)
+	instance.bridge.prepare(options.Globals, arguments, options.ResultBuffer)
 	buildArguments := emptyArgumentsBuilder
 	if len(arguments) > 0 {
 		buildArguments = instance.bridge.buildArgumentsFn
@@ -702,12 +708,13 @@ func envTableLayout(machine *vm.Machine, globals map[string]Value) int {
 	return capacity
 }
 
-func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value) {
+func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value, resultBuffer []Value) {
 	bridge.callSequence++
 	bridge.argumentError = nil
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
 	bridge.results = nil
+	bridge.resultBuffer = resultBuffer[:0]
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
 	clear(bridge.handleByValue)
@@ -779,12 +786,21 @@ func (bridge *valueBridge) decodeResults(rawResults []rt.Value) error {
 	runtimeInstance := bridge.machine.Runtime()
 	runtimeInstance.RequireCPU(uint64(len(rawResults)))
 	runtimeInstance.RequireArrSize(unsafe.Sizeof(Value{}), len(rawResults))
-	values := make([]Value, len(rawResults))
+	useResultBuffer := cap(bridge.resultBuffer) >= len(rawResults)
+	var values []Value
+	if useResultBuffer {
+		values = bridge.resultBuffer[:len(rawResults)]
+	} else {
+		values = make([]Value, len(rawResults))
+	}
 	decoder := newValueDecoder(runtimeInstance, bridge.strict)
 	decoder.detachHandles = true
 	for index, rawVal := range rawResults {
 		converted, convErr := decoder.convert(rawVal, 0)
 		if convErr != nil {
+			if useResultBuffer {
+				clear(values[:index])
+			}
 			if bridge.strict {
 				return fmt.Errorf("return value %d: %w", index+1, convErr)
 			}
@@ -801,6 +817,7 @@ func (bridge *valueBridge) clear() {
 	bridge.secondArgumentError = nil
 	bridge.callbackErrors = nil
 	bridge.results = nil
+	bridge.resultBuffer = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
 	clear(bridge.handleByValue)

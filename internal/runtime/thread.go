@@ -402,6 +402,53 @@ func (t *Thread) CallContext(def RuntimeContextDef, f func() error) (ctx Runtime
 	return
 }
 
+// CallContextUsage is like CallContext, but returns only the popped context's
+// total used resources without allocating a detached RuntimeContext snapshot.
+func (t *Thread) CallContextUsage(definition RuntimeContextDef, fn func() error) (used RuntimeResources, err error) {
+	t.PushContext(definition)
+	t.inCallContext = true
+	startCont, closeStackHeight := t.CurrentCont(), t.size()
+	t.startCont = startCont
+	protectedCallDepth := t.protectedCallDepth
+	defer func() {
+		t.protectedCallDepth = protectedCallDepth
+		if recovered := recover(); recovered != nil {
+			termErr, ok := recovered.(ContextTerminationError)
+			if ok {
+				activeCont := t.CurrentCont()
+				if t.runningThread != nil && t.runningThread.currentCont != nil {
+					activeCont = t.runningThread.currentCont
+				}
+				termErr = attachTerminationLocation(termErr, activeCont)
+			}
+			t.resetActiveCoroutines()
+			t.truncateCloseStack(closeStackHeight)
+			used, _ = t.PopContextUsage()
+			if !ok {
+				panic(recovered)
+			}
+			err = termErr
+			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
+		}
+		used, _ = t.PopContextUsage()
+	}()
+	err = fn()
+	if t.Runtime.Status() == StatusKilled {
+		termErr := attachTerminationLocation(t.termErr, t.CurrentCont())
+		t.truncateCloseStack(closeStackHeight)
+		err = termErr
+		return
+	}
+	err = t.cleanupCloseStack(startCont, closeStackHeight, err)
+	if err != nil {
+		t.setStatus(StatusError)
+	}
+	return
+}
+
 // StartCallContext pushes a quota context and runs f. If f returns ErrBudgetSuspended,
 // the quota context, close stack, and protected call depth remain live so execution
 // can be resumed via ResumeCallContext or abandoned by resetting the runtime.
@@ -503,6 +550,108 @@ func (t *Thread) ResumeCallContext(
 		t.setStatus(StatusError)
 	}
 	return nil, nil, err
+}
+
+// StartCallContextUsage is like StartCallContext, but returns only the popped
+// context's total used resources when the call completes without suspending.
+func (t *Thread) StartCallContextUsage(
+	definition RuntimeContextDef,
+	fn func() (Cont, error),
+) (suspended Cont, used RuntimeResources, err error) {
+	t.PushContext(definition)
+	t.inCallContext = true
+	startCont, closeStackHeight := t.CurrentCont(), t.size()
+	t.startCont = startCont
+	protectedCallDepth := t.protectedCallDepth
+	isSuspended := false
+	defer func() {
+		if isSuspended {
+			return
+		}
+		t.protectedCallDepth = protectedCallDepth
+		if recovered := recover(); recovered != nil {
+			t.resetActiveCoroutines()
+			t.truncateCloseStack(closeStackHeight)
+			used, _ = t.PopContextUsage()
+			termErr, ok := recovered.(ContextTerminationError)
+			if !ok {
+				panic(recovered)
+			}
+			err = termErr
+			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
+		}
+		used, _ = t.PopContextUsage()
+	}()
+	suspended, err = fn()
+	if errors.Is(err, ErrBudgetSuspended) && t.Runtime.Status() != StatusKilled {
+		isSuspended = true
+		return suspended, RuntimeResources{}, ErrBudgetSuspended
+	}
+	if t.Runtime.Status() == StatusKilled {
+		t.truncateCloseStack(closeStackHeight)
+		err = t.termErr
+		return nil, RuntimeResources{}, err
+	}
+	err = t.cleanupCloseStack(startCont, closeStackHeight, err)
+	if err != nil {
+		t.setStatus(StatusError)
+	}
+	return nil, RuntimeResources{}, err
+}
+
+// ResumeCallContextUsage is like ResumeCallContext, but returns only the popped
+// context's total used resources when the resumed call completes.
+func (t *Thread) ResumeCallContextUsage(
+	sliceBudget uint64,
+	cont Cont,
+	onComplete func() error,
+) (suspended Cont, used RuntimeResources, err error) {
+	c := t.startCont
+	isSuspended := false
+	defer func() {
+		if isSuspended {
+			return
+		}
+		t.protectedCallDepth = 0
+		if r := recover(); r != nil {
+			t.resetActiveCoroutines()
+			t.truncateCloseStack(0)
+			used, _ = t.PopContextUsage()
+			termErr, ok := r.(ContextTerminationError)
+			if !ok {
+				panic(r)
+			}
+			err = termErr
+			return
+		}
+		if t.runningThread != t.mainThread {
+			t.resetActiveCoroutines()
+		}
+		used, _ = t.PopContextUsage()
+	}()
+	t.RefreshCPUForResume(sliceBudget)
+	t.CheckCanceled()
+	suspended, err = t.RunContinuationResumable(cont, false)
+	if errors.Is(err, ErrBudgetSuspended) && t.Runtime.Status() != StatusKilled {
+		isSuspended = true
+		return suspended, RuntimeResources{}, ErrBudgetSuspended
+	}
+	if t.Runtime.Status() == StatusKilled {
+		t.truncateCloseStack(0)
+		err = t.termErr
+		return nil, RuntimeResources{}, err
+	}
+	err = t.cleanupCloseStack(c, 0, err)
+	if err == nil && onComplete != nil {
+		err = onComplete()
+	}
+	if err != nil {
+		t.setStatus(StatusError)
+	}
+	return nil, RuntimeResources{}, err
 }
 
 func attachTerminationLocation(termErr ContextTerminationError, c Cont) ContextTerminationError {

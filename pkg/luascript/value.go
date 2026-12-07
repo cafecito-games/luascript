@@ -552,6 +552,7 @@ type valueBridge struct {
 	secondArgumentError             *HostArgumentError
 	callbackErrors                  []error
 	results                         []Value
+	resultBuffer                    []Value
 	pendingGlobals                  map[string]Value
 	pendingArguments                []Value
 	handleMetatables                map[*HandleType]*cachedHandleMetatable
