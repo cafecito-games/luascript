@@ -217,7 +217,7 @@ func (instance *VM) NewHandle(handleType *HandleType, value any) Value {
 //
 // Returns Nil() if call is nil or no longer active, or if handleType is nil.
 func (call *HostCall) NewHandle(handleType *HandleType, value any) Value {
-	if call == nil || call.bridge == nil || !call.internal.IsValid() || handleType == nil {
+	if call == nil || call.bridge == nil || !call.internal.IsValid() || !call.bridge.isActiveHostCall(call) || handleType == nil {
 		return Nil()
 	}
 	return call.bridge.newHandle(handleType, value)

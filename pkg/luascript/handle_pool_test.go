@@ -716,6 +716,45 @@ func TestHostCallNewHandleNilValueAndEdgeCases(t *testing.T) {
 	assert.True(t, retainedCall.NewHandle(mobType, &testMob{id: "late"}).IsNil())
 }
 
+func TestHostCallNewHandleCopiedExpiredCallReturnsNil(t *testing.T) {
+	mobType := newTestMobType(t)
+	var copiedCall luascript.HostCall
+
+	firstFunc := luascript.Func("first", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		copiedCall = *call
+		return []luascript.Value{call.NewHandle(mobType, &testMob{id: "first"})}, nil
+	})
+	secondFunc := luascript.Func("second", func(call *luascript.HostCall) ([]luascript.Value, error) {
+		// Using the value copy from firstFunc while secondFunc is active in the same VM.Call must fail closed.
+		staleHandle := copiedCall.NewHandle(mobType, &testMob{id: "stale"})
+		if !staleHandle.IsNil() {
+			return nil, fmt.Errorf("expected Nil from expired copied HostCall, got %v", staleHandle)
+		}
+		return []luascript.Value{call.NewHandle(mobType, &testMob{id: "second"})}, nil
+	})
+
+	chunk, err := luascript.Compile("copied_hostcall.lua", []byte(`
+		return function(first, second)
+			local a = first()
+			local b = second()
+			return a:id(), b:id()
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+
+	instance, err := luascript.NewVM(luascript.VMOptions{})
+	require.NoError(t, err)
+
+	result, err := instance.Call(chunk, luascript.CallOptions{}, firstFunc, secondFunc)
+	require.NoError(t, err)
+	require.Len(t, result.Values, 2)
+	assert.Equal(t, luascript.String("first"), result.Values[0])
+	assert.Equal(t, luascript.String("second"), result.Values[1])
+
+	// After the VM.Call completes, the copied HostCall still returns Nil().
+	assert.True(t, copiedCall.NewHandle(mobType, &testMob{id: "after"}).IsNil())
+}
+
 func TestHostCallNewHandleStaleAndLifecycle(t *testing.T) {
 	mobType := newTestMobType(t)
 	mobAlpha := &testMob{id: "alpha", hp: 10}
