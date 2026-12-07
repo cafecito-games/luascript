@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -100,9 +101,13 @@ type handleData struct {
 	value      any
 	pool       *valueBridge
 	generation uint64
+	pinned     *PinnedHandle
 }
 
 func (data *handleData) isStale(generation uint64) bool {
+	if data.pinned != nil {
+		return data.pinned.released
+	}
 	if data.pool == nil {
 		return false
 	}
@@ -193,6 +198,216 @@ func (handleType *HandleType) New(value any) Value {
 			value:      value,
 		},
 	}
+}
+
+// PinnedHandle is a reusable, VM-bound handle slot for a fixed HandleType.
+// It pre-builds and caches the handle's runtime userdata and metatable on the
+// owning VM so sequential calls can replace the underlying Go value via Rebind
+// without per-call handle map hashing, insertion, or allocation.
+//
+// A PinnedHandle owns a dedicated runtime userdata slot whose Lua identity is
+// tied to the slot itself: passing the same PinnedHandle multiple times in one
+// call yields equal Lua values, while distinct PinnedHandles and unpinned
+// handles are distinct in Lua.
+//
+// PinnedHandles survive VM.Reset; Reset clears their bound Go value to nil for
+// GC hygiene while keeping the slot active and reusable. Call Release when a
+// PinnedHandle is no longer needed.
+type PinnedHandle struct {
+	owner           *valueBridge
+	data            handleData
+	metatable       *cachedHandleMetatable
+	runtimeValue    rt.Value
+	cachedValue     Value
+	lastChargedCall uint64
+	slotIndex       int
+	released        bool
+}
+
+// NewPinnedHandle allocates a reusable, VM-bound PinnedHandle slot for
+// handleType with its metatable and runtime userdata pre-built on this VM.
+// The slot starts with a nil bound Go value; call Rebind before each call to
+// bind a new Go value without per-call handle map hashing or allocation.
+func (instance *VM) NewPinnedHandle(handleType *HandleType) (*PinnedHandle, error) {
+	if instance == nil || instance.bridge == nil {
+		return nil, fmt.Errorf("%w: VM must not be nil", ErrNotPinnable)
+	}
+	if handleType == nil {
+		return nil, fmt.Errorf("%w: handle type must not be nil", ErrNotPinnable)
+	}
+	if instance.machine.IsRunning() {
+		return nil, &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if instance.machine.IsSuspended() {
+		return nil, ErrVMSuspended
+	}
+	if instance.machine.PersistentObjectIDRemaining() == 0 {
+		return nil, fmt.Errorf("%w: persistent object ID space exhausted", ErrNotPinnable)
+	}
+
+	bridge := instance.bridge
+	runtimeInstance := instance.machine.Runtime()
+	runtimeInstance.ResetRoot(rt.RuntimeResources{Cpu: math.MaxUint64, Memory: math.MaxUint64}, 0)
+	bridge.pinning = true
+	meta := bridge.handleMetatable(handleType)
+	metaEntry := bridge.handleMetatables[handleType]
+	if metaEntry == nil || instance.machine.PersistentObjectIDRemaining() == 0 {
+		bridge.pinning = false
+		runtimeInstance.ResetRoot(rt.RuntimeResources{}, 0)
+		return nil, fmt.Errorf("%w: persistent object ID space exhausted", ErrNotPinnable)
+	}
+
+	pinned := &PinnedHandle{
+		owner:     bridge,
+		metatable: metaEntry,
+		slotIndex: -1,
+	}
+	pinned.data = handleData{
+		handleType: handleType,
+		pinned:     pinned,
+	}
+	pinned.cachedValue = Value{
+		kind:   KindHandle,
+		frozen: true,
+		text:   handleType.name,
+		ref:    &pinned.data,
+	}
+	instance.machine.WithPersistentObjectIDs(func() {
+		pinned.runtimeValue = runtimeInstance.NewUserDataValue(runtimeHandlePayload{data: &pinned.data}, meta)
+	})
+	bridge.pinning = false
+	runtimeInstance.ResetRoot(rt.RuntimeResources{}, 0)
+
+	pinned.slotIndex = len(bridge.pinnedHandles)
+	bridge.pinnedHandles = append(bridge.pinnedHandles, pinned)
+	return pinned, nil
+}
+
+// Type returns the HandleType bound to this PinnedHandle, or nil if the handle
+// is nil or has been released.
+func (handle *PinnedHandle) Type() *HandleType {
+	if handle == nil || handle.released {
+		return nil
+	}
+	return handle.data.handleType
+}
+
+// Active reports whether this PinnedHandle is still valid and has not been released.
+func (handle *PinnedHandle) Active() bool {
+	return handle != nil && !handle.released
+}
+
+// Value returns the reusable KindHandle Value backed by this PinnedHandle slot,
+// or Nil() if the handle is nil or has been released. The returned Value stays
+// valid across Rebind and Clear calls and reflects the currently bound Go value.
+func (handle *PinnedHandle) Value() Value {
+	if handle == nil || handle.released {
+		return Nil()
+	}
+	return handle.cachedValue
+}
+
+// Rebind replaces the underlying Go value stored in this PinnedHandle slot while
+// keeping its HandleType, metatable, and runtime userdata cached.
+func (handle *PinnedHandle) Rebind(value any) error {
+	if handle == nil || handle.owner == nil || handle.released {
+		return ErrStaleHandle
+	}
+	if handle.owner.machine.IsRunning() {
+		return &RuntimeError{Message: vm.ErrReentrantCall.Error()}
+	}
+	if handle.owner.machine.IsSuspended() {
+		return ErrVMSuspended
+	}
+	handle.data.value = value
+	return nil
+}
+
+// Clear drops the currently bound Go value (setting it to nil) for GC hygiene
+// while keeping the PinnedHandle slot active and reusable for future Rebind calls.
+// Calling Clear on a nil or released handle, or while the VM is running or
+// suspended, is a no-op.
+func (handle *PinnedHandle) Clear() {
+	if handle == nil || handle.owner == nil || handle.released {
+		return
+	}
+	if handle.owner.machine.IsRunning() || handle.owner.machine.IsSuspended() {
+		return
+	}
+	handle.data.value = nil
+}
+
+// Release permanently invalidates this PinnedHandle, clears its bound Go value
+// and runtime userdata, and detaches it from the owning VM. Subsequent calls to
+// Rebind or passing any Value obtained from this handle to a VM fail with
+// ErrStaleHandle. Calling Release multiple times, on a nil handle, or while the
+// VM is running or suspended is a no-op.
+func (handle *PinnedHandle) Release() {
+	if handle == nil || handle.released {
+		return
+	}
+	bridge := handle.owner
+	if bridge != nil && (bridge.machine.IsRunning() || bridge.machine.IsSuspended()) {
+		return
+	}
+	handle.released = true
+	handle.data.value = nil
+	handle.data.handleType = nil
+	if userData, ok := handle.runtimeValue.TryUserData(); ok && userData != nil {
+		userData.Clear()
+	}
+	handle.runtimeValue = rt.NilValue
+	handle.cachedValue = Nil()
+	handle.metatable = nil
+	handle.lastChargedCall = 0
+	if bridge != nil {
+		bridge.removePinnedHandle(handle)
+	}
+	handle.owner = nil
+}
+
+func (bridge *valueBridge) removePinnedHandle(handle *PinnedHandle) {
+	last := len(bridge.pinnedHandles) - 1
+	if handle.slotIndex >= 0 && handle.slotIndex <= last && bridge.pinnedHandles[handle.slotIndex] == handle {
+		if handle.slotIndex != last {
+			moved := bridge.pinnedHandles[last]
+			bridge.pinnedHandles[handle.slotIndex] = moved
+			moved.slotIndex = handle.slotIndex
+		}
+		bridge.pinnedHandles[last] = nil
+		bridge.pinnedHandles = bridge.pinnedHandles[:last]
+	}
+	handle.slotIndex = -1
+}
+
+func (bridge *valueBridge) clearPinnedHandleValues() {
+	for _, pinned := range bridge.pinnedHandles {
+		pinned.data.value = nil
+	}
+}
+
+func (bridge *valueBridge) chargePinnedHandle(pinned *PinnedHandle) {
+	runtimeInstance := bridge.machine.Runtime()
+	if bridge.readOnlyNewIndex != nil && bridge.readOnlyNewIndexLastChargedCall != bridge.callSequence {
+		bridge.readOnlyNewIndexLastChargedCall = bridge.callSequence
+		if bridge.readOnlyNewIndexCPU > 0 {
+			runtimeInstance.RequireCPU(bridge.readOnlyNewIndexCPU)
+		}
+		if bridge.readOnlyNewIndexMem > 0 {
+			runtimeInstance.RequireMem(bridge.readOnlyNewIndexMem)
+		}
+	}
+	if entry := pinned.metatable; entry != nil && entry.lastChargedCall != bridge.callSequence {
+		entry.lastChargedCall = bridge.callSequence
+		if entry.cpuCost > 0 {
+			runtimeInstance.RequireCPU(entry.cpuCost)
+		}
+		if entry.memCost > 0 {
+			runtimeInstance.RequireMem(entry.memCost)
+		}
+	}
+	runtimeInstance.RequireMem(uint64(unsafe.Sizeof(rt.UserData{})))
+	pinned.lastChargedCall = bridge.callSequence
 }
 
 // NewHandle wraps value as a KindHandle Value of handleType backed by this VM's
@@ -775,6 +990,15 @@ func (bridge *valueBridge) handleToRuntimeValue(value Value) (rt.Value, error) {
 	data, _ := value.ref.(*handleData)
 	if data == nil {
 		return rt.NilValue, nil
+	}
+	if pinned := data.pinned; pinned != nil {
+		if pinned.owner != bridge || pinned.released {
+			return rt.NilValue, ErrStaleHandle
+		}
+		if pinned.lastChargedCall != bridge.callSequence {
+			bridge.chargePinnedHandle(pinned)
+		}
+		return pinned.runtimeValue, nil
 	}
 	if data.pool != nil {
 		if data.pool != bridge || data.isStale(value.scalar) {

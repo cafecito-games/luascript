@@ -321,7 +321,7 @@ func (instance *VM) Pin(value Value) (PinnedValue, error) {
 		if data == nil {
 			return value, nil
 		}
-		if data.isStale(value.scalar) || (data.pool != nil && data.pool != instance.bridge) {
+		if data.isStale(value.scalar) || (data.pool != nil && data.pool != instance.bridge) || (data.pinned != nil && data.pinned.owner != instance.bridge) {
 			return Nil(), ErrStaleHandle
 		}
 		if data.handleType == nil {
@@ -410,6 +410,7 @@ func (instance *VM) Reset(limits Limits) error {
 	}
 	instance.limits = limits
 	instance.bridge.clear()
+	instance.bridge.clearPinnedHandleValues()
 	instance.machine.Reset(vm.Limits{
 		MaxSourceBytes:    limits.MaxSourceBytes,
 		MaxExecutionUnits: limits.MaxExecutionUnits,

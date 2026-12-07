@@ -482,7 +482,7 @@ func (value Value) marshalsAsNil() bool {
 		if data == nil {
 			return true
 		}
-		if data.pool != nil {
+		if data.pool != nil || data.pinned != nil {
 			return false
 		}
 		return data.handleType == nil
@@ -705,6 +705,7 @@ type valueBridge struct {
 	handlePool                      []*handleData
 	handlePoolUsed                  int
 	handleGeneration                uint64
+	pinnedHandles                   []*PinnedHandle
 	userDataPool                    []*rt.UserData
 	userDataPoolUsed                int
 	convertedValues                 map[any]cachedRuntimeValue
@@ -1425,7 +1426,7 @@ func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {
 		if payload, ok := value.AsUserData().Value().(runtimeHandlePayload); ok && payload.data != nil && payload.data.handleType != nil {
 			data := payload.data
 			scalar := data.generation
-			if decoder.detachHandles && data.pool != nil {
+			if decoder.detachHandles && (data.pool != nil || data.pinned != nil) {
 				data = &handleData{
 					handleType: data.handleType,
 					value:      data.value,
