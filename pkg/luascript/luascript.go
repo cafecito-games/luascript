@@ -352,7 +352,9 @@ func (instance *VM) Pin(value Value) (PinnedValue, error) {
 	bridge := instance.bridge
 	runtimeInstance := instance.machine.Runtime()
 	runtimeInstance.ResetRoot(rt.RuntimeResources{Cpu: math.MaxUint64, Memory: math.MaxUint64}, 0)
-	clear(bridge.convertedValues)
+	if len(bridge.convertedValues) > 0 {
+		clear(bridge.convertedValues)
+	}
 	bridge.callSequence++
 	bridge.pinning = true
 	var (
@@ -365,7 +367,9 @@ func (instance *VM) Pin(value Value) (PinnedValue, error) {
 	})
 	bridge.pinning = false
 	used := runtimeInstance.TotalUsedResources()
-	clear(bridge.convertedValues)
+	if len(bridge.convertedValues) > 0 {
+		clear(bridge.convertedValues)
+	}
 	runtimeInstance.ResetRoot(rt.RuntimeResources{}, 0)
 	if convErr != nil {
 		return Nil(), convErr
@@ -717,9 +721,15 @@ func (bridge *valueBridge) prepare(globals map[string]Value, arguments []Value, 
 	bridge.resultBuffer = resultBuffer[:0]
 	bridge.pendingGlobals = globals
 	bridge.pendingArguments = arguments
-	clear(bridge.handleByValue)
-	clear(bridge.handleByData)
-	clear(bridge.convertedValues)
+	if len(bridge.handleByValue) > 0 {
+		clear(bridge.handleByValue)
+	}
+	if len(bridge.handleByData) > 0 {
+		clear(bridge.handleByData)
+	}
+	if len(bridge.convertedValues) > 0 {
+		clear(bridge.convertedValues)
+	}
 	for index := range bridge.userDataPoolUsed {
 		bridge.userDataPool[index].Clear()
 	}
@@ -820,9 +830,15 @@ func (bridge *valueBridge) clear() {
 	bridge.resultBuffer = nil
 	bridge.pendingGlobals = nil
 	bridge.pendingArguments = nil
-	clear(bridge.handleByValue)
-	clear(bridge.handleByData)
-	clear(bridge.convertedValues)
+	if len(bridge.handleByValue) > 0 {
+		clear(bridge.handleByValue)
+	}
+	if len(bridge.handleByData) > 0 {
+		clear(bridge.handleByData)
+	}
+	if len(bridge.convertedValues) > 0 {
+		clear(bridge.convertedValues)
+	}
 	for index := range bridge.userDataPoolUsed {
 		bridge.userDataPool[index].Clear()
 	}

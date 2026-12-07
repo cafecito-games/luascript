@@ -717,3 +717,75 @@ func BenchmarkVMCallOverhead(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkVMCallPinnedFloor(b *testing.B) {
+	zeroGlobalChunk, err := luascript.Compile("pinned_floor_zero_global.lua", []byte(`
+		return function(ctx, args)
+			if ctx.hp < args.threshold then
+				return "low"
+			end
+			return "ok"
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	globalChunk, err := luascript.Compile("pinned_floor_global.lua", []byte(`
+		return function(ctx, args)
+			if math.abs(ctx.hp - args.threshold) > 10 then
+				return "far"
+			end
+			return "near"
+		end
+	`), luascript.CompileOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	ctxTable := luascript.FrozenTable(map[string]luascript.Value{
+		"hp": luascript.Int(80),
+	})
+	argsTable := luascript.FrozenTable(map[string]luascript.Value{
+		"threshold": luascript.Int(50),
+	})
+
+	for _, testCase := range []struct {
+		name  string
+		chunk *luascript.Chunk
+	}{
+		{name: "ZeroGlobal", chunk: zeroGlobalChunk},
+		{name: "GlobalMathAbs", chunk: globalChunk},
+	} {
+		b.Run(testCase.name, func(b *testing.B) {
+			instance, vmErr := luascript.NewVM(luascript.VMOptions{
+				Limits:            luascript.DefaultLimits(),
+				UncheckedBytecode: true,
+			})
+			if vmErr != nil {
+				b.Fatal(vmErr)
+			}
+			pinnedCtx, pinErr := instance.Pin(ctxTable)
+			if pinErr != nil {
+				b.Fatal(pinErr)
+			}
+			pinnedArgs, pinErr := instance.Pin(argsTable)
+			if pinErr != nil {
+				b.Fatal(pinErr)
+			}
+			var argumentBuffer [2]luascript.Value
+			argumentBuffer[0] = pinnedCtx
+			argumentBuffer[1] = pinnedArgs
+			var resultBuffer [1]luascript.Value
+			if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{ResultBuffer: resultBuffer[:0]}, argumentBuffer[:]...); callErr != nil {
+				b.Fatal(callErr)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, callErr := instance.Call(testCase.chunk, luascript.CallOptions{ResultBuffer: resultBuffer[:0]}, argumentBuffer[:]...); callErr != nil {
+					b.Fatal(callErr)
+				}
+			}
+		})
+	}
+}
