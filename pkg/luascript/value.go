@@ -79,13 +79,17 @@ func (kind ValueKind) String() string {
 	}
 }
 
-// HostCall provides argument inspection and explicit resource charging to host callbacks.
-// A HostCall is valid only for the duration of the callback invocation; retaining it
-// and calling ChargeExecution or ChargeMemory after the callback returns has no effect.
+// HostCall provides argument inspection, pooled handle creation, and explicit
+// resource charging to host callbacks. A HostCall is valid only for the
+// duration of the callback invocation; retaining it and calling ChargeExecution
+// or ChargeMemory after the callback returns has no effect.
 type HostCall struct {
-	internal vm.HostCall
-	args     []Value
-	receiver *handleData
+	internal       vm.HostCall
+	bridge         *valueBridge
+	callGeneration uint64
+	callDepth      int
+	args           []Value
+	receiver       *handleData
 }
 
 // Receiver returns the underlying Go value of the receiver handle for a handle
@@ -708,6 +712,7 @@ type valueBridge struct {
 	rootHostCall                    *HostCall
 	nestedHostCalls                 []*HostCall
 	hostCallDepth                   int
+	hostCallGeneration              uint64
 	hostCallArgs                    []Value
 	skipBaseFn                      func(name string) bool
 	buildGlobalsFn                  func(env *rt.Table) error
@@ -751,10 +756,33 @@ func (bridge *valueBridge) acquireHostCall(runtimeInstance *rt.Runtime, args []V
 		}
 	}
 	bridge.hostCallDepth = depth + 1
+	bridge.hostCallGeneration++
+	if bridge.hostCallGeneration == 0 {
+		bridge.hostCallGeneration = 1
+	}
 	slot.internal = bridge.machine.NewHostCall(runtimeInstance, nil)
+	slot.bridge = bridge
+	slot.callGeneration = bridge.hostCallGeneration
+	slot.callDepth = depth
 	slot.args = args
 	slot.receiver = receiver
 	return slot
+}
+
+func (bridge *valueBridge) isActiveHostCall(call *HostCall) bool {
+	if call == nil || call.callGeneration == 0 || call.callDepth < 0 || call.callDepth >= bridge.hostCallDepth {
+		return false
+	}
+	var activeSlot *HostCall
+	if call.callDepth == 0 {
+		activeSlot = bridge.rootHostCall
+	} else {
+		nestedIndex := call.callDepth - 1
+		if nestedIndex < len(bridge.nestedHostCalls) {
+			activeSlot = bridge.nestedHostCalls[nestedIndex]
+		}
+	}
+	return activeSlot != nil && activeSlot.callGeneration == call.callGeneration
 }
 
 func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
@@ -762,6 +790,9 @@ func (bridge *valueBridge) releaseHostCall(slot *HostCall) {
 		return
 	}
 	slot.internal.Invalidate()
+	slot.bridge = nil
+	slot.callGeneration = 0
+	slot.callDepth = 0
 	slot.args = nil
 	slot.receiver = nil
 	if bridge.hostCallDepth > 0 {

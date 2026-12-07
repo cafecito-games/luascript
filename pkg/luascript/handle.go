@@ -209,6 +209,22 @@ func (instance *VM) NewHandle(handleType *HandleType, value any) Value {
 	return instance.bridge.newHandle(handleType, value)
 }
 
+// NewHandle wraps value as a KindHandle Value of handleType backed by the
+// owning VM's per-call handle pool. The returned Value is valid only for the
+// active VM call and is invalidated when the call completes, is discarded, or
+// VM.Reset is called. Using a retained handle after invalidation or on a
+// different VM fails with ErrStaleHandle.
+//
+// Returns Nil() if call is nil or expired, or if handleType is nil. Like other
+// HostCall methods, call must not be retained past its callback invocation;
+// HostCall slots are pooled across sibling callbacks within a single VM call.
+func (call *HostCall) NewHandle(handleType *HandleType, value any) Value {
+	if call == nil || call.bridge == nil || !call.internal.IsValid() || !call.bridge.isActiveHostCall(call) || handleType == nil {
+		return Nil()
+	}
+	return call.bridge.newHandle(handleType, value)
+}
+
 func (bridge *valueBridge) newHandle(handleType *HandleType, value any) Value {
 	var data *handleData
 	if bridge.handlePoolUsed < len(bridge.handlePool) {
