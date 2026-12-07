@@ -147,6 +147,11 @@ func (c *Termination) Get(n int) Value {
 	return c.args[n]
 }
 
+// PushCount returns the number of positional args pushed into args.
+func (c *Termination) PushCount() int {
+	return c.pushIndex
+}
+
 // Etc returns all the extra args pushed to the termination.
 func (c *Termination) Etc() []Value {
 	if c.etc == nil {

@@ -413,12 +413,13 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 	if hardLimits.Memory > 0 {
 		flags |= ComplyMemSafe
 	}
-	m.detachAllViews()
-	clear(m.parents)
-	clear(m.parentBuf[:])
-	if m.parents != nil {
-		m.parents = m.parents[:0]
-	} else {
+	if m.view != nil || len(m.parents) > 0 {
+		m.detachAllViews()
+		if len(m.parents) > 0 {
+			clear(m.parents)
+			m.parents = m.parents[:0]
+		}
+	} else if m.parents == nil {
 		m.parents = m.parentBuf[:0]
 	}
 	m.cancelFlag = nil
@@ -435,6 +436,61 @@ func (m *runtimeContextManager) ResetRoot(hardLimits RuntimeResources, requiredF
 		cpuFastLimit:  fastLimit(hardLimits.Cpu, 0),
 		memFastLimit:  fastLimit(hardLimits.Memory, 0),
 	}
+}
+
+func (m *runtimeContextManager) beginRootCallContext(ctx RuntimeContextDef) {
+	flags := ctx.RequiredFlags
+	if ctx.HardLimits.Cpu > 0 {
+		flags |= ComplyCpuSafe
+	}
+	if ctx.HardLimits.Memory > 0 {
+		flags |= ComplyMemSafe
+	}
+	softLimits := ctx.HardLimits.Merge(ctx.SoftLimits)
+	m.nextFrameID++
+	m.rootResetGeneration++
+	m.id = m.nextFrameID
+	m.hardLimits = ctx.HardLimits
+	m.softLimits = softLimits
+	m.usedResources = RuntimeResources{}
+	m.renewedResources = RuntimeResources{}
+	m.releasedMem = 0
+	m.killedMemOffset = 0
+	m.requiredFlags = flags
+	m.status = StatusLive
+	m.messageHandler = ctx.MessageHandler
+	m.inCallContext = true
+	m.resumable = ctx.Resumable
+	m.suspendCPUBudget = ctx.SuspendCPUBudget
+	m.trackCpu = ctx.HardLimits.Cpu > 0 || softLimits.Cpu > 0 || (ctx.Resumable && ctx.SuspendCPUBudget > 0)
+	m.trackMem = ctx.HardLimits.Memory > 0 || softLimits.Memory > 0
+	m.stopLevel = 0
+	m.cpuFastLimit = fastLimit(ctx.HardLimits.Cpu, 0)
+	m.memFastLimit = fastLimit(ctx.HardLimits.Memory, 0)
+	m.termErr = ContextTerminationError{}
+}
+
+func (m *runtimeContextManager) endRootCallContext() RuntimeResources {
+	if m.view != nil || len(m.parents) > 0 {
+		m.detachAllViews()
+		if len(m.parents) > 0 {
+			clear(m.parents)
+			m.parents = m.parents[:0]
+		}
+	}
+	status := m.status
+	if status == StatusLive {
+		status = StatusDone
+	}
+	used := totalUsed(m.renewedResources, m.UsedResources(), m.hardLimits, status, m.termErr.kind)
+	m.nextFrameID++
+	m.contextFrame = contextFrame{
+		id:           m.nextFrameID,
+		status:       StatusLive,
+		cpuFastLimit: ^uint64(0),
+		memFastLimit: ^uint64(0),
+	}
+	return used
 }
 
 // SetCancelContext attaches a per-call atomic cancel flag and context.

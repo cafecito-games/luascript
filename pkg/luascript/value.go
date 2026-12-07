@@ -763,7 +763,9 @@ type valueBridge struct {
 	secondArgumentError             *HostArgumentError
 	callbackErrors                  []error
 	results                         []Value
+	result1                         Value
 	resultBuffer                    []Value
+	dirty                           bool
 	pendingGlobals                  map[string]Value
 	pendingArguments                []Value
 	handleMetatables                map[*HandleType]*cachedHandleMetatable
@@ -789,6 +791,7 @@ type valueBridge struct {
 	buildGlobalsFn                  func(env *rt.Table) error
 	buildArgumentsFn                func(buffer []rt.Value) ([]rt.Value, error)
 	decodeResultsFn                 func(rawResults []rt.Value) error
+	decodeResult1Fn                 func(rawVal rt.Value, hasResult bool) error
 }
 
 const (
@@ -1647,6 +1650,23 @@ func (decoder *valueDecoder) chargeEntry(extraKeyBytes int) {
 		bytes += uint64(extraKeyBytes)
 	}
 	decoder.runtime.RequireMem(bytes)
+}
+
+func decodeScalar(value rt.Value) (Value, bool) {
+	switch value.Type() {
+	case rt.NilType:
+		return Nil(), true
+	case rt.BoolType:
+		return Bool(value.AsBool()), true
+	case rt.IntType:
+		return Int(value.AsInt()), true
+	case rt.FloatType:
+		return Float(value.AsFloat()), true
+	case rt.StringType:
+		return String(value.AsString()), true
+	default:
+		return Value{}, false
+	}
 }
 
 func (decoder *valueDecoder) convert(value rt.Value, depth int) (Value, error) {

@@ -405,8 +405,10 @@ type Machine struct {
 	compiledCodeOrder          []*compiler.Unit
 	compiledCodeNext           int
 	chunkResultBuffer          [1]rt.Value
+	result1Buffer              [1]rt.Value
 	argumentBuffer             [8]rt.Value
 	chunkTermination           *rt.Termination
+	result1Termination         *rt.Termination
 	resultValues               []rt.Value
 	resultTermination          *rt.Termination
 	observer                   errorObserver
@@ -419,12 +421,19 @@ type Machine struct {
 	observedReturnErrorMessage string
 	observedReturnCont         rt.Cont
 	observedReturnTraceback    string
+	hasObservedError           bool
+	needsFullReset             bool
+	chunkResultDirty           bool
+	result1Dirty               bool
+	envCellDirty               bool
+	argumentBufferUsed         int
 	activeCodeBlock            *rt.Code
 	activeEnvCapacity          int
 	activeSkipBase             func(name string) bool
 	activeBuildGlobals         func(env *rt.Table) error
 	activeBuildArguments       func(buffer []rt.Value) ([]rt.Value, error)
 	activeConsumeResults       func(results []rt.Value) error
+	activeConsumeResult1       func(result rt.Value, hasResult bool) error
 	activeHostError            error
 	activeCtx                  context.Context
 	activeProfiler             *callProfiler
@@ -537,6 +546,7 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 	machine.observer.machine = machine
 	machine.runInContext = machine.executeInContext
 	machine.chunkTermination = rt.NewTermination(nil, machine.chunkResultBuffer[:], nil)
+	machine.result1Termination = rt.NewTermination(nil, machine.result1Buffer[:], nil)
 	machine.resultTermination = rt.NewTermination(nil, nil, &machine.resultValues)
 	machine.persistentObjectID = runtimeInstance.ObjectIDCounter()
 	machine.Reset(limits)
@@ -544,6 +554,7 @@ func NewWithOptions(limits Limits, options ...Option) *Machine {
 }
 
 func (machine *Machine) observeUncaughtError(errVal rt.Value, continuation rt.Cont) {
+	machine.hasObservedError = true
 	if machine.pendingArgError {
 		machine.lastUncaughtWasArgError = true
 		machine.observedArgErrorMessage, _ = errVal.ToString()
@@ -745,13 +756,19 @@ func (machine *Machine) cleanupCallResources(detachOnError bool) {
 		}
 		machine.usedReusableEnv = false
 		machine.envCell = rt.NewCell(rt.NilValue)
+		machine.envCellDirty = false
 		return
 	}
-	if machine.reusableEnv != nil && machine.reusableEnv.IsDirty() {
-		machine.reusableEnv.RestoreFromTemplate(machine.baseEnvTemplate)
+	if machine.usedReusableEnv {
+		if machine.reusableEnv != nil && machine.reusableEnv.IsDirty() {
+			machine.reusableEnv.RestoreFromTemplate(machine.baseEnvTemplate)
+		}
+		machine.usedReusableEnv = false
 	}
-	machine.usedReusableEnv = false
-	machine.envCell.Set(rt.NilValue)
+	if machine.envCellDirty {
+		machine.envCell.Set(rt.NilValue)
+		machine.envCellDirty = false
+	}
 	machine.runtime.ResetClosurePool()
 }
 
@@ -764,21 +781,30 @@ func (machine *Machine) clearPerCallState() {
 	if len(machine.activeModules) > 0 {
 		clear(machine.activeModules)
 	}
-	machine.requireStack = machine.requireStack[:0]
+	if len(machine.requireStack) > 0 {
+		machine.requireStack = machine.requireStack[:0]
+	}
 	machine.activeEnvCapacity = 0
 	machine.activeSkipBase = nil
 	machine.activeBuildGlobals = nil
 	machine.activeBuildArguments = nil
 	machine.activeConsumeResults = nil
+	machine.activeConsumeResult1 = nil
 	machine.activeHostError = nil
 	machine.callPhase = callPhaseCont{}
 	clear(machine.chunkResultBuffer[:])
+	machine.chunkResultDirty = false
+	clear(machine.result1Buffer[:])
+	machine.result1Dirty = false
 	clear(machine.argumentBuffer[:])
-	clear(machine.resultValues)
-	if cap(machine.resultValues) > maxResultSliceCacheCap {
-		machine.resultValues = nil
-	} else {
-		machine.resultValues = machine.resultValues[:0]
+	machine.argumentBufferUsed = 0
+	if len(machine.resultValues) > 0 {
+		clear(machine.resultValues)
+		if cap(machine.resultValues) > maxResultSliceCacheCap {
+			machine.resultValues = nil
+		} else {
+			machine.resultValues = machine.resultValues[:0]
+		}
 	}
 }
 
@@ -797,11 +823,14 @@ func (machine *Machine) Reset(limits Limits) {
 	if len(machine.activeModules) > 0 {
 		clear(machine.activeModules)
 	}
-	machine.requireStack = machine.requireStack[:0]
+	if len(machine.requireStack) > 0 {
+		machine.requireStack = machine.requireStack[:0]
+	}
 	machine.cleanupCallResources(false)
 	machine.runtime.ResetThread()
 	machine.runtime.ResetObjectIDs(perCallObjectIDBase)
 	machine.runtime.ResetRoot(rt.RuntimeResources{}, 0)
+	machine.needsFullReset = false
 }
 
 // Runtime exposes the underlying internal runtime for value marshaling.
@@ -930,7 +959,7 @@ func (machine *Machine) Eval(
 	buildGlobals func(env *rt.Table) error,
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, profileEntries []ProfileEntry, err error) {
-	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, nil, consumeResults)
+	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, nil, consumeResults, nil)
 }
 
 // Call executes a compiled chunk to obtain its returned Lua function and invokes
@@ -947,7 +976,24 @@ func (machine *Machine) Call(
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
 ) (usage Usage, profileEntries []ProfileEntry, err error) {
-	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults)
+	return machine.executeGuarded(ctx, unit, randomSeed, profile, envCapacity, skipBase, buildGlobals, buildArguments, consumeResults, nil)
+}
+
+// Call1 executes a compiled chunk to obtain its returned Lua function and invokes
+// that function with the arguments produced by buildArguments, delivering only the
+// first return value (if any) to consumeResult1 without accumulating a result slice.
+func (machine *Machine) Call1(
+	ctx context.Context,
+	unit *compiler.Unit,
+	randomSeed uint64,
+	envCapacity int,
+	skipBase func(name string) bool,
+	buildGlobals func(env *rt.Table) error,
+	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
+	consumeResult1 func(result rt.Value, hasResult bool) error,
+) (err error) {
+	_, _, err = machine.executeGuarded(ctx, unit, randomSeed, false, envCapacity, skipBase, buildGlobals, buildArguments, nil, consumeResult1)
+	return err
 }
 
 func (machine *Machine) executeGuarded(
@@ -960,6 +1006,7 @@ func (machine *Machine) executeGuarded(
 	buildGlobals func(env *rt.Table) error,
 	buildArguments func(buffer []rt.Value) ([]rt.Value, error),
 	consumeResults func(results []rt.Value) error,
+	consumeResult1 func(result rt.Value, hasResult bool) error,
 ) (usage Usage, profileEntries []ProfileEntry, err error) {
 	if machine.running {
 		return Usage{}, nil, ErrReentrantCall
@@ -980,7 +1027,11 @@ func (machine *Machine) executeGuarded(
 	}
 
 	// Reset per-call state right before entering the metered call.
-	machine.Reset(machine.limits)
+	if machine.needsFullReset {
+		machine.Reset(machine.limits)
+	} else {
+		machine.runtime.ResetObjectIDs(perCallObjectIDBase)
+	}
 	machine.runtime.SeedRandom(randomSeed, 0)
 	var stopAfter func() bool
 	if ctx != nil && ctx.Done() != nil {
@@ -1000,24 +1051,24 @@ func (machine *Machine) executeGuarded(
 			LineObserver:   profiler.onLine,
 		})
 	}
+	if machine.hasObservedError {
+		machine.lastUncaughtWasArgError = false
+		machine.observedArgErrorMessage = ""
+		machine.lastUncaughtReturnError = nil
+		machine.observedReturnErrorMessage = ""
+		machine.observedReturnCont = nil
+		machine.observedReturnTraceback = ""
+		machine.hasObservedError = false
+	}
 	machine.pendingArgError = false
-	machine.lastUncaughtWasArgError = false
-	machine.observedArgErrorMessage = ""
 	machine.pendingReturnError = nil
-	machine.lastUncaughtReturnError = nil
-	machine.observedReturnErrorMessage = ""
-	machine.observedReturnCont = nil
-	machine.observedReturnTraceback = ""
 	machine.activeCodeBlock = codeBlock
 	machine.activeEnv = nil
-	if len(machine.activeModules) > 0 {
-		clear(machine.activeModules)
-	}
-	machine.requireStack = machine.requireStack[:0]
 	machine.activeSkipBase = skipBase
 	machine.activeBuildGlobals = buildGlobals
 	machine.activeBuildArguments = buildArguments
 	machine.activeConsumeResults = consumeResults
+	machine.activeConsumeResult1 = consumeResult1
 	machine.activeHostError = nil
 	machine.callGeneration++
 	machine.running = true
@@ -1037,10 +1088,12 @@ func (machine *Machine) executeGuarded(
 	defer func() {
 		if stopAfter != nil {
 			stopAfter()
+			machine.runtime.ClearCancelContext()
 		}
-		machine.runtime.MainThread().SetupHooks(rt.DebugHooks{})
-		machine.activeProfiler = nil
-		machine.runtime.ClearCancelContext()
+		if profile {
+			machine.runtime.MainThread().SetupHooks(rt.DebugHooks{})
+			machine.activeProfiler = nil
+		}
 		machine.activeCtx = nil
 		machine.running = false
 		machine.callGeneration++
@@ -1052,28 +1105,47 @@ func (machine *Machine) executeGuarded(
 		if len(machine.activeModules) > 0 {
 			clear(machine.activeModules)
 		}
-		machine.requireStack = machine.requireStack[:0]
+		if len(machine.requireStack) > 0 {
+			machine.requireStack = machine.requireStack[:0]
+		}
 		machine.activeEnvCapacity = 0
 		machine.activeSkipBase = nil
 		machine.activeBuildGlobals = nil
 		machine.activeBuildArguments = nil
 		machine.activeConsumeResults = nil
+		machine.activeConsumeResult1 = nil
 		machine.activeHostError = nil
-		clear(machine.chunkResultBuffer[:])
-		clear(machine.argumentBuffer[:])
-		clear(machine.resultValues)
-		if cap(machine.resultValues) > maxResultSliceCacheCap {
-			machine.resultValues = nil
-		} else {
-			machine.resultValues = machine.resultValues[:0]
+		if machine.chunkResultDirty {
+			machine.chunkResultBuffer[0] = rt.NilValue
+			machine.chunkResultDirty = false
+		}
+		if machine.result1Dirty {
+			machine.result1Buffer[0] = rt.NilValue
+			machine.result1Dirty = false
+		}
+		if machine.argumentBufferUsed > 0 {
+			clear(machine.argumentBuffer[:machine.argumentBufferUsed])
+			machine.argumentBufferUsed = 0
+		}
+		if len(machine.resultValues) > 0 {
+			clear(machine.resultValues)
+			if cap(machine.resultValues) > maxResultSliceCacheCap {
+				machine.resultValues = nil
+			} else {
+				machine.resultValues = machine.resultValues[:0]
+			}
 		}
 		if recovered := recover(); recovered != nil {
+			machine.needsFullReset = true
+			machine.hasObservedError = false
 			machine.lastUncaughtWasArgError = false
 			machine.lastUncaughtReturnError = nil
 			machine.observedReturnTraceback = ""
 			usage = machine.capturedUsage
 			profileEntries = machine.capturedProfile
 			err = translatePanic(recovered)
+		} else if err != nil {
+			machine.needsFullReset = true
 		}
 		machine.cleanupCallResources(err != nil)
 		machine.capturedProfile = nil
@@ -1089,7 +1161,7 @@ func (machine *Machine) executeGuarded(
 		MessageHandler: &machine.observer,
 	}
 
-	used, callErr := machine.runtime.MainThread().CallContextUsage(contextDefinition, machine.runInContext)
+	used, callErr := machine.runtime.MainThread().CallRootContextUsage(contextDefinition, machine.runInContext)
 	hostError := machine.activeHostError
 	profileEntries = machine.capturedProfile
 
@@ -1230,6 +1302,7 @@ func (machine *Machine) startResumable(
 			err = translatePanic(recovered)
 		}
 		if !isSuspended {
+			machine.needsFullReset = true
 			machine.clearPerCallState()
 			machine.cleanupCallResources(err != nil)
 		}
@@ -1302,6 +1375,7 @@ func (machine *Machine) startInContext() (rt.Cont, error) {
 	chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
 	if machine.activeCodeBlock.UpvalueCount > 0 {
 		machine.envCell.Set(rt.TableValue(env))
+		machine.envCellDirty = true
 		chunkClosure.AddUpvalue(machine.envCell)
 	}
 
@@ -1396,6 +1470,7 @@ func (machine *Machine) Resume(
 			err = translatePanic(recovered)
 		}
 		if !stillSuspended {
+			machine.needsFullReset = true
 			machine.suspended = nil
 			machine.suspendGeneration++
 			machine.clearPerCallState()
@@ -1448,10 +1523,12 @@ func (machine *Machine) Resume(
 }
 
 func (machine *Machine) executeInContext() error {
-	defer func() {
-		machine.CaptureUsage()
-		machine.captureProfile()
-	}()
+	if machine.activeProfiler != nil {
+		defer func() {
+			machine.CaptureUsage()
+			machine.captureProfile()
+		}()
+	}
 
 	var env *rt.Table
 	if machine.activeCodeBlock.UpvalueCount > 0 || machine.activeBuildGlobals != nil {
@@ -1470,6 +1547,7 @@ func (machine *Machine) executeInContext() error {
 		chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
 		if machine.activeCodeBlock.UpvalueCount > 0 {
 			machine.envCell.Set(rt.TableValue(env))
+			machine.envCellDirty = true
 			chunkClosure.AddUpvalue(machine.envCell)
 		}
 		machine.resultValues = machine.resultValues[:0]
@@ -1495,6 +1573,7 @@ func (machine *Machine) executeInContext() error {
 		innerClosure := rt.NewClosure(machine.runtime, target.Inner)
 		if target.NeedsEnvUpvalue {
 			machine.envCell.Set(rt.TableValue(env))
+			machine.envCellDirty = true
 			innerClosure.AddUpvalue(machine.envCell)
 		}
 		machine.runtime.ReleaseMem(target.OuterFrameMem)
@@ -1503,9 +1582,11 @@ func (machine *Machine) executeInContext() error {
 		chunkClosure := rt.NewClosure(machine.runtime, machine.activeCodeBlock)
 		if machine.activeCodeBlock.UpvalueCount > 0 {
 			machine.envCell.Set(rt.TableValue(env))
+			machine.envCellDirty = true
 			chunkClosure.AddUpvalue(machine.envCell)
 		}
 		machine.chunkTermination.Reset()
+		machine.chunkResultDirty = true
 		if err := rt.Call(thread, rt.FunctionValue(chunkClosure), nil, machine.chunkTermination); err != nil {
 			return err
 		}
@@ -1518,7 +1599,29 @@ func (machine *Machine) executeInContext() error {
 
 	arguments, argErr := machine.activeBuildArguments(machine.argumentBuffer[:0])
 	if argErr != nil {
+		clear(machine.argumentBuffer[:])
 		machine.activeHostError = argErr
+		return nil
+	}
+	if len(arguments) > 0 && &arguments[0] == &machine.argumentBuffer[0] {
+		machine.argumentBufferUsed = len(arguments)
+	}
+
+	if machine.activeConsumeResult1 != nil {
+		machine.result1Termination.Reset()
+		if err := rt.Call(thread, functionValue, arguments, machine.result1Termination); err != nil {
+			return err
+		}
+		hasResult := machine.result1Termination.PushCount() > 0
+		var resultVal rt.Value
+		if hasResult {
+			resultVal = machine.result1Buffer[0]
+			machine.result1Dirty = true
+		}
+		if err := machine.activeConsumeResult1(resultVal, hasResult); err != nil {
+			machine.activeHostError = err
+			return nil
+		}
 		return nil
 	}
 
