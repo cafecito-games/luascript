@@ -244,6 +244,34 @@ func (r *Runtime) TableGet(t *Table, k Value) Value {
 	return t.getWithRuntime(r, k)
 }
 
+// TableGetHinted returns t[k] for a string key k using hint as a slot cache,
+// charging CPU for hash collision probes.
+func (r *Runtime) TableGetHinted(t *Table, k Value, hint *uint16) Value {
+	if t == nil || len(t.slots) == 0 {
+		return NilValue
+	}
+	if hint != nil {
+		return hintedString(r, &t.hashTable, k, hint)
+	}
+	return t.getStringWithRuntime(r, k)
+}
+
+// TableEntryCount returns the total number of non-nil entries in t in O(1).
+func (t *Table) TableEntryCount() int {
+	if t == nil {
+		return 0
+	}
+	return int(t.live) + int(t.itemCount())
+}
+
+// TableLen returns Lua's #t sequence length, charging CPU for border search probes.
+func (r *Runtime) TableLen(t *Table) int64 {
+	if t == nil {
+		return 0
+	}
+	return t.lenWithRuntime(r)
+}
+
 // TableNext returns the key-value pair that comes after k in table t, charging
 // CPU as holes or tombstones are skipped during the scan.
 func (r *Runtime) TableNext(t *Table, k Value) (next Value, val Value, ok bool) {

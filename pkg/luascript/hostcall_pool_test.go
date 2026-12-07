@@ -683,7 +683,7 @@ func TestResetHostCallPoolTrimsOversizedNestedSlotsAndCleansActiveDepth(t *testi
 	// Acquire more than maxNestedHostCallsCacheCap nested slots without releasing them.
 	acquired := make([]*HostCall, 0, maxNestedHostCallsCacheCap+5)
 	for range maxNestedHostCallsCacheCap + 5 {
-		acquired = append(acquired, bridge.acquireHostCall(runtimeInstance, nil, nil))
+		acquired = append(acquired, bridge.acquireHostCall(runtimeInstance, nil, nil, nil))
 	}
 	assert.Equal(t, maxNestedHostCallsCacheCap+5, bridge.hostCallDepth)
 	assert.Greater(t, cap(bridge.nestedHostCalls), maxNestedHostCallsCacheCap)

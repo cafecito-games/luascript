@@ -7,10 +7,17 @@ import (
 
 type GoFunctionFunc func(*Thread, *GoCont) (Cont, error)
 
+// GoIndexFunc is an optional direct fast-path for a GoFunction used as an
+// __index metamethod. When DebugHookFlags has no call/return hooks enabled,
+// Index and indexStringAt invoke it directly without creating a GoCont frame.
+// hint may be nil (from unhinted Index) or point to a site's indexSlot hint.
+type GoIndexFunc func(t *Thread, coll Value, key Value, hint *uint16) (Value, error)
+
 // A GoFunction is a callable value implemented by a native Go function.
 type GoFunction struct {
 	id          uint64
 	f           GoFunctionFunc
+	fastIndex   GoIndexFunc
 	safetyFlags ComplianceFlags
 	name        string
 	nArgs       int
@@ -62,6 +69,13 @@ type GoFunctionOption func(*GoFunction)
 // can yield whatever the function declares.
 func NoYieldAcross(f *GoFunction) {
 	f.noYieldAcross = true
+}
+
+// WithFastIndex attaches a direct __index fast-path to f.
+func WithFastIndex(fn GoIndexFunc) GoFunctionOption {
+	return func(f *GoFunction) {
+		f.fastIndex = fn
+	}
 }
 
 var _ Callable = (*GoFunction)(nil)

@@ -511,6 +511,16 @@ func (value Value) AsHandle() (HandleValue, bool) {
 // ArgHandle extracts a KindHandle argument at zero-based index.
 // If expectedType is non-empty, the handle's Type must match expectedType.
 func (call *HostCall) ArgHandle(index int, expectedType string) (any, error) {
+	if call != nil && index >= 0 && index < len(call.rawArgs) {
+		if userData, ok := call.rawArgs[index].TryUserData(); ok {
+			if payload, ok := userData.Value().(runtimeHandlePayload); ok && payload.data != nil && !payload.data.isStale(payload.data.generation) && payload.data.handleType != nil {
+				if expectedType != "" && payload.data.handleType.name != expectedType {
+					return nil, fmt.Errorf("argument #%d: expected %s handle, got %s handle", index+1, expectedType, payload.data.handleType.name)
+				}
+				return payload.data.value, nil
+			}
+		}
+	}
 	value := call.Arg(index)
 	handle, ok := value.AsHandle()
 	if !ok {
@@ -602,7 +612,7 @@ func extractHandleReceiver(rawValue rt.Value, expectedType *HandleType) (*handle
 	return payload.data, true
 }
 
-func (bridge *valueBridge) recordHandleCallbackError(thread *rt.Thread, continuation *rt.GoCont, err error) {
+func (bridge *valueBridge) recordHandleCallbackError(thread *rt.Thread, continuation rt.Cont, err error) {
 	thread.RequireMem(uint64(unsafe.Sizeof(err)))
 	bridge.callbackErrors = append(bridge.callbackErrors, err)
 	if !isInsideProtectedCall(thread, continuation) {
@@ -610,7 +620,20 @@ func (bridge *valueBridge) recordHandleCallbackError(thread *rt.Thread, continua
 	}
 }
 
-func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuation *rt.GoCont, value Value) (rt.Value, error) {
+func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuation rt.Cont, value Value) (rt.Value, error) {
+	switch value.kind {
+	case KindNil:
+		return rt.NilValue, nil
+	case KindBool:
+		return rt.BoolValue(value.scalar != 0), nil
+	case KindInt:
+		return rt.IntValue(int64(value.scalar)), nil
+	case KindFloat:
+		return rt.FloatValue(math.Float64frombits(value.scalar)), nil
+	case KindString:
+		thread.RequireBytes(len(value.text))
+		return rt.StringValue(value.text), nil
+	}
 	converted, err := bridge.toRuntimeValue(value, 0, false)
 	if err != nil {
 		if (errors.Is(err, ErrNestingTooDeep) || errors.Is(err, ErrUnsupportedValue) || errors.Is(err, ErrStaleHandle)) && !isInsideProtectedCall(thread, continuation) {
@@ -621,90 +644,119 @@ func (bridge *valueBridge) convertHandleReturnValue(thread *rt.Thread, continuat
 	return converted, nil
 }
 
+func (bridge *valueBridge) invokeHandleIndexString(thread *rt.Thread, continuation rt.Cont, handleType *HandleType, receiver *handleData, key string, cpuCost uint64) (rt.Value, error) {
+	var hostCall *HostCall
+	defer func() {
+		if hostCall != nil {
+			bridge.releaseHostCall(hostCall)
+			hostCall = nil
+		}
+		if recovered := recover(); recovered != nil {
+			bridge.machine.CaptureUsage()
+			if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+				panic(recovered)
+			}
+			if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+				panic(recovered)
+			}
+			panic(&vm.PanicError{
+				Value: recovered,
+				Stack: debug.Stack(),
+			})
+		}
+	}()
+	thread.RequireCPU(cpuCost)
+	hostCall = bridge.acquireHostCall(thread.Runtime, nil, nil, receiver)
+	result, err := handleType.index(hostCall, key)
+	bridge.releaseHostCall(hostCall)
+	hostCall = nil
+	thread.CheckCanceledSync()
+	if err != nil {
+		bridge.recordHandleCallbackError(thread, continuation, err)
+		return rt.NilValue, err
+	}
+	return bridge.convertHandleReturnValue(thread, continuation, result)
+}
+
+func (bridge *valueBridge) invokeHandleIndexInt(thread *rt.Thread, continuation rt.Cont, handleType *HandleType, receiver *handleData, intKey int64, cpuCost uint64) (rt.Value, error) {
+	var hostCall *HostCall
+	defer func() {
+		if hostCall != nil {
+			bridge.releaseHostCall(hostCall)
+			hostCall = nil
+		}
+		if recovered := recover(); recovered != nil {
+			bridge.machine.CaptureUsage()
+			if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
+				panic(recovered)
+			}
+			if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
+				panic(recovered)
+			}
+			panic(&vm.PanicError{
+				Value: recovered,
+				Stack: debug.Stack(),
+			})
+		}
+	}()
+	thread.RequireCPU(cpuCost)
+	hostCall = bridge.acquireHostCall(thread.Runtime, nil, nil, receiver)
+	result, err := handleType.indexInt(hostCall, intKey)
+	bridge.releaseHostCall(hostCall)
+	hostCall = nil
+	thread.CheckCanceledSync()
+	if err != nil {
+		bridge.recordHandleCallbackError(thread, continuation, err)
+		return rt.NilValue, err
+	}
+	return bridge.convertHandleReturnValue(thread, continuation, result)
+}
+
+func (bridge *valueBridge) dispatchHandleIndex(thread *rt.Thread, continuation rt.Cont, handleType *HandleType, methodTable *rt.Table, rawSelf, rawKey rt.Value, hint *uint16, cpuCost uint64) (rt.Value, error) {
+	if rawKey.Type() == rt.StringType {
+		if methodTable != nil {
+			if methodValue := thread.TableGetHinted(methodTable, rawKey, hint); !methodValue.IsNil() {
+				return methodValue, nil
+			}
+		}
+		if handleType.index == nil {
+			return rt.NilValue, nil
+		}
+		receiver, ok := extractHandleReceiver(rawSelf, handleType)
+		if !ok {
+			return rt.NilValue, nil
+		}
+		return bridge.invokeHandleIndexString(thread, continuation, handleType, receiver, rawKey.AsString(), cpuCost)
+	}
+	if intKey, isInt := rt.ToIntNoString(rawKey); isInt {
+		if handleType.indexInt == nil {
+			return rt.NilValue, nil
+		}
+		receiver, ok := extractHandleReceiver(rawSelf, handleType)
+		if !ok {
+			return rt.NilValue, nil
+		}
+		return bridge.invokeHandleIndexInt(thread, continuation, handleType, receiver, intKey, cpuCost)
+	}
+	return rt.NilValue, nil
+}
+
 func (bridge *valueBridge) newHandleIndexGoFunction(handleType *HandleType, methodTable *rt.Table) *rt.GoFunction {
 	functionName := handleType.name + ".__index"
+	fastIndex := func(thread *rt.Thread, rawSelf, rawKey rt.Value, hint *uint16) (rt.Value, error) {
+		return bridge.dispatchHandleIndex(thread, thread.CurrentCont(), handleType, methodTable, rawSelf, rawKey, hint, 2)
+	}
 	return bridge.machine.NewGoFunction(functionName, func(thread *rt.Thread, continuation *rt.GoCont) (rt.Cont, error) {
-		var hostCall *HostCall
-		defer func() {
-			if hostCall != nil {
-				bridge.releaseHostCall(hostCall)
-				hostCall = nil
-			}
-			if recovered := recover(); recovered != nil {
-				bridge.machine.CaptureUsage()
-				if _, isTerm := recovered.(rt.ContextTerminationError); isTerm {
-					panic(recovered)
-				}
-				if _, isHostPanic := recovered.(*vm.PanicError); isHostPanic {
-					panic(recovered)
-				}
-				panic(&vm.PanicError{
-					Value: recovered,
-					Stack: debug.Stack(),
-				})
-			}
-		}()
 		rawArgs := continuation.Etc()
 		if len(rawArgs) < 2 {
 			return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
 		}
-		rawSelf := rawArgs[0]
-		rawKey := rawArgs[1]
-		if key, isString := rawKey.TryString(); isString {
-			if methodTable != nil {
-				if methodValue := thread.TableGet(methodTable, rawKey); !methodValue.IsNil() {
-					return continuation.PushingNext1(thread.Runtime, methodValue), nil
-				}
-			}
-			if handleType.index == nil {
-				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-			}
-			receiver, ok := extractHandleReceiver(rawSelf, handleType)
-			if !ok {
-				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-			}
-			thread.RequireCPU(uint64(len(rawArgs)))
-			hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
-			result, err := handleType.index(hostCall, key)
-			bridge.releaseHostCall(hostCall)
-			hostCall = nil
-			thread.CheckCanceledSync()
-			if err != nil {
-				bridge.recordHandleCallbackError(thread, continuation, err)
-				return nil, err
-			}
-			converted, err := bridge.convertHandleReturnValue(thread, continuation, result)
-			if err != nil {
-				return nil, err
-			}
-			return continuation.PushingNext1(thread.Runtime, converted), nil
+		val, err := bridge.dispatchHandleIndex(thread, continuation, handleType, methodTable, rawArgs[0], rawArgs[1], nil, uint64(len(rawArgs)))
+		if err != nil {
+			return nil, err
 		}
-		if intKey, isInt := rt.ToIntNoString(rawKey); isInt {
-			if handleType.indexInt == nil {
-				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-			}
-			receiver, ok := extractHandleReceiver(rawSelf, handleType)
-			if !ok {
-				return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-			}
-			thread.RequireCPU(uint64(len(rawArgs)))
-			hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
-			result, err := handleType.indexInt(hostCall, intKey)
-			bridge.releaseHostCall(hostCall)
-			hostCall = nil
-			thread.CheckCanceledSync()
-			if err != nil {
-				bridge.recordHandleCallbackError(thread, continuation, err)
-				return nil, err
-			}
-			converted, err := bridge.convertHandleReturnValue(thread, continuation, result)
-			if err != nil {
-				return nil, err
-			}
-			return continuation.PushingNext1(thread.Runtime, converted), nil
-		}
-		return continuation.PushingNext1(thread.Runtime, rt.NilValue), nil
-	})
+		return continuation.PushingNext1(thread.Runtime, val), nil
+	}, rt.WithFastIndex(fastIndex))
 }
 
 func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.GoFunction {
@@ -740,7 +792,7 @@ func (bridge *valueBridge) newHandleLenGoFunction(handleType *HandleType) *rt.Go
 			return nil, fmt.Errorf("expected %s handle", handleType.name)
 		}
 		thread.RequireCPU(1)
-		hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+		hostCall = bridge.acquireHostCall(thread.Runtime, nil, nil, receiver)
 		length, err := handleType.len(hostCall)
 		bridge.releaseHostCall(hostCall)
 		hostCall = nil
@@ -838,7 +890,7 @@ func (bridge *valueBridge) newHandleIterateGoFunction(handleType *HandleType, fu
 				}
 			}
 		}
-		hostCall = bridge.acquireHostCall(thread.Runtime, nil, receiver)
+		hostCall = bridge.acquireHostCall(thread.Runtime, nil, nil, receiver)
 		nextKey, nextValue, err := handleType.iterate(hostCall, previousKey)
 		bridge.releaseHostCall(hostCall)
 		hostCall = nil
