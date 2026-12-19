@@ -55,6 +55,16 @@ func TestStringFindOffsetsAndNilOptionals(t *testing.T) {
 
 func TestStringGsubFixes(t *testing.T) {
 	script := `
+		-- Nested replacements must not overwrite the outer match or its captures.
+		local swapped, count = string.gsub("ab cd", "(%a)(%a)", function(a, b)
+			return b .. string.gsub(a, ".", "%0")
+		end)
+		assert(swapped == "ba dc" and count == 2)
+		local positions, n = string.gsub("ab", "()", function(p) return p end)
+		assert(positions == "1a2b3" and n == 3)
+		local ids, replaced = string.gsub("unit_2 unit_31", "unit_(%d+)", "mob:%1")
+		assert(ids == "mob:2 mob:31" and replaced == 2)
+
 		-- Empty replacement output must not return original string.
 		local r1, n1 = string.gsub("aaa", "a", "")
 		assert(r1 == "" and n1 == 3)

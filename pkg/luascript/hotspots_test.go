@@ -132,3 +132,26 @@ func BenchmarkStringHeavy(b *testing.B) {
 			return count
 		end`, luascript.Int(5000), false, 5000)
 }
+
+// BenchmarkCombatLog normalizes two unit IDs per event and totals the damage.
+func BenchmarkCombatLog(b *testing.B) {
+	var log strings.Builder
+	var total int64
+	for i := range 1000 {
+		damage := i%50 + 1
+		fmt.Fprintf(&log, "unit_%d hits unit_%d for %d\n", i%100, (i+1)%100, damage)
+		total += int64(damage)
+	}
+	// Both substitutions shorten the line by one byte each.
+	want := int64(log.Len()-2000)*1_000_000 + total
+	benchmarkIntCall(b, `
+		return function(log)
+			local normalized, n = string.gsub(log, "unit_(%d+)", "mob:%1")
+			assert(n == 2000)
+			local total = 0
+			for damage in string.gmatch(normalized, "for (%d+)") do
+				total = total + tonumber(damage)
+			end
+			return #normalized * 1000000 + total
+		end`, luascript.String(log.String()), false, want)
+}

@@ -431,18 +431,18 @@ func (cache *patternCache) gsub(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		matchCount int64
 		modified   bool
 		allowEmpty = true
+		captures   []pattern.Capture
 		anchored   = pat.HasStartAnchor()
 	)
 	for !hasLimit || matchCount < maxReplacements {
 		var (
-			captures []pattern.Capture
 			usedCPU  uint64
 			matchErr error
 		)
 		if anchored {
 			captures, usedCPU, matchErr = pat.MatchFromStart(s, si, t.UnusedCPU())
 		} else {
-			captures, usedCPU, matchErr = pat.Match(s, si, t.UnusedCPU())
+			captures, usedCPU, matchErr = pat.MatchInto(s, si, t.UnusedCPU(), captures)
 		}
 		t.RequireCPU(usedCPU)
 		if matchErr != nil {
