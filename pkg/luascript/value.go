@@ -460,13 +460,33 @@ func FrozenTable(fields map[string]Value) Value {
 			nonNilCount++
 		}
 	}
-	slices.SortFunc(entries, func(left, right frozenEntry) int {
-		return cmp.Compare(left.name, right.name)
-	})
+	sortFrozenEntries(entries)
 	return Value{
 		kind:   KindTable,
 		ref:    &frozenTableData{entries: entries, nonNilCount: nonNilCount},
 		frozen: true,
+	}
+}
+
+func sortFrozenEntries(entries []frozenEntry) {
+	if len(entries) > smallTableMaxEntries {
+		slices.SortFunc(entries, func(left, right frozenEntry) int {
+			return cmp.Compare(left.name, right.name)
+		})
+		return
+	}
+	// For small contexts, compare names directly and shift the displaced
+	// range once. SortFunc passes two full entries by value per comparison.
+	for i := 1; i < len(entries); i++ {
+		entry := entries[i]
+		j := i
+		for j > 0 && entry.name < entries[j-1].name {
+			j--
+		}
+		if j != i {
+			copy(entries[j+1:i+1], entries[j:i])
+			entries[j] = entry
+		}
 	}
 }
 
