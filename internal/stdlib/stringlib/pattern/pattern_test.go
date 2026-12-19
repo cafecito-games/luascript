@@ -599,3 +599,34 @@ func BenchmarkMatchNoCapture(b *testing.B) {
 		}
 	}
 }
+
+func TestByteSetMatchBudgetAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, subject string
+		end              int
+	}{
+		{"%f[%a]%a+%d*", "item123", 7},
+		{"a*ab", "aaaab", 5},
+		{"[\x00\x40\x80\xff]+", "\x00\x40\x80\xff", 4},
+		{"a?b-", "", 0},
+	} {
+		p, err := New(tc.pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, cost, err := p.Match(tc.subject, 0, 0)
+		if err != nil || len(want) != 1 || want[0] != (Capture{0, tc.end}) {
+			t.Fatalf("%q: %v %v", tc.pattern, want, err)
+		}
+		for limit := uint64(1); limit <= cost; limit++ {
+			got, used, err := p.Match(tc.subject, 0, limit)
+			if err != nil || got != nil || used != limit {
+				t.Fatalf("%q budget %d: %v %d %v", tc.pattern, limit, got, used, err)
+			}
+		}
+		got, used, err := p.Match(tc.subject, 0, cost+1)
+		if err != nil || !sameCaptures(got, want) || used != cost {
+			t.Fatalf("%q replay: %v %d %v", tc.pattern, got, used, err)
+		}
+	}
+}

@@ -81,9 +81,9 @@ func (m *patternMatcher) match() error {
 		if err := m.consumeBudget(); err != nil {
 			return err
 		}
-		switch item := m.items[m.pi]; item.ptnType {
+		switch item := &m.items[m.pi]; item.ptnType {
 		case ptnOnce:
-			matched, err := m.matchNext(item.bytes)
+			matched, err := m.matchNext(&item.bytes)
 			if err != nil {
 				return err
 			}
@@ -97,7 +97,7 @@ func (m *patternMatcher) match() error {
 		case ptnGreedyRepeat:
 			si := m.si
 			for {
-				matched, err := m.matchNext(item.bytes)
+				matched, err := m.matchNext(&item.bytes)
 				if err != nil {
 					return err
 				}
@@ -112,7 +112,7 @@ func (m *patternMatcher) match() error {
 				}
 			}
 		case ptnGreedyRepeatOnce:
-			matched, err := m.matchNext(item.bytes)
+			matched, err := m.matchNext(&item.bytes)
 			if err != nil {
 				return err
 			}
@@ -123,7 +123,7 @@ func (m *patternMatcher) match() error {
 			} else {
 				si := m.si
 				for {
-					more, err := m.matchNext(item.bytes)
+					more, err := m.matchNext(&item.bytes)
 					if err != nil {
 						return err
 					}
@@ -139,7 +139,7 @@ func (m *patternMatcher) match() error {
 				}
 			}
 		case ptnRepeat:
-			matched, err := m.matchNext(item.bytes)
+			matched, err := m.matchNext(&item.bytes)
 			if err != nil {
 				return err
 			}
@@ -153,7 +153,7 @@ func (m *patternMatcher) match() error {
 		case ptnOptional:
 			si := m.si
 			m.pi++
-			matched, err := m.matchNext(item.bytes)
+			matched, err := m.matchNext(&item.bytes)
 			if err != nil {
 				return err
 			}
@@ -230,7 +230,7 @@ func (m *patternMatcher) match() error {
 			if m.si < len(m.s) {
 				n = m.s[m.si]
 			}
-			s := item.bytes
+			s := &item.bytes
 			if s.contains(p) || !s.contains(n) {
 				if err := m.trackback(); err != nil {
 					return err
@@ -254,7 +254,7 @@ func (m *patternMatcher) match() error {
 	return nil
 }
 
-func (m *patternMatcher) matchNext(s byteSet) (bool, error) {
+func (m *patternMatcher) matchNext(s *byteSet) (bool, error) {
 	match := m.si < len(m.s) && s.contains(m.s[m.si])
 	if match {
 		m.si++
