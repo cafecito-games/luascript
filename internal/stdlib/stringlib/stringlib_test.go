@@ -157,6 +157,16 @@ func TestStringGmatchCaretAndMemoryQuota(t *testing.T) {
 		end
 		assert(#words == 2 and words[1] == "one" and words[2] == "two")
 
+		local small = string.gmatch("a1 b2", "()(%a)(%d)")
+		local large = string.gmatch("c34 d56", "()(%a)(%d)(%d)")
+		local p, a, b = small()
+		local q, x, y, z = large()
+		assert(p == 1 and a == "a" and b == "1")
+		assert(q == 1 and x == "c" and y == "3" and z == "4")
+		assert(table.concat({small()}) == "4b2")
+		assert(table.concat({large()}) == "5d56")
+		assert(select("#", small()) == 0 and select("#", large()) == 0)
+
 		-- Exhausted gmatch iterator returns 0 values (not 1 nil).
 		local iter = ("ab"):gmatch("a")
 		assert(select("#", iter()) == 1)
