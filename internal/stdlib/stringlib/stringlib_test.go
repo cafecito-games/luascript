@@ -254,6 +254,11 @@ func TestPatternTrackbackOverflowIsCatchableError(t *testing.T) {
 func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 	script := `
 		-- Valid formatting edge cases.
+		assert(string.format("%d/%i/%u", math.mininteger, math.maxinteger, -1) ==
+			"-9223372036854775808/9223372036854775807/18446744073709551615")
+		assert(string.format("%i:%d:%u", "42", -3.0, 0) == "42:-3:0")
+		assert(string.format("%d:%+d:%04i:%.0u", 7, 7, -7, 0) == "7:+7:-007:")
+		assert(not pcall(string.format, "%d", 1.5))
 		assert(string.format("%o", -1) == "1777777777777777777777")
 		assert(string.format("%#x", 0) == "0")
 		assert(string.format("%#X", 0) == "0")

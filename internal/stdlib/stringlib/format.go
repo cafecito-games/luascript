@@ -257,22 +257,29 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 			if spec == 'o' && flagHash && hasPrec && precision == 0 && n == 0 {
 				precision = 1
 			}
-			goVerb := spec
-			var arg any
-			switch spec {
-			case 'd', 'i':
-				goVerb = 'd'
-				arg = n
-			case 'u':
-				goVerb = 'd'
-				arg = uint64(n)
-			case 'o', 'x', 'X':
-				arg = uint64(n)
-			}
 			estimate := uint64(max(24, width, precision+4))
 			t.RequireMem(estimate)
-			specStr := buildPrintfSpec(flagMinus, flagPlus, flagSpace, flagHash, flagZero, hasWidth, width, hasPrec, precision, goVerb)
-			formatted := fmt.Sprintf(specStr, arg)
+			var formatted string
+			if !hasModifiers && (spec == 'd' || spec == 'i') {
+				formatted = strconv.FormatInt(n, 10)
+			} else if !hasModifiers && spec == 'u' {
+				formatted = strconv.FormatUint(uint64(n), 10)
+			} else {
+				goVerb := spec
+				var arg any
+				switch spec {
+				case 'd', 'i':
+					goVerb = 'd'
+					arg = n
+				case 'u':
+					goVerb = 'd'
+					arg = uint64(n)
+				case 'o', 'x', 'X':
+					arg = uint64(n)
+				}
+				specStr := buildPrintfSpec(flagMinus, flagPlus, flagSpace, flagHash, flagZero, hasWidth, width, hasPrec, precision, goVerb)
+				formatted = fmt.Sprintf(specStr, arg)
+			}
 			formattedLen := uint64(len(formatted))
 			if estimate > formattedLen {
 				t.ReleaseMem(estimate - formattedLen)
