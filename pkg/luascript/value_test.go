@@ -1487,3 +1487,33 @@ func TestFrozenTablePreservesFieldAssociations(t *testing.T) {
 		}
 	}
 }
+
+func TestFullFrozenContextIdentityAcrossReset(t *testing.T) {
+	chunk, err := luascript.Compile("full.lua", []byte(`
+		return function(a, b, c)
+			assert(a == b and a ~= c and a.shared == a.other and a.absent == nil)
+			return a.shared.id, c.shared.id
+		end
+	`), luascript.CompileOptions{})
+	require.NoError(t, err)
+	vm, err := luascript.NewVM(luascript.VMOptions{Limits: luascript.DefaultLimits()})
+	require.NoError(t, err)
+	fields := map[string]luascript.Value{
+		"absent": luascript.Nil(),
+		"a":      luascript.Int(1), "b": luascript.Int(2), "c": luascript.Int(3),
+		"d": luascript.Int(4), "e": luascript.Int(5),
+	}
+	makeContext := func(id int64) luascript.Value {
+		child := luascript.FrozenTable(map[string]luascript.Value{"id": luascript.Int(id)})
+		fields["shared"], fields["other"] = child, child
+		return luascript.FrozenTable(fields)
+	}
+	first := makeContext(1)
+	for id := int64(2); id <= 4; id++ {
+		second := makeContext(id)
+		result, err := vm.Call(chunk, luascript.CallOptions{}, first, first, second)
+		require.NoError(t, err)
+		require.Equal(t, []luascript.Value{luascript.Int(1), luascript.Int(id)}, result.Values)
+		require.NoError(t, vm.Reset(luascript.Limits{}))
+	}
+}
