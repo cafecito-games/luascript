@@ -299,6 +299,21 @@ type frozenTableData struct {
 
 const smallTableMaxEntries = 8
 
+func newFrozenTableData(n int) *frozenTableData {
+	// Full small contexts can share one allocation with their entries:
+	// frozen tables never grow, and the slice is never exposed to callers.
+	// Keep exact-sized storage for other lengths.
+	if n == smallTableMaxEntries {
+		data := new(struct {
+			frozenTableData
+			storage [smallTableMaxEntries]frozenEntry
+		})
+		data.entries = data.storage[:]
+		return &data.frozenTableData
+	}
+	return &frozenTableData{entries: make([]frozenEntry, n)}
+}
+
 type tableEntry struct {
 	key   string
 	value Value
@@ -448,7 +463,8 @@ func FrozenTable(fields map[string]Value) Value {
 	if len(fields) == 0 {
 		return Value{kind: KindTable, frozen: true}
 	}
-	entries := make([]frozenEntry, len(fields))
+	data := newFrozenTableData(len(fields))
+	entries := data.entries
 	nonNilCount := 0
 	if len(fields) <= smallTableMaxEntries {
 		// Insertion-sort stack indexes as fields arrive. Each larger frozenEntry
@@ -484,11 +500,8 @@ func FrozenTable(fields map[string]Value) Value {
 		}
 		slices.SortFunc(entries, func(left, right frozenEntry) int { return cmp.Compare(left.name, right.name) })
 	}
-	return Value{
-		kind:   KindTable,
-		ref:    &frozenTableData{entries: entries, nonNilCount: nonNilCount},
-		frozen: true,
-	}
+	data.nonNilCount = nonNilCount
+	return Value{kind: KindTable, ref: data, frozen: true}
 }
 
 // List returns a detached 1-indexed Lua sequence table initialized from items.
