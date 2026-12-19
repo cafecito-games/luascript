@@ -90,6 +90,12 @@ func (p *Pattern) MatchFromStart(s string, init int, budget uint64) ([]Capture, 
 // Match returns a slice of Capture instances that match the given
 // string, scanning forward from the `init` index.
 func (p *Pattern) Match(s string, init int, budget uint64) ([]Capture, uint64, error) {
+	return p.MatchInto(s, init, budget, nil)
+}
+
+// MatchInto is like Match but reuses dst's backing array when it fits.
+// The returned captures may be overwritten on the next use of dst.
+func (p *Pattern) MatchInto(s string, init int, budget uint64, dst []Capture) ([]Capture, uint64, error) {
 	matcher := patternMatcher{
 		Pattern: *p,
 		s:       s,
@@ -103,8 +109,12 @@ func (p *Pattern) Match(s string, init int, budget uint64) ([]Capture, uint64, e
 	if !matched {
 		return nil, matcher.used, nil
 	}
-	captures := make([]Capture, matcher.captureCount+1)
-	copy(captures, matcher.captures[:matcher.captureCount+1])
+	n := matcher.captureCount + 1
+	if cap(dst) < n {
+		dst = make([]Capture, n)
+	}
+	captures := dst[:n]
+	copy(captures, matcher.captures[:n])
 	return captures, matcher.used, nil
 }
 

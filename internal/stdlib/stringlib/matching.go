@@ -243,12 +243,13 @@ func (cache *patternCache) gmatch(t *rt.Thread, c *rt.GoCont) (rt.Cont, error) {
 		t.RequireCPU(1)
 		next := c.Next()
 		var (
+			scratch  [4]pattern.Capture // Whole match and up to three explicit captures.
 			captures []pattern.Capture
 			usedCPU  uint64
 			matchErr error
 		)
 		for {
-			captures, usedCPU, matchErr = pat.Match(s, si, t.UnusedCPU())
+			captures, usedCPU, matchErr = pat.MatchInto(s, si, t.UnusedCPU(), scratch[:])
 			t.RequireCPU(usedCPU)
 			if matchErr != nil {
 				return nil, matchErr
