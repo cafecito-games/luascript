@@ -20,7 +20,7 @@ func (s *byteSet) complement() {
 	s[3] ^= full64
 }
 
-func (s byteSet) contains(b byte) bool {
+func (s *byteSet) contains(b byte) bool {
 	return s[b>>6]>>(b&0x3F)&1 != 0
 }
 
