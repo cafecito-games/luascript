@@ -266,6 +266,8 @@ func TestStringFormatStrictParsingAndEdgeCases(t *testing.T) {
 		-- Valid formatting edge cases.
 		assert(string.format("%d/%i/%u", math.mininteger, math.maxinteger, -1) ==
 			"-9223372036854775808/9223372036854775807/18446744073709551615")
+		assert(string.format("[%u][%d][%i]%%", -1, math.mininteger, 9) ==
+			"[18446744073709551615][-9223372036854775808][9]%")
 		assert(string.format("%i:%d:%u", "42", -3.0, 0) == "42:-3:0")
 		assert(string.format("%d:%+d:%04i:%.0u", 7, 7, -7, 0) == "7:+7:-007:")
 		assert(not pcall(string.format, "%d", 1.5))
