@@ -56,9 +56,16 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 		if format[i] != '%' {
 			continue
 		}
+		var prefix string
 		if i > literalStart {
 			tmpMem += t.RequireBytes(i - literalStart)
-			out.WriteString(format[literalStart:i])
+			// Charge the literal immediately. For a leading literal followed
+			// by a plain decimal, wait for the digits before sizing the buffer.
+			if literalStart == 0 && i+1 < len(format) && (format[i+1] == 'd' || format[i+1] == 'i' || format[i+1] == 'u') {
+				prefix = format[:i]
+			} else {
+				out.WriteString(format[literalStart:i])
+			}
 		}
 
 		specStart := i
@@ -272,6 +279,10 @@ func Format(t *rt.Thread, format string, values []rt.Value) (string, error) {
 				size := uint64(len(digits))
 				t.ReleaseMem(estimate - size)
 				tmpMem += size
+				if prefix != "" {
+					out.Grow(len(prefix) + len(digits))
+					out.WriteString(prefix)
+				}
 				out.Write(digits)
 				break
 			}

@@ -887,3 +887,14 @@ func BenchmarkStringMatchDistinctPatterns(b *testing.B) {
 		}
 	}
 }
+
+func TestFormatLeadingLiteralAndDecimal(t *testing.T) {
+	for _, tc := range []struct{ format, want string }{
+		{"a%d", "a-1"}, {"prefix_%i:%d", "prefix_-1:7"}, {"item_%u%%", "item_18446744073709551615%"},
+		{"%%:%d", "%:-1"}, {"%d%d", "-17"}, {"x%04d", "x-001"}, {"abc%dxyz", "abc-1xyz"},
+	} {
+		result, err := evalLua(t, "return string.format('"+tc.format+"',-1,7)")
+		require.NoError(t, err)
+		assert.Equal(t, luascript.String(tc.want), result.First())
+	}
+}
