@@ -1025,7 +1025,7 @@ func (bridge *valueBridge) toRuntimeValueWithHeight(value Value, depth int, forc
 				if !runtimeVal.IsNil() {
 					runtimeInstance.RequireBytes(len(entry.name))
 				}
-				runtimeInstance.SetTable(table, entry.key, runtimeVal)
+				runtimeInstance.InitStringField(table, entry.key, runtimeVal)
 			}
 			table.Freeze()
 			result := rt.TableValue(table)

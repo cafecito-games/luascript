@@ -207,6 +207,22 @@ func (t *Table) setWithRuntime(r *Runtime, k, v Value) {
 	t.insertWithRuntime(r, k, v)
 }
 
+// InitStringField adds a unique string key to a fresh preallocated table.
+// Small tables use a linear scan with no collision charges. Skip that scan
+// for known-new keys, keeping the normal insertion order and CPU charge.
+// Larger tables must still account for every collision probe.
+func (r *Runtime) InitStringField(t *Table, key, value Value) {
+	if len(t.slots) > smallHashTableSize || t.full() {
+		r.SetTable(t, key, value)
+		return
+	}
+	r.RequireCPU(1)
+	t.dirty = true
+	if !value.IsNil() {
+		t.insertNewWithRuntime(r, key, value)
+	}
+}
+
 // TableHeaderSize is the memory a new empty table takes.
 const TableHeaderSize = uint64(unsafe.Sizeof(Table{}))
 

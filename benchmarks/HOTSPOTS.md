@@ -44,3 +44,39 @@ go test ./pkg/luascript -run '^$' -bench '^BenchmarkStringPipeline$/^Format$' \
 go tool pprof -top -cum "$dir/pkg.test" "$dir/cpu"
 go tool pprof -top -alloc_objects "$dir/pkg.test" "$dir/heap"
 ```
+
+## Reusing static arguments
+
+Run `go test ./pkg/luascript -run '^$' -bench '^BenchmarkMobEmbedding$' -cpu=1 -benchmem`
+to compare four ways of calling the same two leaves. The original
+`Benchmark100ScriptedMobsTick` stays separate. Compile each leaf and pin its
+immutable settings once per VM, outside the frame loop. For example, with
+a compiled retreat leaf and a prepared VM:
+
+```go
+args, err := vm.Pin(luascript.FrozenTable(map[string]luascript.Value{
+    "retreat_hp":       luascript.Int(30),
+    "desired_distance": luascript.Int(6),
+}))
+if err != nil {
+    return err
+}
+for _, mob := range mobs {
+    ctx := newMobContext(mob) // fresh state and callbacks for this decision
+    result, err := vm.Call1(retreat, luascript.CallOptions{}, ctx, args)
+    if err != nil {
+        return err // discard the staged action
+    }
+    // Validate the returned status before committing any staged action.
+    applyDecision(mob, result)
+}
+```
+
+Use `Call1` when only the first result matters. Use `Call` for multiple
+results, an `EvalResult` (including usage), profiling or a result buffer.
+Pins survive reset and retain data on the VM. Keep the set bounded and
+avoid pinning callbacks that capture a mob. Pinning still charges the
+conversion budget. Check limits with the actual argument combination.
+In this example each pin includes its own conversion cache header, so
+passing it after a fresh context costs 64 more metered bytes on amd64
+even though Go allocates less per call.

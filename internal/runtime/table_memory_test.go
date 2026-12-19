@@ -82,3 +82,33 @@ func TestVarargTableTrimsTrailingNilsAndAssignsID(t *testing.T) {
 		t.Fatalf("vararg table formatted as %q", str)
 	}
 }
+
+func TestInitStringFieldMatchesSetTable(t *testing.T) {
+	for _, size := range []int{0, 1, 2, 4, 7, 8, 9, 16, 33} {
+		r := New(io.Discard)
+		build := func(set func(*Table, Value, Value)) (*Table, RuntimeResources) {
+			r.ResetRoot(RuntimeResources{Cpu: 10000, Memory: 1 << 20}, 0)
+			tbl := r.NewTableWithCapacity(0, size)
+			for i := range size {
+				set(tbl, StringValue("skip"+string(rune('A'+i))), NilValue)
+				set(tbl, StringValue("long key "+string(rune('A'+i))), IntValue(int64(i)))
+			}
+			set(tbl, StringValue("tail"), NilValue)
+			return tbl, r.UsedResources()
+		}
+		want, cost := build(r.SetTable)
+		got, usage := build(r.InitStringField)
+		if cost != usage || !got.IsDirty() {
+			t.Fatalf("size %d: got %+v, want %+v, dirty %v", size, usage, cost, got.IsDirty())
+		}
+		key := NilValue
+		for i := 0; i <= size; i++ {
+			k, v, ok := got.Next(key)
+			wk, wv, wok := want.Next(key)
+			if ok != wok || !k.Equals(wk) || !v.Equals(wv) || k.IsNil() != (i == size) {
+				t.Fatalf("size %d: different entry at %d", size, i)
+			}
+			key = k
+		}
+	}
+}
