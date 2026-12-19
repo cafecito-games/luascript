@@ -601,6 +601,9 @@ buys. For the workload this library is built for, the absolute numbers matter
 more than the ratios: a 100-mob behavior tick costs **0.26 ms**, or 1.6% of a
 60 Hz frame.
 
+For focused Go benchmarks, profiling commands, and before-and-after comparisons,
+see [Tracking performance](benchmarks/HOTSPOTS.md).
+
 ## Project layout
 
 ```text

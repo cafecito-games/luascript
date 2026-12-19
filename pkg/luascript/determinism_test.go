@@ -390,7 +390,7 @@ func TestFrozenTableKeyOrderAndNestedObjectIDsAcrossSizes(t *testing.T) {
 	`), luascript.CompileOptions{})
 	require.NoError(t, err)
 
-	for _, fieldCount := range []int{1, 16, 17, 64} {
+	for _, fieldCount := range []int{1, 7, 8, 9, 16, 17, 64} {
 		t.Run(fmt.Sprintf("fields_%d", fieldCount), func(t *testing.T) {
 			fields := make(map[string]luascript.Value, fieldCount)
 			for index := range fieldCount {
