@@ -448,45 +448,46 @@ func FrozenTable(fields map[string]Value) Value {
 	if len(fields) == 0 {
 		return Value{kind: KindTable, frozen: true}
 	}
-	entries := make([]frozenEntry, 0, len(fields))
+	entries := make([]frozenEntry, len(fields))
 	nonNilCount := 0
-	for name, val := range fields {
-		entries = append(entries, frozenEntry{
-			name:  name,
-			key:   rt.StringValue(name),
-			value: val,
-		})
-		if !val.marshalsAsNil() {
-			nonNilCount++
+	if len(fields) <= smallTableMaxEntries {
+		// Insertion-sort stack indexes as fields arrive. Each larger frozenEntry
+		// (including its prepared runtime key) is written to the heap just once.
+		var pending [smallTableMaxEntries]tableEntry
+		var order [smallTableMaxEntries]int
+		n := 0
+		for name, val := range fields {
+			pending[n] = tableEntry{name, val}
+			j := n
+			for j > 0 && name < pending[order[j-1]].key {
+				order[j] = order[j-1]
+				j--
+			}
+			order[j] = n
+			n++
 		}
+		for i, idx := range order[:n] {
+			e := pending[idx]
+			entries[i] = frozenEntry{e.key, rt.StringValue(e.key), e.value}
+			if !e.value.marshalsAsNil() {
+				nonNilCount++
+			}
+		}
+	} else {
+		i := 0
+		for name, val := range fields {
+			entries[i] = frozenEntry{name, rt.StringValue(name), val}
+			if !val.marshalsAsNil() {
+				nonNilCount++
+			}
+			i++
+		}
+		slices.SortFunc(entries, func(left, right frozenEntry) int { return cmp.Compare(left.name, right.name) })
 	}
-	sortFrozenEntries(entries)
 	return Value{
 		kind:   KindTable,
 		ref:    &frozenTableData{entries: entries, nonNilCount: nonNilCount},
 		frozen: true,
-	}
-}
-
-func sortFrozenEntries(entries []frozenEntry) {
-	if len(entries) > smallTableMaxEntries {
-		slices.SortFunc(entries, func(left, right frozenEntry) int {
-			return cmp.Compare(left.name, right.name)
-		})
-		return
-	}
-	// For small contexts, compare names directly and shift the displaced
-	// range once. SortFunc passes two full entries by value per comparison.
-	for i := 1; i < len(entries); i++ {
-		entry := entries[i]
-		j := i
-		for j > 0 && entry.name < entries[j-1].name {
-			j--
-		}
-		if j != i {
-			copy(entries[j+1:i+1], entries[j:i])
-			entries[j] = entry
-		}
 	}
 }
 

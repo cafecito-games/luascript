@@ -1463,3 +1463,27 @@ func TestSharedTableDAGHostArgumentIsBounded(t *testing.T) {
 		assert.False(t, called)
 	})
 }
+
+func TestFrozenTablePreservesFieldAssociations(t *testing.T) {
+	keys := []string{"prefix12", "prefix1", "", "a\x00", "a", "\xff", "prefix123", "prefix", "z"}
+	for n := 1; n <= len(keys); n++ {
+		fields := make(map[string]luascript.Value, n)
+		for i, key := range keys[:n] {
+			fields[key] = luascript.Int(int64(i))
+		}
+		fields[keys[0]] = luascript.Nil()
+		frozen := luascript.FrozenTable(fields)
+		clear(fields)
+		got, ok := frozen.AsTable()
+		require.True(t, ok)
+		require.Len(t, got, n)
+		for i, key := range keys[:n] {
+			want := luascript.Int(int64(i))
+			if i == 0 {
+				want = luascript.Nil()
+			}
+			require.Contains(t, got, key)
+			assert.Equal(t, want, got[key])
+		}
+	}
+}
