@@ -462,3 +462,30 @@ func FuzzFormat(f *testing.F) {
 		requireSafeFormat(t, source, reservedGlobal, false)
 	})
 }
+
+func TestFormatKeepsCommentRunsAtTheRightDepth(t *testing.T) {
+	source := "do\n-- first\n-- second\n--[[ inline ]] end"
+	assert.Equal(t, "do\n\t-- first\n\t-- second\n--[[ inline ]] end", formatted(t, source, tabs))
+
+	source = "local sum = 1\n-- first\n-- second\n+ 2"
+	assert.Equal(t, "local sum = 1\n\t-- first\n\t-- second\n\t+ 2", formatted(t, source, tabs))
+}
+
+func TestFormatChecksSizeAfterAllSelectedEdits(t *testing.T) {
+	// The first edit grows the source beyond the limit, but deleting
+	// trailing whitespace on the next line makes the full layout fit.
+	source := "do\nwork()\nend  "
+	snapshot, err := ParseSyntax([]byte(source), SyntaxOptions{MaxSourceBytes: len(source)})
+	require.NoError(t, err)
+	edits, err := snapshot.Format(twoSpaces)
+	require.NoError(t, err)
+	assert.Equal(t, "do\n  work()\nend", applyTextEdits(t, source, edits))
+
+	_, err = snapshot.FormatRange(Span{Start: 3, End: 9}, twoSpaces)
+	var tooLarge *SourceTooLargeError
+	require.ErrorAs(t, err, &tooLarge)
+	assert.Equal(t, len(source)+2, tooLarge.Actual)
+	edits, err = snapshot.FormatRange(Span{Start: 10, End: len(source)}, twoSpaces)
+	require.NoError(t, err)
+	assert.Equal(t, "do\nwork()\nend", applyTextEdits(t, source, edits))
+}

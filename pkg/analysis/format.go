@@ -161,9 +161,18 @@ func (snapshot *SyntaxSnapshot) tokenText(index int) string {
 	return snapshot.source[span.Start:span.End]
 }
 
-// applyEdits returns the source with ordered, disjoint edits applied.
-func (snapshot *SyntaxSnapshot) applyEdits(edits []layoutEdit) string {
+// applyEdits checks the final size before building the edited text. Deep
+// indentation can make a small input grow far beyond the source limit.
+func (snapshot *SyntaxSnapshot) applyEdits(edits []layoutEdit) (string, error) {
+	size := len(snapshot.source)
+	for _, edit := range edits {
+		size += len(edit.text) - edit.span.Len()
+	}
+	if size > snapshot.options.MaxSourceBytes {
+		return "", &SourceTooLargeError{Limit: snapshot.options.MaxSourceBytes, Actual: size}
+	}
 	var builder strings.Builder
+	builder.Grow(size)
 	position := 0
 	for _, edit := range edits {
 		builder.WriteString(snapshot.source[position:edit.span.Start])
@@ -171,7 +180,7 @@ func (snapshot *SyntaxSnapshot) applyEdits(edits []layoutEdit) string {
 		position = edit.span.End
 	}
 	builder.WriteString(snapshot.source[position:])
-	return builder.String()
+	return builder.String(), nil
 }
 
 // acceptLayout turns whitespace edits into the result of a format request,
@@ -181,9 +190,9 @@ func (snapshot *SyntaxSnapshot) acceptLayout(edits []layoutEdit) ([]TextEdit, er
 	if len(edits) == 0 {
 		return []TextEdit{}, nil
 	}
-	formatted := snapshot.applyEdits(edits)
-	if len(formatted) > snapshot.options.MaxSourceBytes {
-		return nil, &SourceTooLargeError{Limit: snapshot.options.MaxSourceBytes, Actual: len(formatted)}
+	formatted, err := snapshot.applyEdits(edits)
+	if err != nil {
+		return nil, err
 	}
 	if !snapshot.sameLexicalContent(scanSyntaxTokens(formatted, snapshot.options.ReservedGlobal), formatted, noToken) ||
 		lineBreakCount(formatted, false) != lineBreakCount(snapshot.source, false) ||
@@ -323,19 +332,28 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 	source := snapshot.source
 	engine := newLayoutEngine(snapshot)
 	var edits []layoutEdit
-	// pending are the indentations of lines that start with a comment,
-	// which the next token decides.
-	type pendingIndent struct {
-		edit      int
-		depth     int
-		lineEnded bool
+	// Share indentation across lines, even for a layout too big to apply.
+	var indentation string
+	indent := func(level int) string {
+		if level*len(unit) > len(indentation) {
+			indentation = strings.Repeat(unit, max(level, 2*len(indentation)/len(unit)))
+		}
+		return indentation[:level*len(unit)]
 	}
-	var pending []pendingIndent
-	settle := func(levelOf func(waiting pendingIndent) int) {
-		for _, waiting := range pending {
-			edits[waiting.edit].text = strings.Repeat(unit, levelOf(waiting))
+	// A run of leading comments shares one depth until the next token.
+	// Only comments on earlier lines keep that depth when it dedents.
+	var pending []int
+	earlier := 0
+	settle := func(depth, level int) {
+		for index, edit := range pending {
+			if index < earlier && level < depth {
+				edits[edit].text = indent(depth)
+			} else {
+				edits[edit].text = indent(level)
+			}
 		}
 		pending = pending[:0]
+		earlier = 0
 	}
 	// whitespaceRuns removes every run of whitespace in a gap that a line
 	// break follows, and returns where the run after the last break starts.
@@ -372,9 +390,7 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 		startsLine := first
 		indentStart := previousEnd
 		if containsLineBreak(source[previousEnd:span.Start]) {
-			for index := range pending {
-				pending[index].lineEnded = true
-			}
+			earlier = len(pending)
 			indentStart = whitespaceRuns(previousEnd, span.Start)
 			startsLine, fresh = true, true
 		} else if !first && isToken && previousToken != noToken {
@@ -388,20 +404,14 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 		if isToken {
 			depthBefore := engine.depth
 			statementFirst := engine.arrive(tokenIndex)
-			dedented := engine.depth < depthBefore
 			if fresh {
 				level := engine.lineLevel(tokenIndex, statementFirst)
-				settle(func(waiting pendingIndent) int {
-					if waiting.lineEnded && dedented {
-						return waiting.depth
-					}
-					return level
-				})
+				settle(depthBefore, level)
 				if startsLine {
-					edits = append(edits, layoutEdit{span: indentSpan, text: strings.Repeat(unit, level)})
+					edits = append(edits, layoutEdit{span: indentSpan, text: indent(level)})
 				}
 			} else {
-				settle(func(waiting pendingIndent) int { return waiting.depth })
+				settle(depthBefore, depthBefore)
 			}
 			engine.leave(tokenIndex)
 			fresh = false
@@ -409,7 +419,7 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 			tokenIndex++
 		} else {
 			if startsLine {
-				pending = append(pending, pendingIndent{edit: len(edits), depth: engine.depth})
+				pending = append(pending, len(edits))
 				edits = append(edits, layoutEdit{span: indentSpan})
 			}
 			if containsLineBreak(source[span.Start:span.End]) {
@@ -422,7 +432,7 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 		}
 		previousEnd = span.End
 	}
-	settle(func(waiting pendingIndent) int { return waiting.depth })
+	settle(engine.depth, engine.depth)
 	if runStart := whitespaceRuns(previousEnd, len(source)); runStart < len(source) {
 		edits = append(edits, layoutEdit{span: Span{Start: runStart, End: len(source)}})
 	}

@@ -3,6 +3,7 @@ package analysis
 import (
 	"fmt"
 	"iter"
+	"sort"
 )
 
 // NodeKind identifies the syntax a node represents. Each kind lists its
@@ -455,5 +456,25 @@ func (node *Node) Walk() iter.Seq[*Node] {
 				pending = append(pending, current.children[index])
 			}
 		}
+	}
+}
+
+// tokenOwner returns the innermost node that covers the token at index.
+// Start at the previous owner when visiting tokens in order. Climbing
+// back to the first common ancestor avoids descending a long chain of
+// operators or suffixes from the root for every token.
+func (node *Node) tokenOwner(index int) *Node {
+	for index < node.firstToken || index >= node.endToken {
+		node = node.parent
+	}
+	for {
+		children := node.children
+		next := sort.Search(len(children), func(candidate int) bool {
+			return children[candidate].endToken > index
+		})
+		if next == len(children) || children[next].firstToken > index {
+			return node
+		}
+		node = children[next]
 	}
 }

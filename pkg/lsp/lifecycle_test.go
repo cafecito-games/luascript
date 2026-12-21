@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -326,4 +327,50 @@ func TestASessionRestartsFromNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before[len(before)-1].Diagnostics, published.Diagnostics)
 	require.NoError(t, second.End())
+}
+
+func TestServeCanAbandonAcceptedWorkAfterEOF(t *testing.T) {
+	for _, failure := range []string{"cancel", "write failure"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				blocked := newBlocker()
+				options := lsp.Options{Limits: lsp.Limits{MaxWorkers: 1}}
+				server, err := lsp.NewServerWithRequest(options, blockMethod, blocked.handle)
+				require.NoError(t, err)
+				transcript, err := lsptest.Transcript(
+					lsptest.RequestMessage(1, "initialize", map[string]any{}),
+					lsptest.RequestMessage(2, blockMethod, map[string]int{"index": 1}),
+					lsptest.RequestMessage(3, blockMethod, map[string]int{"index": 2}),
+				)
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				reader, writer := io.Pipe()
+				defer func() { _ = reader.Close() }()
+				served := make(chan error, 1)
+				go func() {
+					served <- server.Serve(ctx, bytes.NewReader(transcript), writer)
+				}()
+
+				// Input has reached EOF. The writer is blocked on initialize
+				// and Serve is waiting for the running request to return.
+				synctest.Wait()
+				require.EqualValues(t, 1, blocked.running.Load())
+				if failure == "cancel" {
+					cancel()
+				} else {
+					require.NoError(t, reader.CloseWithError(errors.New("the pipe is broken")))
+				}
+				synctest.Wait()
+				close(blocked.release)
+				assert.EqualValues(t, 1, blocked.canceled.Load())
+				assert.Len(t, blocked.started, 1, "the queued request must not start")
+				if failure == "cancel" {
+					require.ErrorIs(t, <-served, context.Canceled)
+				} else {
+					require.ErrorContains(t, <-served, "the pipe is broken")
+				}
+			})
+		})
+	}
 }

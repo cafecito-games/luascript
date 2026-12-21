@@ -1,9 +1,6 @@
 package analysis
 
-import (
-	"slices"
-	"sort"
-)
+import "slices"
 
 // SemanticTokenType is one entry of the token type legend. The value is
 // the name a client reads in the legend.
@@ -155,13 +152,15 @@ func (view *SemanticView) ClassifyTokens() []ClassifiedToken {
 	classifier := view.newTokenClassifier()
 	classified := make([]ClassifiedToken, 0, snapshot.significantCount+len(snapshot.comments))
 	comments := snapshot.comments
+	owner := snapshot.root
 	for index := 0; index < snapshot.significantCount; index++ {
 		lexical := snapshot.tokens[index]
 		for len(comments) > 0 && comments[0].Span.Start < lexical.span.Start {
 			classified = append(classified, ClassifiedToken{Span: comments[0].Span, Type: SemanticTokenComment})
 			comments = comments[1:]
 		}
-		if tokenType, modifiers, ok := classifier.classify(index); ok {
+		owner = owner.tokenOwner(index)
+		if tokenType, modifiers, ok := classifier.classify(index, owner); ok {
 			classified = append(classified, ClassifiedToken{Span: lexical.span, Type: tokenType, Modifiers: modifiers})
 		}
 	}
@@ -180,11 +179,9 @@ func (view *SemanticView) SemanticTokens() *SemanticTokens {
 	sourceMap := view.snapshot.sourceMap
 	classified := view.ClassifyTokens()
 	data := make([]uint32, 0, 5*len(classified))
-	previousLine, previousCharacter := 0, 0
+	previousLine, previousStart := 0, 0
 	for _, token := range classified {
-		line := sort.Search(len(sourceMap.protocolLineStarts), func(candidate int) bool {
-			return sourceMap.protocolLineStarts[candidate] > token.Span.Start
-		}) - 1
+		line := view.snapshot.lineOf(token.Span.Start)
 		for ; line < len(sourceMap.protocolLineStarts) && sourceMap.protocolLineStarts[line] < token.Span.End; line++ {
 			content := lineContent(sourceMap.source, sourceMap.protocolLineStarts, line)
 			start := max(token.Span.Start, content.start)
@@ -192,15 +189,14 @@ func (view *SemanticView) SemanticTokens() *SemanticTokens {
 			if end <= start {
 				continue
 			}
-			character := utf16Length(sourceMap.source[content.start:start])
-			deltaCharacter := character
-			if line == previousLine {
-				deltaCharacter -= previousCharacter
-			}
+			// Deltas count from the previous token's start on this
+			// line. Only the intervening bytes need to be measured.
+			base := max(content.start, previousStart)
+			deltaCharacter := utf16Length(sourceMap.source[base:start])
 			data = append(data,
 				uint32(line-previousLine), uint32(deltaCharacter), uint32(utf16Length(sourceMap.source[start:end])),
 				semanticTokenTypeIndex[token.Type], uint32(token.Modifiers))
-			previousLine, previousCharacter = line, character
+			previousLine, previousStart = line, start
 		}
 	}
 	return &SemanticTokens{Data: data}
@@ -306,7 +302,7 @@ func definitionNameNode(definition *Node) *Node {
 	return nil
 }
 
-func (classifier *tokenClassifier) classify(index int) (SemanticTokenType, SemanticTokenModifiers, bool) {
+func (classifier *tokenClassifier) classify(index int, owner *Node) (SemanticTokenType, SemanticTokenModifiers, bool) {
 	view := classifier.view
 	lexical := view.snapshot.tokens[index]
 	switch lexical.kind {
@@ -318,12 +314,11 @@ func (classifier *tokenClassifier) classify(index int) (SemanticTokenType, Seman
 		return SemanticTokenNumber, 0, true
 	case TokenPunctuation:
 		text := view.snapshot.source[lexical.span.Start:lexical.span.End]
-		if !operatorTexts[text] || view.tokenOwner(index).kind == NodeAttribute {
+		if !operatorTexts[text] || owner.kind == NodeAttribute {
 			return "", 0, false
 		}
 		return SemanticTokenOperator, 0, true
 	case TokenIdentifier:
-		owner := view.tokenOwner(index)
 		switch owner.kind {
 		case NodeGlobalStatement, NodeGlobalFunctionStatement, NodeGlobalWildcardStatement:
 			// Where "global" is not reserved it is an identifier that

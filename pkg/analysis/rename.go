@@ -173,6 +173,7 @@ func (view *SemanticView) checkNewName(name string) error {
 // of a document that mixes the two meanings of one spelling.
 func (view *SemanticView) checkEveryUseIsPlaced(oldName, newName string) error {
 	snapshot := view.snapshot
+	owner := snapshot.root
 	for index := 0; index < snapshot.significantCount; index++ {
 		lexical := snapshot.tokens[index]
 		if lexical.kind != TokenIdentifier {
@@ -182,7 +183,7 @@ func (view *SemanticView) checkEveryUseIsPlaced(oldName, newName string) error {
 		if text != oldName && text != newName {
 			continue
 		}
-		owner := view.tokenOwner(index)
+		owner = owner.tokenOwner(index)
 		switch owner.kind {
 		case NodeAttribute:
 			continue

@@ -325,3 +325,13 @@ func TestInlayHintPositionsCountUTF16AfterNonBMPCharacters(t *testing.T) {
 	require.Len(t, found, 1)
 	assert.Equal(t, Position{Line: 2, Character: 25}, found[0].Position)
 }
+
+func TestInlayHintsNameOnlyTheFirstNamedVararg(t *testing.T) {
+	source := "local function log(level, ...values) end\n" +
+		"log(1, 2, 3)\n" +
+		"local values = 4\nlog(1, values, 5)\n" +
+		"local t = {}\nfunction t:write(...parts) end\n" +
+		"t:write(6, 7)\nt.write(t, 8, 9)\n"
+	assert.Equal(t, []string{"level: 1", "values: 2", "level: 1", "parts: 6", "parts: 8"},
+		hints(t, mustDefaultContext(t), source))
+}

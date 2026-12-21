@@ -156,10 +156,10 @@ func (session *session) requestLoop() {
 func (session *session) nextRequest() *request {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	for len(session.queue) == 0 && session.stopping == stopNone {
+	for len(session.queue) == 0 && !session.stopping {
 		session.queueChanged.Wait()
 	}
-	if session.stopping == stopAbandon || len(session.queue) == 0 {
+	if session.context.Err() != nil || len(session.queue) == 0 {
 		return nil
 	}
 	next := session.queue[0]
@@ -251,11 +251,11 @@ func (session *session) diagnosticsLoop() {
 func (session *session) nextDiagnostics() (due *snapshot, wait time.Duration, running bool) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	if session.stopping == stopAbandon {
+	if session.context.Err() != nil {
 		return nil, 0, false
 	}
 	if len(session.pending) == 0 {
-		return nil, 0, session.stopping == stopNone
+		return nil, 0, !session.stopping
 	}
 	// Ties go to the smaller URI so that the order never depends on map
 	// iteration.
@@ -267,7 +267,7 @@ func (session *session) nextDiagnostics() (due *snapshot, wait time.Duration, ru
 			first, earliest, found = uri, at, true
 		}
 	}
-	if remaining := time.Until(earliest); remaining > 0 && session.stopping == stopNone {
+	if remaining := time.Until(earliest); remaining > 0 && !session.stopping {
 		return nil, remaining, true
 	}
 	delete(session.pending, first)

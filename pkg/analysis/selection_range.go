@@ -97,13 +97,16 @@ func (snapshot *SyntaxSnapshot) enclosingSpans(offset int) []Span {
 			spans = append(spans, span)
 		}
 	}
-	node := snapshot.NodeAt(offset)
+	var node *Node
 	index, onToken := snapshot.tokenTouching(offset)
 	if comment, onComment := snapshot.commentTouching(offset); onComment && (!onToken || comment.Span.Start < offset) {
 		add(comment.Span)
+		node = snapshot.NodeAt(offset)
 	} else if onToken {
 		add(snapshot.tokens[index].span)
-		node = snapshot.tokenOwner(index)
+		node = snapshot.root.tokenOwner(index)
+	} else {
+		node = snapshot.NodeAt(offset)
 	}
 	for ; node != nil; node = node.parent {
 		if !node.span.Empty() {

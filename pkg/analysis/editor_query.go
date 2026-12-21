@@ -348,7 +348,8 @@ func (view *SemanticView) describeMember(member *Member) description {
 }
 
 // functionParameterNames lists the parameters a document function declares,
-// with "..." for a vararg. An implicit self is listed only when asked for.
+// including the name after "..." for a named vararg. An implicit self
+// is listed only when asked for.
 func functionParameterNames(function *Function, withSelf bool) []string {
 	var names []string
 	for _, parameter := range function.parameters {
@@ -358,7 +359,7 @@ func functionParameterNames(function *Function, withSelf bool) []string {
 		names = append(names, parameter.name)
 	}
 	if function.Variadic() {
-		names = append(names, "...")
+		names = append(names, "..."+function.varargName)
 	}
 	return names
 }

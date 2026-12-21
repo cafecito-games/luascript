@@ -112,9 +112,9 @@ func (snapshot *SyntaxSnapshot) FormatOnType(offset int, typed string, options F
 			// it, so that no client has to order two edits at one place.
 			withEnd = []layoutEdit{{span: indent[0].span, text: indent[0].text + insertion.text}}
 		}
-		edited := snapshot.applyEdits(withEnd)
-		if len(edited) > snapshot.options.MaxSourceBytes {
-			return nil, &SourceTooLargeError{Limit: snapshot.options.MaxSourceBytes, Actual: len(edited)}
+		edited, err := snapshot.applyEdits(withEnd)
+		if err != nil {
+			return nil, err
 		}
 		if snapshot.closesOneBlock(edited, before) {
 			return snapshot.textEdits(withEnd), nil
@@ -219,21 +219,6 @@ func (snapshot *SyntaxSnapshot) scansCleanly() bool {
 	return snapshot.recoveryCount(RecoveryMalformedToken) == 0 && !snapshot.depthLimitHit
 }
 
-// tokenOwner returns the innermost node that covers the token at index.
-func (snapshot *SyntaxSnapshot) tokenOwner(index int) *Node {
-	current := snapshot.root
-	for {
-		children := current.children
-		next := sort.Search(len(children), func(candidate int) bool {
-			return children[candidate].endToken > index
-		})
-		if next == len(children) || children[next].firstToken > index {
-			return current
-		}
-		current = children[next]
-	}
-}
-
 // indentationOf returns the whitespace that starts the line holding
 // offset.
 func (snapshot *SyntaxSnapshot) indentationOf(offset int) string {
@@ -245,7 +230,7 @@ func (snapshot *SyntaxSnapshot) indentationOf(offset int) string {
 // statement of a "then" or "do", or the function of the ")" that closes
 // its parameter list.
 func (snapshot *SyntaxSnapshot) blockOpenedBy(index int) *Node {
-	owner := snapshot.tokenOwner(index)
+	owner := snapshot.root.tokenOwner(index)
 	switch text := snapshot.tokenText(index); {
 	case text == "then" && (owner.kind == NodeIfClause || owner.kind == NodeElseIfClause):
 		return owner.parent
