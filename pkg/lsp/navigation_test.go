@@ -94,6 +94,12 @@ func TestNavigationEncodesTheValuesOfTheAnalysis(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, encode(t, symbols), string(result))
 
+			prepared, err := view.PrepareRename(offset)
+			require.NoError(t, err)
+			result, err = session.Call("textDocument/prepareRename", position)
+			require.NoError(t, err)
+			assert.Equal(t, encode(t, prepared), string(result))
+
 			edit, renameError := view.Rename(offset, analysis.RenameOptions{URI: wolfURI, NewName: "renamed"})
 			result, err = session.Call("textDocument/rename", with(position, map[string]any{"newName": "renamed"}))
 			if renameError != nil {
@@ -443,6 +449,7 @@ func TestNavigationOfTextOverTheLimitIsNull(t *testing.T) {
 		"textDocument/definition":          position,
 		"textDocument/references":          with(position, includeDeclaration(true)),
 		"textDocument/documentHighlight":   position,
+		"textDocument/prepareRename":       position,
 		"textDocument/rename":              with(position, map[string]any{"newName": "total"}),
 		lsp.MethodSymbolReferences:         symbolReferences(wolfURI, "items", "pelt"),
 	} {

@@ -56,7 +56,7 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 	assert.Equal(t, map[string]bool{
 		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
-		"highlight": true, "rename": true, "symbol-references": true,
+		"highlight": true, "prepare-rename": true, "rename": true, "symbol-references": true,
 		"folding-ranges": true, "selection-ranges": true, "inlay-hints": true,
 		"format": true, "format-range": true, "format-on-type": true,
 	}, names)
@@ -261,7 +261,8 @@ func TestClientCapabilitiesAnnounceTheHeadlessClient(t *testing.T) {
 		"completion":{"completionItem":{"snippetSupport":true,"documentationFormat":["markdown","plaintext"]}},
 		"hover":{"contentFormat":["markdown","plaintext"]},
 		"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown","plaintext"],"parameterInformation":{"labelOffsetSupport":true}}},
-		"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}
+		"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+		"rename":{"prepareSupport":true}
 	}}`, encoded)
 
 	changed := headless.ClientCapabilities()
@@ -321,6 +322,12 @@ func TestNavigationAnswersEncodeTheValuesOfTheAnalysis(t *testing.T) {
 	answer, err = query(t, "highlight").Answer(input(nil))
 	require.NoError(t, err)
 	assert.Equal(t, encode(t, highlights), string(answer))
+
+	prepared, err := view.PrepareRename(offset)
+	require.NoError(t, err)
+	answer, err = query(t, "prepare-rename").Answer(input(nil))
+	require.NoError(t, err)
+	assert.Equal(t, encode(t, prepared), string(answer))
 
 	edit, err := view.Rename(offset, analysis.RenameOptions{URI: documentURI, NewName: "grab"})
 	require.NoError(t, err)
@@ -429,6 +436,7 @@ func TestRequestParamsPlaceArgumentsWhereTheRequestTakesThem(t *testing.T) {
 		"semantic-tokens":   {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
 		"document-symbols":  {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
 		"references":        {headless.Arguments{"includeDeclaration": true}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"context":{"includeDeclaration":true}}`},
+		"prepare-rename":    {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
 		"rename":            {headless.Arguments{"newName": "grab"}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"newName":"grab"}`},
 		"symbol-references": {headless.Arguments{"set": "items", "name": "pelt"}, `{"uri":"uzirworld-script:/wolf-hunt","set":"items","name":"pelt"}`},
 	} {
