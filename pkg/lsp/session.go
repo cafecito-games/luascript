@@ -36,8 +36,10 @@ type session struct {
 	// tasks counts the workers.
 	tasks sync.WaitGroup
 
-	// state belongs to the dispatcher alone.
-	state lifecycleState
+	// Lifecycle and server requests belong to the dispatcher alone.
+	state           lifecycleState
+	refreshes       [2]refreshSlot
+	refreshSequence uint64
 
 	mutex          sync.Mutex
 	queueChanged   *sync.Cond
@@ -81,6 +83,7 @@ func (session *session) start() {
 // stop wakes idle workers to drain the work accepted before input ended.
 // A canceled context stops the drain, even after dispatch has returned.
 func (session *session) stop() {
+	clear(session.refreshes[:])
 	session.mutex.Lock()
 	session.stopping = true
 	session.mutex.Unlock()
@@ -122,7 +125,11 @@ func (session *session) receive(body []byte) (finished bool, err error) {
 		session.outbox.send(outgoing{payload: encodeError(id, failure)})
 		return false, nil
 	}
-	if message.response {
+	if message == nil {
+		return false, nil
+	}
+	if message.refreshReplyID != "" {
+		session.completeRefresh(message.refreshReplyID)
 		return false, nil
 	}
 	defer func() {
@@ -166,6 +173,7 @@ func (session *session) receiveRequest(message *incoming) {
 			fail(invalidRequest("the server is already initialized"))
 		case methodShutdown:
 			session.state = stateShutDown
+			clear(session.refreshes[:])
 			session.reply(message.ID, nil)
 		default:
 			session.enqueue(message)

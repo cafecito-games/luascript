@@ -2,6 +2,7 @@ package lsptest_test
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestReadMessagesRefusesAnythingButTheProtocol(t *testing.T) {
 		"a body that is not JSON":    string(lsptest.Frame([]byte("panic: boom"))),
 		"a body that is no message":  string(lsptest.Frame([]byte(`{"jsonrpc":"2.0"}`))),
 		"a response with no outcome": string(lsptest.Frame([]byte(`{"jsonrpc":"2.0","id":1}`))),
-		"a request from the server":  string(lsptest.Frame([]byte(`{"jsonrpc":"2.0","id":1,"method":"workspace/applyEdit"}`))),
+		"a request with a result":    string(lsptest.Frame([]byte(`{"jsonrpc":"2.0","id":1,"method":"workspace/inlayHint/refresh","result":null}`))),
 		"a wrong protocol version":   string(lsptest.Frame([]byte(`{"jsonrpc":"1.0","id":1,"result":null}`))),
 		"bare line feeds":            "Content-Length: 38\n\n" + response,
 	} {
@@ -76,4 +77,40 @@ func TestAClientTimesOutAndReportsAClosedOutput(t *testing.T) {
 func TestAClientReportsOutputThatIsNotTheProtocol(t *testing.T) {
 	client := lsptest.NewClient(strings.NewReader("warning: something\n"), &bytes.Buffer{})
 	require.ErrorContains(t, client.Wait(), "does not end with CRLF")
+}
+
+func TestClientRoutesSameIDInBothDirections(t *testing.T) {
+	input, output := io.Pipe()
+	t.Cleanup(func() {
+		_ = output.Close()
+		_ = input.Close()
+	})
+	var sent bytes.Buffer
+	client := lsptest.NewClient(input, &sent)
+	pending, err := client.Request("shutdown", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, pending.ID)
+
+	_, err = output.Write(lsptest.Frame([]byte(`{"jsonrpc":"2.0","id":1,"method":"workspace/inlayHint/refresh"}`)))
+	require.NoError(t, err)
+	_, err = output.Write(lsptest.Frame([]byte(`{"jsonrpc":"2.0","id":1,"result":null}`)))
+	require.NoError(t, err)
+	require.NoError(t, output.Close())
+
+	answer, err := pending.Await()
+	require.NoError(t, err)
+	assert.JSONEq(t, "null", string(answer))
+	_, err = client.Await("workspace/inlayHint/refresh", nil)
+	require.ErrorIs(t, err, lsptest.ErrClosed)
+	request, err := client.AwaitMessage("the refresh request", lsptest.Message.IsRequest)
+	require.NoError(t, err)
+	assert.False(t, request.IsResponse())
+	require.NoError(t, client.Reply(request, nil))
+
+	messages, err := lsptest.ReadMessages(&sent)
+	require.NoError(t, err)
+	require.Len(t, messages, 2)
+	assert.True(t, messages[1].IsResponse())
+	assert.Equal(t, request.ID, messages[1].ID)
+	assert.JSONEq(t, "null", string(messages[1].Result))
 }

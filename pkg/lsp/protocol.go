@@ -71,6 +71,12 @@ type clientCapabilities struct {
 		} `json:"documentSymbol"`
 	} `json:"textDocument"`
 	Workspace struct {
+		SemanticTokens struct {
+			RefreshSupport bool `json:"refreshSupport"`
+		} `json:"semanticTokens"`
+		InlayHint struct {
+			RefreshSupport bool `json:"refreshSupport"`
+		} `json:"inlayHint"`
 		WorkspaceEdit struct {
 			DocumentChanges bool `json:"documentChanges"`
 		} `json:"workspaceEdit"`
@@ -188,6 +194,11 @@ func (session *session) initialize(params json.RawMessage) (*initializeResult, *
 	session.defaultContext = defaultContext
 	session.client = settings
 	session.mutex.Unlock()
+	workspace := decoded.Capabilities.Workspace
+	session.refreshes = [2]refreshSlot{
+		{method: "workspace/semanticTokens/refresh", enabled: workspace.SemanticTokens.RefreshSupport},
+		{method: "workspace/inlayHint/refresh", enabled: workspace.InlayHint.RefreshSupport},
+	}
 	session.state = stateRunning
 
 	capabilities := map[string]any{

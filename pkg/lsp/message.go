@@ -108,9 +108,8 @@ type incoming struct {
 	ID     json.RawMessage
 	Method string
 	Params json.RawMessage
-	// response marks a reply to a server request. The server sends none, so
-	// such a message is dropped.
-	response bool
+	// refreshReplyID identifies a well-formed reply to a server request.
+	refreshReplyID string
 }
 
 func (message *incoming) isRequest() bool {
@@ -128,7 +127,8 @@ type wireMessage struct {
 
 // decodeMessage validates one message body against JSON-RPC 2.0. On failure
 // it returns the error to answer with and the identifier to answer under,
-// which is null when the message did not carry a usable one.
+// which is null when the message did not carry a usable one. Malformed
+// replies to server requests return no message or error.
 func decodeMessage(body []byte, maxNestingDepth int) (*incoming, json.RawMessage, *ResponseError) {
 	if !utf8.Valid(body) {
 		return nil, nullJSON, &ResponseError{Code: CodeParseError, Message: "the message is not valid UTF-8"}
@@ -146,6 +146,12 @@ func decodeMessage(body []byte, maxNestingDepth int) (*incoming, json.RawMessage
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return nil, nullJSON, invalidRequest("the message is not a request object")
 	}
+	if wire.Result != nil || wire.Error != nil {
+		if id := decodeRefreshReply(body, maxNestingDepth); id != "" {
+			return &incoming{refreshReplyID: id}, nil, nil
+		}
+		return nil, nil, nil
+	}
 	id := nullJSON
 	hasID := wire.ID != nil
 	if hasID {
@@ -162,9 +168,6 @@ func decodeMessage(body []byte, maxNestingDepth int) (*incoming, json.RawMessage
 		return nil, id, invalidRequest(`the message does not declare "jsonrpc": "2.0"`)
 	}
 	if wire.Method == nil {
-		if hasID && (wire.Result != nil || wire.Error != nil) {
-			return &incoming{response: true}, nil, nil
-		}
 		return nil, id, invalidRequest("the message has no method")
 	}
 	message := &incoming{Params: wire.Params}
