@@ -58,14 +58,24 @@ type occurrence struct {
 // it is inside or at the start of, otherwise the one it is directly after.
 // A cursor inside a comment touches none.
 func (view *SemanticView) identifierAt(offset int) (*Node, bool) {
+	return view.nameAt(offset, false)
+}
+
+// nameAt also allows a string token's owner when includeStrings is true
+// and the cursor is past the opening delimiter.
+func (view *SemanticView) nameAt(offset int, includeStrings bool) (*Node, bool) {
 	snapshot := view.snapshot
 	if _, inside := snapshot.CommentAt(offset); inside {
 		return nil, false
 	}
 	index, found := snapshot.TokenAt(offset)
-	if !found || snapshot.tokens[index].kind != TokenIdentifier {
-		index, found = snapshot.TokenEndingAt(offset)
+	if found {
+		token := snapshot.tokens[index]
+		if token.kind == TokenIdentifier || includeStrings && token.kind == TokenString && offset > token.span.Start {
+			return view.tokenOwner(index), true
+		}
 	}
+	index, found = snapshot.TokenEndingAt(offset)
 	if !found || snapshot.tokens[index].kind != TokenIdentifier {
 		return nil, false
 	}
@@ -116,14 +126,19 @@ func (view *SemanticView) symbolAccess(access *Node) (symbolIdentity, Span, bool
 	return symbolIdentity{set: set, name: record.name}, span, true
 }
 
-// symbolOfName returns the symbol an identifier node names as the member of
-// a symbol set.
-func (view *SemanticView) symbolOfName(name *Node) (symbolIdentity, bool) {
-	if name.kind != NodeName || name.role != RoleName || name.parent == nil {
-		return symbolIdentity{}, false
+// symbolOfName returns the symbol a name or plain string key identifies
+// when the cursor touches its name span, including its end.
+func (view *SemanticView) symbolOfName(name *Node, offset int) (symbolIdentity, Span, bool) {
+	memberName := name.kind == NodeName && name.role == RoleName
+	stringKey := name.kind == NodeStringExpression && name.role == RoleKey
+	if name.parent == nil || !memberName && !stringKey {
+		return symbolIdentity{}, Span{}, false
 	}
-	identity, _, ok := view.symbolAccess(name.parent)
-	return identity, ok
+	identity, span, ok := view.symbolAccess(name.parent)
+	if !ok || offset < span.Start || offset > span.End {
+		return symbolIdentity{}, Span{}, false
+	}
+	return identity, span, true
 }
 
 // bindingOccurrences lists the declaration and every reference of a local,
@@ -176,18 +191,17 @@ func (view *SemanticView) symbolOccurrences(identity symbolIdentity) []occurrenc
 	return occurrences
 }
 
-// occurrencesAt lists the occurrences of what the identifier at a cursor
-// names: a local or an upvalue, or a symbol of a symbol set. It returns nil
-// for anything else.
+// occurrencesAt lists the occurrences of the local, upvalue or symbol at
+// the cursor. It returns nil for anything else.
 func (view *SemanticView) occurrencesAt(offset int) []occurrence {
-	name, found := view.identifierAt(offset)
+	name, found := view.nameAt(offset, true)
 	if !found {
 		return nil
 	}
 	if binding := view.bindingOfName(name); binding != nil {
 		return bindingOccurrences(binding)
 	}
-	if identity, ok := view.symbolOfName(name); ok {
+	if identity, _, ok := view.symbolOfName(name, offset); ok {
 		return view.symbolOccurrences(identity)
 	}
 	return nil
@@ -220,15 +234,17 @@ func (view *SemanticView) Definition(offset int, uri string) (*Location, error) 
 	return &Location{URI: uri, Range: view.rangeOf(identifierSpan(binding.declaration))}, nil
 }
 
-// References returns every place the document uses what the identifier at
-// a cursor names, in source order.
+// References returns every place the document uses the local, upvalue or
+// symbol at a cursor, in source order.
 //
 // For a local or an upvalue those are the name expressions bound to that
 // one declaration, so a shadowing local of the same spelling, a field, a
 // string and a comment are never listed. The declaring name is listed only
 // with IncludeDeclaration. For a symbol read from a symbol set they are the
-// accesses SymbolReferences lists for that set and name. Anything else has
-// no references the analysis can prove, and the result is empty.
+// accesses SymbolReferences lists for that set and name. The cursor can be
+// on an identifier or within the name span of a plain quoted key, including
+// its end. Anything else has no references the analysis can prove, and the
+// result is empty.
 //
 // The result is never nil, so it encodes as an array. It fails for an
 // offset outside the source or inside a UTF-8 sequence, and depends only
@@ -247,8 +263,8 @@ func (view *SemanticView) References(offset int, options ReferenceOptions) ([]Lo
 	return locations, nil
 }
 
-// DocumentHighlights returns the occurrences References lists for the
-// identifier at a cursor, always with the declaration, each marked as a
+// DocumentHighlights returns the occurrences References lists for
+// the cursor, always with the declaration, each marked as a
 // read or a write. The declaration of a local and every assignment to it
 // are writes.
 //

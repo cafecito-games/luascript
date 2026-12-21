@@ -774,7 +774,9 @@ uses, err := view.SymbolReferences(uri, "items", "pelt")
 - **Symbol references** return the sorted locations where the document reads
   one name from one symbol set, as `items.pelt`, `items["pelt"]`, or through a
   local alias of the set. The same label in another set is another symbol.
-  References and highlights at a cursor on a symbol return the same places.
+  References and highlights return the same places from a cursor on either
+  spelling. In a plain quoted key, the cursor can touch either edge of the
+  name and the returned range covers the name alone.
 
 ## Language server
 

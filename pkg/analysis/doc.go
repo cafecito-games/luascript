@@ -251,7 +251,8 @@
 // local or upvalue: the declaration and the name expressions bound to it,
 // never a shadowing local of the same spelling, a field, a string or a
 // comment. References and highlights also follow a symbol read from a
-// symbol set, which [SemanticView.SymbolReferences] finds by set and name
+// symbol set when the cursor touches its identifier or the name in a plain
+// quoted key. [SemanticView.SymbolReferences] finds it by set and name
 // without a cursor. A symbol is identified by the set its receiver is
 // declared as and the name as written, so the same label in another set is
 // a different symbol, and a label the context no longer declares is still

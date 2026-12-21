@@ -148,8 +148,8 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 
 The navigation fixtures use the default profile and the empty context
 (`{"schema_version": 1}`) where they need no host declarations. The
-`symbol-references-*`, `references-symbol-at-cursor` and
-`highlight-symbol-at-cursor` fixtures use the example profile with a context
+`symbol-references-*`, `references-*-at-cursor` and
+`highlight-*-at-cursor` fixtures use the example profile with a context
 that declares the label `pelt` in all four symbol sets.
 
 | Fixture | Query | What it pins down |
@@ -170,9 +170,11 @@ that declares the label `pelt` in all four symbol sets.
 | `references-with-declaration` | references | The same with `includeDeclaration` |
 | `references-parameter-explicitly-without-declaration` | references | `includeDeclaration` stated as `false` |
 | `references-stop-at-declared-global` | references | An outer local, without the read of the same spelling under `global x` in a nested function |
-| `references-symbol-at-cursor` | references | A symbol under the cursor lists what `symbol-references` lists |
+| `references-symbol-at-cursor` | references | A dot member under the cursor lists what `symbol-references` lists |
+| `references-quoted-symbol-at-cursor` | references | The same symbol under a plain double-quoted key |
 | `highlight-reads-and-writes` | highlight | Declaration and assignment are writes, the rest reads |
-| `highlight-symbol-at-cursor` | highlight | A symbol reached through a local alias of its set |
+| `highlight-symbol-at-cursor` | highlight | A dot member reached through a local alias of its set |
+| `highlight-quoted-symbol-at-cursor` | highlight | A plain single-quoted key reached through a local alias of its set |
 | `highlight-keyword-empty` | highlight | Nothing resolves on a keyword: `[]` |
 | `rename-outer-local` | rename | Edits for one binding, leaving shadowing locals, strings and comments alone |
 | `rename-after-emoji-crlf` | rename | Edit ranges after non-BMP characters with CRLF line endings |
