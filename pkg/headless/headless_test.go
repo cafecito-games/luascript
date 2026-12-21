@@ -57,8 +57,10 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
 		"highlight": true, "rename": true, "symbol-references": true,
+		"folding-ranges": true, "selection-ranges": true, "inlay-hints": true,
+		"format": true, "format-range": true, "format-on-type": true,
 	}, names)
-	_, ok := headless.Lookup("format")
+	_, ok := headless.Lookup("reformat")
 	assert.False(t, ok)
 
 	// The list is a copy: a caller cannot change what Lookup finds.
@@ -416,7 +418,9 @@ func TestDecodeArgumentsReadsOneStrictObject(t *testing.T) {
 }
 
 func TestRequestParamsPlaceArgumentsWhereTheRequestTakesThem(t *testing.T) {
-	position := analysis.Position{Line: 5, Character: 2}
+	sourceMap, err := analysis.NewSourceMap([]byte(navigated))
+	require.NoError(t, err)
+	offset := strings.Index(navigated, "helper(ctx")
 	for name, testCase := range map[string]struct {
 		arguments headless.Arguments
 		expected  string
@@ -428,21 +432,30 @@ func TestRequestParamsPlaceArgumentsWhereTheRequestTakesThem(t *testing.T) {
 		"rename":            {headless.Arguments{"newName": "grab"}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"newName":"grab"}`},
 		"symbol-references": {headless.Arguments{"set": "items", "name": "pelt"}, `{"uri":"uzirworld-script:/wolf-hunt","set":"items","name":"pelt"}`},
 	} {
-		params, err := query(t, name).RequestParams(documentURI, position, testCase.arguments)
+		params, err := query(t, name).RequestParams(documentURI, sourceMap, offset, testCase.arguments)
 		require.NoError(t, err, name)
 		assert.JSONEq(t, testCase.expected, encode(t, params), name)
 	}
 
 	// The request always states includeDeclaration, as the protocol requires.
-	params, err := query(t, "references").RequestParams(documentURI, position, nil)
+	params, err := query(t, "references").RequestParams(documentURI, sourceMap, offset, nil)
 	require.NoError(t, err)
 	assert.Contains(t, encode(t, params), `"context":{"includeDeclaration":false}`)
 
-	params, err = query(t, "diagnose").RequestParams(documentURI, position, nil)
+	params, err = query(t, "diagnose").RequestParams(documentURI, nil, 0, nil)
 	require.NoError(t, err)
 	assert.Nil(t, params, "diagnostics are published, not requested")
 
-	_, err = query(t, "rename").RequestParams(documentURI, position, nil)
+	_, err = query(t, "rename").RequestParams(documentURI, sourceMap, offset, nil)
+	require.ErrorIs(t, err, headless.ErrInvalidInput)
+
+	// A position is the place of a byte offset, so one that is no place in
+	// the source has no request.
+	for _, outside := range []int{-1, len(navigated) + 1} {
+		_, err = query(t, "hover").RequestParams(documentURI, sourceMap, outside, nil)
+		require.ErrorIs(t, err, headless.ErrInvalidInput)
+	}
+	_, err = query(t, "hover").RequestParams(documentURI, nil, 0, nil)
 	require.ErrorIs(t, err, headless.ErrInvalidInput)
 }
 
@@ -456,7 +469,10 @@ func TestDeclaredArgumentsAreWellFormed(t *testing.T) {
 			assert.NotEmpty(t, argument.Name, listed.Name)
 			assert.Regexp(t, `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, argument.Flag, listed.Name)
 			assert.NotEmpty(t, argument.Summary, listed.Name)
-			assert.Contains(t, []headless.ArgumentKind{headless.ArgumentString, headless.ArgumentBoolean, headless.ArgumentInteger}, argument.Kind)
+			assert.Contains(t, []headless.ArgumentKind{
+				headless.ArgumentString, headless.ArgumentBoolean, headless.ArgumentInteger,
+				headless.ArgumentOffset, headless.ArgumentOffsets,
+			}, argument.Kind)
 			assert.False(t, reserved[argument.Flag], "%s: --%s is taken", listed.Name, argument.Flag)
 			assert.False(t, names[argument.Name] || flags[argument.Flag], "%s declares %s twice", listed.Name, argument.Name)
 			names[argument.Name], flags[argument.Flag] = true, true

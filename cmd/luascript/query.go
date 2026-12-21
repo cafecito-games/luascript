@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/cafecito-games/luascript/pkg/analysis"
@@ -67,11 +68,41 @@ func defineQueryArguments(flags *flag.FlagSet, query headless.Query) {
 			flags.String(argument.Flag, "", argument.Summary)
 		case headless.ArgumentBoolean:
 			flags.Bool(argument.Flag, false, argument.Summary)
-		case headless.ArgumentInteger:
+		case headless.ArgumentInteger, headless.ArgumentOffset:
 			flags.Int(argument.Flag, 0, argument.Summary)
+		case headless.ArgumentOffsets:
+			flags.Var(&offsetList{}, argument.Flag, argument.Summary)
 		}
 	}
 }
+
+// offsetList is the value of a flag that takes byte offsets separated by
+// commas. A flag given again replaces the list.
+type offsetList struct{ offsets []int }
+
+func (list *offsetList) String() string {
+	written := make([]string, len(list.offsets))
+	for index, offset := range list.offsets {
+		written[index] = strconv.Itoa(offset)
+	}
+	return strings.Join(written, ",")
+}
+
+func (list *offsetList) Set(text string) error {
+	parts := strings.Split(text, ",")
+	offsets := make([]int, len(parts))
+	for index, part := range parts {
+		offset, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil {
+			return fmt.Errorf("%q is not a byte offset; give integers separated by commas", part)
+		}
+		offsets[index] = offset
+	}
+	list.offsets = offsets
+	return nil
+}
+
+func (list *offsetList) Get() any { return list.offsets }
 
 // queryArguments collects the arguments whose flags were given. A flag left
 // out leaves its argument absent, which is an error only when the query
