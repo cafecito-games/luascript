@@ -33,6 +33,11 @@ func (session *session) publishDiagnostics(due *snapshot) {
 		}
 	}()
 	diagnostics, err := session.diagnose(due)
+	if due.current.Err() != nil {
+		// The document moved on while the pass was computed, so it could
+		// not be published anyway.
+		return
+	}
 	if err != nil {
 		session.failDiagnostics(due, err)
 		return
@@ -63,7 +68,14 @@ func (session *session) diagnose(due *snapshot) ([]analysis.Diagnostic, error) {
 	if err != nil {
 		return nil, err
 	}
-	return diagnosis.Diagnostics, nil
+	if diagnosis.View == nil || !session.server.contributes(func(contributor Contributor) bool { return contributor.Diagnostics != nil }) {
+		return diagnosis.Diagnostics, nil
+	}
+	contributed, err := session.contributedDiagnostics(due, diagnosis.View)
+	if err != nil {
+		return nil, err
+	}
+	return analysis.MergeDiagnostics(append([][]analysis.Diagnostic{diagnosis.Diagnostics}, contributed...)...), nil
 }
 
 // encodeDiagnostics encodes the publication of a diagnostic set, shortened

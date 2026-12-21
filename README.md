@@ -795,6 +795,47 @@ was. Input that cannot be framed ends the session with exit status 1. So does
 answers every request and publishes every diagnostic pass it had accepted, so a
 complete transcript piped into `luascript lsp` gets a complete reply.
 
+### Contributors
+
+A host binary adds its own rules by registering trusted Go contributors. Each
+callback is optional and receives a `context.Context` and an immutable
+`lsp.Document{URI, Version, View}`, whose `*analysis.SemanticView` leads to the
+syntax snapshot, source map, inferred values, and validated context and profile.
+
+```go
+server, err := lsp.NewServer(lsp.Options{
+    Profile: profile,
+    Contributors: []lsp.Contributor{{
+        Name:        "worldscript",
+        Diagnostics: func(ctx context.Context, document lsp.Document) ([]analysis.Diagnostic, error) { ... },
+        Completion:  func(ctx context.Context, request lsp.CompletionRequest) ([]analysis.CompletionItem, error) { ... },
+        Hover:       func(ctx context.Context, request lsp.HoverRequest) (*analysis.Hover, error) { ... },
+        CodeActions: func(ctx context.Context, request lsp.CodeActionRequest) ([]lsp.CodeAction, error) { ... },
+    }},
+})
+```
+
+- **Additive and ordered.** The server computes its own result first, then calls
+  contributors in registration order. Diagnostics merge through
+  `analysis.MergeDiagnostics`. Completion items, hover sections, and code
+  actions follow the built-in ones in registration order. A server with a
+  `CodeActions` callback advertises `codeActionProvider` and answers
+  `textDocument/codeAction` with edits to the requested document only.
+- **Validated.** Ranges must lie inside the document, and completion and hover
+  ranges must touch the cursor. A diagnostic code must be `<name>.<code>` and
+  its source the contributor's name. `Limits` bound the combined result. One
+  invalid value rejects the whole result.
+- **Isolated.** An error, a panic, or an invalid value fails only that request
+  with `InternalError`, or that diagnostic pass, which publishes nothing and is
+  reported with `window/showMessage`. The next request or pass runs normally.
+- **Cooperative cancellation.** The context ends on `$/cancelRequest`, when a
+  diagnosed document changes or closes, and when the session ends. Contributors
+  are trusted to return promptly then, to be safe for concurrent calls, and to
+  stay offline like the server.
+
+[`examples/lspcontributor`](examples/lspcontributor) is a complete host server
+built from the public packages alone.
+
 `pkg/lsp/lsptest` drives a server from a test: a `Client` over any pair of
 streams, `Start` for an in-memory session, and `Transcript` with `ReadMessages`
 for one-shot runs of a binary.
@@ -956,6 +997,7 @@ benchmarks/         Cross-engine benchmarks and the recorded baseline
 cmd/luascript/      CLI runner for local testing and diagnostics
 conformance/        The official Lua 5.5.0 test suite and what it establishes
 examples/frameloop/ 100-mob tick with per-frame budgets and resumption
+examples/lspcontributor/ Host language server with a Go contributor
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 pkg/analysis/       Host profiles, document contexts, the sandbox catalog, syntax snapshots, and the semantic view for editor tooling
 pkg/lsp/            Language server over streams, and its test client in lsptest

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,6 +37,13 @@ type Options struct {
 	// rejected profile is never replaced by a broader one. It cannot be
 	// combined with Profile.
 	ProfileError error
+
+	// Contributors are the host's trusted extensions, in registration
+	// order: each adds diagnostics, completion items, hover text or code
+	// actions after the server's own. NewServer rejects an invalid name, a
+	// repeated name and a contributor without a callback. Without
+	// contributors a server answers exactly as the analysis does.
+	Contributors []Contributor
 
 	// Limits bounds the work of one session. Zero fields take the values
 	// of DefaultLimits.
@@ -185,10 +193,14 @@ type Server struct {
 	profile      *analysis.ValidatedProfile
 	profileError error
 	limits       Limits
-	features     []feature
-	routes       map[string]prepareFunc
-	log          *lineLog
-	hooks        hooks
+	// contributors are in registration order, which is the order they are
+	// called in and the order of what they add.
+	contributors        []Contributor
+	codeActionProviders []codeActionProvider
+	features            []feature
+	routes              map[string]prepareFunc
+	log                 *lineLog
+	hooks               hooks
 }
 
 // hooks are seams for the package's own tests.
@@ -208,17 +220,25 @@ func newServer(options Options, features []feature) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := &Server{
-		name:         options.Name,
-		version:      options.Version,
-		commit:       options.Commit,
-		profile:      options.Profile,
-		profileError: options.ProfileError,
-		limits:       limits,
-		features:     features,
-		routes:       make(map[string]prepareFunc),
-		log:          &lineLog{output: options.Log},
+	if err := validateContributors(options.Contributors); err != nil {
+		return nil, err
 	}
+	server := &Server{
+		name:                options.Name,
+		version:             options.Version,
+		commit:              options.Commit,
+		profile:             options.Profile,
+		profileError:        options.ProfileError,
+		limits:              limits,
+		contributors:        slices.Clone(options.Contributors),
+		codeActionProviders: codeActionProviders(options.Contributors),
+		routes:              make(map[string]prepareFunc),
+		log:                 &lineLog{output: options.Log},
+	}
+	if len(server.codeActionProviders) > 0 {
+		features = append(features, codeActionFeature())
+	}
+	server.features = features
 	if server.name == "" {
 		server.name = DefaultServerName
 	}

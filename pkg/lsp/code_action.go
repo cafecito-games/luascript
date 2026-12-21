@@ -1,0 +1,321 @@
+package lsp
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/cafecito-games/luascript/pkg/analysis"
+)
+
+const methodCodeAction = "textDocument/codeAction"
+
+// codeActionProvider is one source of code actions. A request asks every
+// provider in order and answers with their actions in that order.
+type codeActionProvider struct {
+	// contributor names the contributor behind the provider. It is empty
+	// for a provider of the server itself.
+	contributor string
+	actions     func(ctx context.Context, request CodeActionRequest) ([]CodeAction, error)
+}
+
+// builtinCodeActionProviders returns the providers of the server itself.
+// They come before every contributor, so their actions are listed first,
+// and a server with at least one advertises codeActionProvider whatever its
+// contributors.
+func builtinCodeActionProviders() []codeActionProvider {
+	return nil
+}
+
+// codeActionProviders returns the providers of a server: its own, then one
+// per contributor with a CodeActions callback, in registration order.
+func codeActionProviders(contributors []Contributor) []codeActionProvider {
+	providers := builtinCodeActionProviders()
+	for _, contributor := range contributors {
+		if contributor.CodeActions != nil {
+			providers = append(providers, codeActionProvider{contributor: contributor.Name, actions: contributor.CodeActions})
+		}
+	}
+	return providers
+}
+
+func codeActionFeature() feature {
+	return feature{
+		advertise: func(capabilities map[string]any) { capabilities["codeActionProvider"] = true },
+		requests:  map[string]prepareFunc{methodCodeAction: prepareCodeAction},
+	}
+}
+
+type protocolPosition struct {
+	Line      *int `json:"line"`
+	Character *int `json:"character"`
+}
+
+func (position protocolPosition) value() (analysis.Position, bool) {
+	if position.Line == nil || position.Character == nil {
+		return analysis.Position{}, false
+	}
+	return analysis.Position{Line: *position.Line, Character: *position.Character}, true
+}
+
+type protocolRange struct {
+	Start protocolPosition `json:"start"`
+	End   protocolPosition `json:"end"`
+}
+
+// value returns the range when both of its positions are complete.
+func (protocolRange protocolRange) value() (analysis.Range, bool) {
+	start, hasStart := protocolRange.Start.value()
+	end, hasEnd := protocolRange.End.value()
+	return analysis.Range{Start: start, End: end}, hasStart && hasEnd
+}
+
+type codeActionParams struct {
+	TextDocument textDocumentItem `json:"textDocument"`
+	Range        protocolRange    `json:"range"`
+	Context      struct {
+		Diagnostics []json.RawMessage `json:"diagnostics"`
+		Only        []CodeActionKind  `json:"only"`
+	} `json:"context"`
+}
+
+// prepareCodeAction is the handler of textDocument/codeAction. The answer
+// runs on a worker against the snapshot the document had when the request
+// arrived. A document whose text is over the active limit has no view, and
+// the request answers null.
+func prepareCodeAction(session *session, params json.RawMessage) (task, error) {
+	var decoded codeActionParams
+	if failure := decodeParams(params, &decoded); failure != nil {
+		return nil, failure
+	}
+	requested, complete := decoded.Range.value()
+	if decoded.TextDocument.URI == nil || !complete {
+		return nil, invalidParams("params need textDocument.uri and a range with start and end positions")
+	}
+	uri := *decoded.TextDocument.URI
+	captured, open := session.currentSnapshot(uri)
+	if !open {
+		return nil, invalidParams("%q is not open", boundText(uri, 256))
+	}
+	return func(ctx context.Context) (any, error) {
+		diagnosis, err := captured.analyze()
+		if err != nil {
+			return nil, err
+		}
+		if diagnosis.View == nil {
+			return nil, nil
+		}
+		sourceMap := diagnosis.Syntax.SourceMap()
+		span, err := rangeSpan(sourceMap, requested.Start, requested.End)
+		if err != nil {
+			return nil, invalidParams("invalid range: %v", err)
+		}
+		normalized, err := sourceMap.SpanToRange(span)
+		if err != nil {
+			return nil, err
+		}
+		return session.codeActions(ctx, CodeActionRequest{
+			Document:    Document{URI: uri, Version: captured.key.version, View: diagnosis.View},
+			Range:       normalized,
+			Span:        span,
+			Diagnostics: contextDiagnostics(sourceMap, decoded.Context.Diagnostics),
+			Only:        decoded.Context.Only,
+		})
+	}, nil
+}
+
+// rangeSpan converts a range of a request to a byte span, reading each end
+// as positionOffset does.
+func rangeSpan(sourceMap *analysis.SourceMap, start, end analysis.Position) (analysis.Span, error) {
+	first, err := positionOffset(sourceMap, start)
+	if err != nil {
+		return analysis.Span{}, err
+	}
+	last, err := positionOffset(sourceMap, end)
+	if err != nil {
+		return analysis.Span{}, err
+	}
+	if last < first {
+		return analysis.Span{}, errors.New("the range ends before it starts")
+	}
+	return analysis.Span{Start: first, End: last}, nil
+}
+
+type contextDiagnostic struct {
+	Range    protocolRange               `json:"range"`
+	Severity analysis.DiagnosticSeverity `json:"severity"`
+	Code     json.RawMessage             `json:"code"`
+	Source   string                      `json:"source"`
+	Message  string                      `json:"message"`
+	Data     json.RawMessage             `json:"data"`
+}
+
+// contextDiagnostics decodes the diagnostics a client sent with a code
+// action request. A client lists whatever overlaps the range, whoever
+// published it, so a diagnostic this server cannot have published is left
+// out instead of failing the request: one that does not decode, has no
+// string code, has an incomplete range or lies outside the text.
+func contextDiagnostics(sourceMap *analysis.SourceMap, sent []json.RawMessage) []analysis.Diagnostic {
+	var diagnostics []analysis.Diagnostic
+	for _, raw := range sent {
+		var decoded contextDiagnostic
+		var code string
+		if json.Unmarshal(raw, &decoded) != nil ||
+			len(decoded.Code) == 0 || decoded.Code[0] != '"' || json.Unmarshal(decoded.Code, &code) != nil {
+			continue
+		}
+		reported, complete := decoded.Range.value()
+		if !complete {
+			continue
+		}
+		span, err := sourceMap.RangeToSpan(reported)
+		if err != nil {
+			continue
+		}
+		diagnostic := analysis.Diagnostic{
+			Range: reported, Severity: decoded.Severity, Code: analysis.DiagnosticCode(code),
+			Source: decoded.Source, Message: decoded.Message, Span: span,
+		}
+		if decoded.Data != nil {
+			diagnostic.Data = decoded.Data
+		}
+		diagnostics = append(diagnostics, diagnostic)
+	}
+	return diagnostics
+}
+
+type protocolCommand struct {
+	Title     string          `json:"title"`
+	Command   string          `json:"command"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+type workspaceEdit struct {
+	Changes map[string][]analysis.TextEdit `json:"changes"`
+}
+
+type protocolCodeAction struct {
+	Title       string                `json:"title"`
+	Kind        CodeActionKind        `json:"kind,omitempty"`
+	Diagnostics []analysis.Diagnostic `json:"diagnostics,omitempty"`
+	IsPreferred bool                  `json:"isPreferred,omitempty"`
+	Edit        *workspaceEdit        `json:"edit,omitempty"`
+	Command     *protocolCommand      `json:"command,omitempty"`
+}
+
+// codeActions asks every provider in order and returns their validated
+// actions in that order, without those of a kind the client did not ask
+// for. The result is never nil, so a request with nothing to offer answers
+// with an empty list.
+func (session *session) codeActions(ctx context.Context, request CodeActionRequest) ([]protocolCodeAction, error) {
+	server := session.server
+	sourceMap := request.Document.View.Syntax().SourceMap()
+	offered := []protocolCodeAction{}
+	for _, provider := range server.codeActionProviders {
+		// Each provider gets its own copies, so none sees what another did
+		// to the slices of the request.
+		scoped := request
+		scoped.Diagnostics = slices.Clone(request.Diagnostics)
+		for index := range scoped.Diagnostics {
+			if data, sent := scoped.Diagnostics[index].Data.(json.RawMessage); sent {
+				scoped.Diagnostics[index].Data = slices.Clone(data)
+			}
+		}
+		scoped.Only = slices.Clone(request.Only)
+		var actions []CodeAction
+		var err error
+		if provider.contributor == "" {
+			actions, err = provider.actions(ctx, scoped)
+		} else {
+			actions, err = invoke(ctx, server, provider.contributor, "code actions", func() ([]CodeAction, error) {
+				return provider.actions(ctx, scoped)
+			})
+		}
+		if err != nil {
+			return nil, err
+		}
+		for index, action := range actions {
+			encoded, err := encodeCodeAction(request.Document.URI, sourceMap, action)
+			if err != nil {
+				err = fmt.Errorf("action %d %w", index, err)
+				if provider.contributor != "" {
+					err = server.contributorFailure(provider.contributor, "code actions", err)
+				}
+				return nil, err
+			}
+			if wantsKind(request.Only, action.Kind) {
+				offered = append(offered, encoded)
+			}
+		}
+	}
+	return offered, nil
+}
+
+// wantsKind reports whether a client that asked for the kinds in only gets
+// an action of a kind: when it asked for none in particular, and when the
+// kind is one of them or nested under one.
+func wantsKind(only []CodeActionKind, kind CodeActionKind) bool {
+	return len(only) == 0 || slices.ContainsFunc(only, func(wanted CodeActionKind) bool {
+		return kind == wanted || wanted != "" && strings.HasPrefix(string(kind), string(wanted)+".")
+	})
+}
+
+// encodeCodeAction validates one action and returns its protocol form,
+// whose edit names only the document the action was requested for.
+func encodeCodeAction(uri string, sourceMap *analysis.SourceMap, action CodeAction) (protocolCodeAction, error) {
+	encoded := protocolCodeAction{Title: action.Title, Kind: action.Kind, IsPreferred: action.IsPreferred}
+	switch {
+	case action.Title == "":
+		return encoded, errors.New("has no title")
+	case len(action.Edits) == 0 && action.Command == nil:
+		return encoded, errors.New("has neither an edit nor a command")
+	}
+	for index, diagnostic := range action.Diagnostics {
+		if _, err := sourceMap.RangeToSpan(diagnostic.Range); err != nil {
+			return encoded, fmt.Errorf("names diagnostic %d with a range outside the document: %w", index, err)
+		}
+		data, err := encodedValue(diagnostic.Data)
+		if err != nil {
+			return encoded, fmt.Errorf("names diagnostic %d with data that does not encode: %w", index, err)
+		}
+		diagnostic.Data = data
+		encoded.Diagnostics = append(encoded.Diagnostics, diagnostic)
+	}
+	if len(action.Edits) > 0 {
+		spans := make([]analysis.Span, len(action.Edits))
+		for index, edit := range action.Edits {
+			span, err := sourceMap.RangeToSpan(edit.Range)
+			if err != nil {
+				return encoded, fmt.Errorf("has edit %d with a range outside the document: %w", index, err)
+			}
+			spans[index] = span
+		}
+		slices.SortFunc(spans, func(left, right analysis.Span) int {
+			return cmp.Or(cmp.Compare(left.Start, right.Start), cmp.Compare(left.End, right.End))
+		})
+		for index := 1; index < len(spans); index++ {
+			if spans[index].Start < spans[index-1].End {
+				return encoded, errors.New("has edits that overlap")
+			}
+		}
+		encoded.Edit = &workspaceEdit{Changes: map[string][]analysis.TextEdit{uri: slices.Clone(action.Edits)}}
+	}
+	if command := action.Command; command != nil {
+		if command.Title == "" || command.Command == "" {
+			return encoded, errors.New("has a command without a title or an identifier")
+		}
+		encoded.Command = &protocolCommand{Title: command.Title, Command: command.Command}
+		if len(command.Arguments) > 0 {
+			arguments, err := json.Marshal(command.Arguments)
+			if err != nil {
+				return encoded, fmt.Errorf("has command arguments that do not encode: %w", err)
+			}
+			encoded.Command.Arguments = arguments
+		}
+	}
+	return encoded, nil
+}

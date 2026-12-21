@@ -193,6 +193,20 @@ func (view *SemanticView) Completion(offset int, options CompletionOptions) (*Co
 	return list, nil
 }
 
+// CompletionRange returns the range every item of Completion at offset
+// replaces: the identifier or keyword the cursor touches, or the empty range
+// at the cursor when it touches none, as inside a comment or a string. A
+// host that adds its own candidates to a list uses it to edit the same
+// text.
+//
+// It fails for an offset outside the source or inside a UTF-8 sequence.
+func (view *SemanticView) CompletionRange(offset int) (Range, error) {
+	if err := view.checkCursor(offset); err != nil {
+		return Range{}, err
+	}
+	return view.rangeOf(view.cursorWord(offset).replace), nil
+}
+
 // containsInOrder reports whether text holds the characters of typed in
 // order, ignoring case, which is the loosest match a client filter makes.
 func containsInOrder(text, typed string) bool {
