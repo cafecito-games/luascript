@@ -1,0 +1,53 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "on_notice",
+      "labelDetails": {
+        "detail": "(ctx)",
+        "description": "entry"
+      },
+      "kind": 3,
+      "detail": "on_notice(ctx: Context) -\u003e ()",
+      "sortText": "00000",
+      "insertTextFormat": 2,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 13
+          },
+          "end": {
+            "line": 1,
+            "character": 13
+          }
+        },
+        "newText": "on_notice(ctx)\n\t$0\nend"
+      }
+    },
+    {
+      "label": "on_option_chosen",
+      "labelDetails": {
+        "detail": "(ctx, option)",
+        "description": "entry"
+      },
+      "kind": 3,
+      "detail": "on_option_chosen(ctx: Context, option: symbol(\"options\")) -\u003e (symbol(\"pages\"))",
+      "sortText": "00001",
+      "insertTextFormat": 2,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 13
+          },
+          "end": {
+            "line": 1,
+            "character": 13
+          }
+        },
+        "newText": "on_option_chosen(ctx, option)\n\t$0\nend"
+      }
+    }
+  ]
+}

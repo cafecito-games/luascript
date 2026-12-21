@@ -1,0 +1,2 @@
+# Golden fixtures are compared byte for byte, CRLF sources included.
+pkg/headless/parity/fixtures/** -text

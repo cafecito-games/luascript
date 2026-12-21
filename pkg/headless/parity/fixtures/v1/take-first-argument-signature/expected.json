@@ -1,0 +1,27 @@
+{
+  "signatures": [
+    {
+      "label": "bag:take(item, count)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Remove items from the bag."
+      },
+      "parameters": [
+        {
+          "label": [
+            9,
+            13
+          ]
+        },
+        {
+          "label": [
+            15,
+            20
+          ]
+        }
+      ]
+    }
+  ],
+  "activeSignature": 0,
+  "activeParameter": 0
+}

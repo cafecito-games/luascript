@@ -1,0 +1,722 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "abs",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.abs(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the maximum value between `x` and `-x`."
+      },
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "abs"
+      }
+    },
+    {
+      "label": "acos",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.acos(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the arc cosine of `x` (in radians)."
+      },
+      "sortText": "00001",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "acos"
+      }
+    },
+    {
+      "label": "asin",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.asin(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the arc sine of `x` (in radians)."
+      },
+      "sortText": "00002",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "asin"
+      }
+    },
+    {
+      "label": "atan",
+      "labelDetails": {
+        "detail": "(y, x)"
+      },
+      "kind": 3,
+      "detail": "function math.atan(y, x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the arc tangent of `y / x` (in radians), using the signs of both arguments to find the quadrant."
+      },
+      "sortText": "00003",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "atan"
+      }
+    },
+    {
+      "label": "ceil",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.ceil(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the smallest integral value greater than or equal to `x`."
+      },
+      "sortText": "00004",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "ceil"
+      }
+    },
+    {
+      "label": "cos",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.cos(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the cosine of `x` (assumed to be in radians)."
+      },
+      "sortText": "00005",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "cos"
+      }
+    },
+    {
+      "label": "deg",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.deg(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Converts the angle `x` from radians to degrees."
+      },
+      "sortText": "00006",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "deg"
+      }
+    },
+    {
+      "label": "exp",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.exp(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the value `e^x` (where `e` is the base of natural logarithms)."
+      },
+      "sortText": "00007",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "exp"
+      }
+    },
+    {
+      "label": "floor",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.floor(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the largest integral value less than or equal to `x`."
+      },
+      "sortText": "00008",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "floor"
+      }
+    },
+    {
+      "label": "fmod",
+      "labelDetails": {
+        "detail": "(x, y)"
+      },
+      "kind": 3,
+      "detail": "function math.fmod(x, y)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the remainder of the division of `x` by `y` that rounds the quotient towards zero."
+      },
+      "sortText": "00009",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "fmod"
+      }
+    },
+    {
+      "label": "frexp",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.frexp(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Decomposes `x` into a normalized fraction `m` and an integral power of two `e` such that `x = m * 2^e`."
+      },
+      "sortText": "00010",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "frexp"
+      }
+    },
+    {
+      "label": "huge",
+      "kind": 21,
+      "detail": "math.huge = 1 / 0",
+      "documentation": {
+        "kind": "markdown",
+        "value": "The float value `HUGE_VAL`, a value greater than any other numeric value."
+      },
+      "sortText": "00011",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "huge"
+      }
+    },
+    {
+      "label": "ldexp",
+      "labelDetails": {
+        "detail": "(m, e)"
+      },
+      "kind": 3,
+      "detail": "function math.ldexp(m, e)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns `m * 2^e`."
+      },
+      "sortText": "00012",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "ldexp"
+      }
+    },
+    {
+      "label": "log",
+      "labelDetails": {
+        "detail": "(x, base)"
+      },
+      "kind": 3,
+      "detail": "function math.log(x, base)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the logarithm of `x` in the given `base` (defaulting to `e`)."
+      },
+      "sortText": "00013",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "log"
+      }
+    },
+    {
+      "label": "max",
+      "labelDetails": {
+        "detail": "(x, ...)"
+      },
+      "kind": 3,
+      "detail": "function math.max(x, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the argument with the maximum value, according to the Lua operator `\u003c`."
+      },
+      "sortText": "00014",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "max"
+      }
+    },
+    {
+      "label": "maxinteger",
+      "kind": 21,
+      "detail": "math.maxinteger = 9223372036854775807",
+      "documentation": {
+        "kind": "markdown",
+        "value": "An integer with the maximum value for an integer."
+      },
+      "sortText": "00015",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "maxinteger"
+      }
+    },
+    {
+      "label": "min",
+      "labelDetails": {
+        "detail": "(x, ...)"
+      },
+      "kind": 3,
+      "detail": "function math.min(x, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the argument with the minimum value, according to the Lua operator `\u003c`."
+      },
+      "sortText": "00016",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "min"
+      }
+    },
+    {
+      "label": "mininteger",
+      "kind": 21,
+      "detail": "math.mininteger = -9223372036854775807 - 1",
+      "documentation": {
+        "kind": "markdown",
+        "value": "An integer with the minimum value for an integer."
+      },
+      "sortText": "00017",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "mininteger"
+      }
+    },
+    {
+      "label": "modf",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.modf(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the integral part of `x` and the fractional part of `x`."
+      },
+      "sortText": "00018",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "modf"
+      }
+    },
+    {
+      "label": "pi",
+      "kind": 21,
+      "detail": "math.pi = 3.141592653589793",
+      "documentation": {
+        "kind": "markdown",
+        "value": "The value of pi."
+      },
+      "sortText": "00019",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "pi"
+      }
+    },
+    {
+      "label": "rad",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.rad(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Converts the angle `x` from degrees to radians."
+      },
+      "sortText": "00020",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "rad"
+      }
+    },
+    {
+      "label": "sin",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.sin(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the sine of `x` (assumed to be in radians)."
+      },
+      "sortText": "00021",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "sin"
+      }
+    },
+    {
+      "label": "sqrt",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.sqrt(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the square root of `x`."
+      },
+      "sortText": "00022",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "sqrt"
+      }
+    },
+    {
+      "label": "tan",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.tan(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the tangent of `x` (assumed to be in radians)."
+      },
+      "sortText": "00023",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "tan"
+      }
+    },
+    {
+      "label": "tointeger",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.tointeger(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "If the value `x` is convertible to an integer, returns that integer; otherwise, returns `nil`."
+      },
+      "sortText": "00024",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "tointeger"
+      }
+    },
+    {
+      "label": "type",
+      "labelDetails": {
+        "detail": "(x)"
+      },
+      "kind": 3,
+      "detail": "function math.type(x)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns `\"integer\"` if `x` is an integer, `\"float\"` if it is a float, or `nil` if `x` is not a number."
+      },
+      "sortText": "00025",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "type"
+      }
+    },
+    {
+      "label": "ult",
+      "labelDetails": {
+        "detail": "(m, n)"
+      },
+      "kind": 3,
+      "detail": "function math.ult(m, n)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns a boolean, true if and only if integer `m` is below integer `n` when they are compared as unsigned integers."
+      },
+      "sortText": "00026",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 21
+          },
+          "end": {
+            "line": 2,
+            "character": 21
+          }
+        },
+        "newText": "ult"
+      }
+    }
+  ]
+}
