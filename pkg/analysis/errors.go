@@ -5,14 +5,15 @@ import (
 	"strconv"
 )
 
-// ValidationError reports the first defect found in a profile or document
-// context. Path locates the offending value with a JSONPath-style expression
-// rooted at "$", and Reason explains why the value was rejected.
+// ValidationError reports the first defect found in a profile, a document
+// context or a host surface being converted. Path locates the offending value
+// with a JSONPath-style expression rooted at "$", and Reason explains why the
+// value was rejected.
 //
 // Go declarations and JSON input report the same paths, so a host can surface
 // the error against either form.
 type ValidationError struct {
-	// Document is "profile" or "context".
+	// Document is "profile", "context" or "host surface".
 	Document string
 	Path     string
 	Reason   string
