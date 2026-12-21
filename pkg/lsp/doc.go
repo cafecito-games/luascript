@@ -64,8 +64,10 @@
 // The client owns the text. didOpen, didChange and didClose are handled in
 // the order received. A change must carry the whole text and a version
 // newer than the one held, or it is rejected. Each open document has a
-// document context: the initializationOptions.defaultContext, or the empty
-// context without one. The notification [MethodSetDocumentContext] with
+// document context. On each open, an exact URI match in the host's
+// [Options.DocumentContexts] takes precedence over the client's
+// initializationOptions.defaultContext. Without either, the context is
+// empty. The notification [MethodSetDocumentContext] with
 // params {uri, context} replaces the whole context of one open document. A
 // push identical to the context in effect is ignored. Closing a document
 // drops its context.

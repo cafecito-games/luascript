@@ -586,3 +586,55 @@ func TestKeyedQueriesRefreshForOneDocumentAtTheSameVersion(t *testing.T) {
 	assert.Len(t, publications(t, session.Received(), wolfURI), 2)
 	assert.Len(t, publications(t, session.Received(), bearURI), 1)
 }
+
+func TestHostContextsAreSelectedBeforeTheFirstSnapshot(t *testing.T) {
+	options := exampleOptions(t)
+	var wolf analysis.DocumentContext
+	require.NoError(t, json.Unmarshal(exampleContextJSON(t), &wolf))
+	options.DocumentContexts = map[string]analysis.DocumentContext{wolfURI: wolf}
+	server := newServer(t, options)
+	delete(options.DocumentContexts, wolfURI)
+	delete(wolf.Symbols, "items")
+
+	session := start(t, server)
+	_, err := session.Initialize(snippetClient(withoutItems(t)))
+	require.NoError(t, err)
+	source := optionHook(takePelt)
+	require.NoError(t, session.Open(wolfURI, 1, source))
+	require.NoError(t, session.Open(bearURI, 1, source))
+	published, err := session.DiagnosticsAt(wolfURI, 1)
+	require.NoError(t, err)
+	require.Empty(t, published.Diagnostics)
+	published, err = session.DiagnosticsAt(bearURI, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"unknown-symbol"}, diagnosticCodes(t, published))
+
+	require.NoError(t, session.SetContext(wolfURI, withoutItems(t)))
+	published, err = session.DiagnosticsAt(wolfURI, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"unknown-symbol"}, diagnosticCodes(t, published))
+	require.NoError(t, session.CloseDocument(wolfURI))
+	closed, err := session.Diagnostics(wolfURI)
+	require.NoError(t, err)
+	require.Nil(t, closed.Version)
+	require.NoError(t, session.Open(wolfURI, 1, source))
+	published, err = session.DiagnosticsAt(wolfURI, 1)
+	require.NoError(t, err)
+	require.Empty(t, published.Diagnostics)
+}
+
+func TestInvalidHostContextsRejectServerConstruction(t *testing.T) {
+	options := exampleOptions(t)
+	options.DocumentContexts = map[string]analysis.DocumentContext{wolfURI: {}, bearURI: {}}
+	server, err := lsp.NewServer(options)
+	require.Nil(t, server)
+	require.ErrorContains(t, err, bearURI)
+	require.ErrorContains(t, err, "schema_version")
+
+	for _, uri := range []string{"", "\xff", "luascript-api:/reserved", strings.Repeat("x", lsp.DefaultLimits().MaxURIBytes+1)} {
+		options.DocumentContexts = map[string]analysis.DocumentContext{uri: analysis.EmptyDocumentContext()}
+		server, err := lsp.NewServer(options)
+		require.Nil(t, server)
+		require.ErrorContains(t, err, "URI")
+	}
+}
