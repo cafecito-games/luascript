@@ -265,4 +265,27 @@
 // syntax depth limit names are not reliably resolved: a rename is refused
 // there, and the read-only queries answer from what was resolved, next to
 // the analysis-limit diagnostic the document carries.
+//
+// # Structure and formatting
+//
+// [SyntaxSnapshot.FoldingRanges] and [SyntaxSnapshot.SelectionRanges] read
+// the shape of the syntax tree, and [SemanticView.InlayHints] names the
+// parameter each call argument binds, leaving out the implicit receiver of
+// a method call.
+//
+// [SyntaxSnapshot.Format] and [SyntaxSnapshot.FormatRange] lay the document
+// out in one fixed style, whose only option is the indentation unit of
+// [FormatOptions]. They change spaces and tabs between tokens and nothing
+// else: every token, comment, string and line break is kept, so the result
+// compiles to the same code. [SyntaxSnapshot.FormatOnType] indents the line
+// a typed line break starts and inserts the "end" a block opened on the
+// line above still lacks.
+//
+// These are edits, so they fail closed. Source that is not Complete is
+// formatted with no edits; an "end" is inserted only when parsing the
+// edited text again shows it closed exactly one block; every edit list is
+// applied and scanned again before it is returned, and withheld unless the
+// tokens and comments are the ones the document had; and text that would
+// grow over the source limit fails with a [SourceTooLargeError] instead of
+// a partial result.
 package analysis

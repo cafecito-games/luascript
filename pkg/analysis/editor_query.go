@@ -56,11 +56,7 @@ func (view *SemanticView) checkCursor(offset int) error {
 // rangeOf converts a span of the view's source, which is always valid for a
 // span taken from its tokens or from a checked cursor.
 func (view *SemanticView) rangeOf(span Span) Range {
-	converted, err := view.snapshot.sourceMap.SpanToRange(span)
-	if err != nil {
-		panic("analysis: span outside its own source: " + err.Error())
-	}
-	return converted
+	return view.snapshot.rangeOf(span)
 }
 
 // markdownEscaper neutralizes the Markdown syntax of text that a document
