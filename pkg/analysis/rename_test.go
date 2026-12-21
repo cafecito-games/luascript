@@ -290,4 +290,19 @@ func TestRenameRejectsADocumentOverTheSourceLimit(t *testing.T) {
 	edit, err = analyze(26).Rename(offset, RenameOptions{URI: "script:/a", NewName: "total"})
 	require.NoError(t, err)
 	assert.Len(t, edit.Changes["script:/a"], 2)
+
+	// A profile that lowers the limit below the syntax ceiling is the one
+	// that counts. The example profile allows 16384 bytes.
+	padded := source + " --" + strings.Repeat("-", 16384-len(source)-3)
+	snapshot, err := ParseSyntax([]byte(padded), SyntaxOptions{MaxSourceBytes: 65536})
+	require.NoError(t, err)
+	view, err := Analyze(snapshot, exampleContext(t), SemanticOptions{})
+	require.NoError(t, err)
+	edit, err = view.Rename(offset, RenameOptions{URI: "script:/a", NewName: "xy"})
+	require.ErrorIs(t, err, ErrRenameRejected)
+	require.ErrorContains(t, err, "the renamed document would be 16386 bytes, over the limit of 16384 bytes")
+	assert.Nil(t, edit)
+	edit, err = view.Rename(offset, RenameOptions{URI: "script:/a", NewName: "y"})
+	require.NoError(t, err)
+	assert.Len(t, edit.Changes["script:/a"], 2)
 }

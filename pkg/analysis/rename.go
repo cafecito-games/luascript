@@ -125,7 +125,8 @@ func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceE
 	}
 
 	occurrences := bindingOccurrences(binding)
-	limit := view.snapshot.options.MaxSourceBytes
+	// The active limit is the lower of the syntax ceiling and the profile's.
+	limit := view.context.profile.MaxSourceBytes(view.snapshot.options.MaxSourceBytes)
 	renamedBytes := len(view.snapshot.source) + len(occurrences)*(len(options.NewName)-len(binding.name))
 	if renamedBytes > limit {
 		return nil, rejectRename("the renamed document would be %d bytes, over the limit of %d bytes", renamedBytes, limit)
