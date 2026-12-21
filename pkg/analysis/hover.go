@@ -142,11 +142,12 @@ func (view *SemanticView) describeFunction(function *Function) (description, boo
 	}
 	described := description{code: []string{"function " + functionCallable(function).label}}
 	for _, entry := range function.entries {
-		described.code = append(described.code, "entry "+entryCallable(entry.Name, entry.Entry).label)
+		if entry.hasContract(view.members.profile.Chunk) {
+			described.code = append(described.code, "entry "+entryCallable(entry.Name, entry.Entry).label)
+		}
 		if !entry.Available {
-			for _, failed := range view.context.FailedConditions(entry.Entry.When) {
-				described.unavailable = append(described.unavailable, failed.String())
-			}
+			failed := view.context.failures(entry.Entry.When, entry.Entry.AnyOf)
+			described.unavailable = append(described.unavailable, failureReason(failed))
 		}
 	}
 	return described, true

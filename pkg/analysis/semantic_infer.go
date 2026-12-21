@@ -192,10 +192,11 @@ func (field *tableField) definedAt(function *Function, offset int) bool {
 // Summaries only ever move from unset to a value to unknown, so the passes
 // reach a fixed point; SemanticOptions bounds them regardless.
 type inference struct {
-	view    *SemanticView
-	profile *Profile
-	catalog *Catalog
-	members *memberTable
+	view          *SemanticView
+	profile       *Profile
+	catalog       *Catalog
+	members       *memberTable
+	moduleEntries []EntryBinding
 
 	steps     int
 	maxSteps  int

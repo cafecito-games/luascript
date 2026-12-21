@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "globals": {
+    "mutate": {"type": {"function": {}}, "effects": ["mutates-player"]},
+    "poses": {"type": "string", "any_of": [
+      {"kind": {"in": ["object", "chest"]}, "level": {"min": 3}},
+      {"kind": {"in": ["shared"]}, "level": {"min": 5}}
+    ]}
+  },
+  "chunk": {
+    "returns": "module",
+    "entry_variants": {
+      "on_used": [
+        {"when": {"kind": {"in": ["item"]}}, "params": [{"name": "ctx", "type": "string"}]},
+        {
+          "when": {"kind": {"in": ["shared"]}, "level": {"min": 4}},
+          "params": [{"name": "ctx", "type": "string"}, {"name": "object", "type": "integer"}],
+          "required": true,
+          "forbid_effects": ["mutates-player"]
+        }
+      ]
+    }
+  }
+}

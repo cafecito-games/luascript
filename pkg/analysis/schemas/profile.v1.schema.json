@@ -66,6 +66,20 @@
               "type": "object",
               "propertyNames": {"$ref": "#/$defs/identifier"},
               "additionalProperties": {"$ref": "#/$defs/entry"}
+            },
+            "entry_variants": {
+              "description": "Each module entry name has disjoint conditional variants. Names must be distinct from entries.",
+              "type": "object",
+              "propertyNames": {"$ref": "#/$defs/identifier"},
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/entry",
+                  "oneOf": [{"required": ["when"]}, {"required": ["any_of"]}],
+                  "properties": {"when": {"minProperties": 1}}
+                }
+              }
             }
           }
         },
@@ -178,6 +192,12 @@
       "propertyNames": {"minLength": 1},
       "additionalProperties": {"$ref": "#/$defs/predicate"}
     },
+    "any_of": {
+      "description": "At least one alternative must match.",
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/when", "minProperties": 1}
+    },
     "effects": {
       "type": "array",
       "uniqueItems": true,
@@ -195,14 +215,17 @@
     },
     "symbol_set": {
       "type": "object",
+      "not": {"required": ["when", "any_of"]},
       "additionalProperties": false,
       "properties": {
         "constants": {"type": "array", "items": {"$ref": "#/$defs/symbol"}},
+        "any_of": {"$ref": "#/$defs/any_of"},
         "when": {"$ref": "#/$defs/when"}
       }
     },
     "field": {
       "type": "object",
+      "not": {"required": ["when", "any_of"]},
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
@@ -210,12 +233,14 @@
         "summary": {"type": "string"},
         "documentation": {"type": "string"},
         "signature": {"type": "string"},
+        "any_of": {"$ref": "#/$defs/any_of"},
         "when": {"$ref": "#/$defs/when"},
         "effects": {"$ref": "#/$defs/effects"}
       }
     },
     "method": {
       "type": "object",
+      "not": {"required": ["when", "any_of"]},
       "additionalProperties": false,
       "properties": {
         "params": {"$ref": "#/$defs/params"},
@@ -223,6 +248,7 @@
         "summary": {"type": "string"},
         "documentation": {"type": "string"},
         "signature": {"type": "string"},
+        "any_of": {"$ref": "#/$defs/any_of"},
         "when": {"$ref": "#/$defs/when"},
         "effects": {"$ref": "#/$defs/effects"}
       }
@@ -245,10 +271,12 @@
     },
     "entry": {
       "type": "object",
+      "not": {"required": ["when", "any_of"]},
       "additionalProperties": false,
       "properties": {
         "params": {"$ref": "#/$defs/params"},
         "returns": {"$ref": "#/$defs/returns"},
+        "any_of": {"$ref": "#/$defs/any_of"},
         "when": {"$ref": "#/$defs/when"},
         "required": {"type": "boolean", "default": false},
         "forbid_effects": {"$ref": "#/$defs/effects"}

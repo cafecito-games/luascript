@@ -195,19 +195,24 @@ func (view *SemanticView) expectedArgument(call *Node, index int) (Expectation, 
 
 func (view *SemanticView) expectedReturn(statement *Node, index int) (Expectation, bool) {
 	function := view.scopeAt(statement.span.Start).function
-	if len(function.entries) == 0 {
-		return Expectation{}, false
-	}
 	var expected Type
-	for position, binding := range function.entries {
+	found := false
+	for _, binding := range function.entries {
+		if !binding.hasContract(view.members.profile.Chunk) {
+			continue
+		}
 		declared := binding.Entry.Returns
 		if index >= len(declared) {
 			return Expectation{}, false
 		}
-		if position > 0 && !sameType(expected, declared[index]) {
+		if found && !sameType(expected, declared[index]) {
 			return Expectation{}, false
 		}
 		expected = declared[index]
+		found = true
+	}
+	if !found {
+		return Expectation{}, false
 	}
 	return Expectation{Kind: ExpectedReturn, Type: cloneType(expected), Node: statement, Index: index}, true
 }

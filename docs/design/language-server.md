@@ -137,6 +137,10 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   Each predicate is either membership in a nonempty homogeneous string, boolean
   or integer list (`in`), or an inclusive integer lower bound (`min`).
   Missing or mistyped active values fail the predicate. Omitted gates always pass.
+  The alternative form `any_of` takes a nonempty list of nonempty condition
+  maps. At least one map must match in full. A declaration cannot specify
+  both forms. For failed alternatives, `unavailable` data identifies each
+  failed predicate by its one-based `alternative` number in list order.
 - An absent chunk imposes no entry contract. For v1 module hooks, bind entries
   on the returned table, including named declarations and assigned function
   literals. Bind parameter types by position even for renamed parameters.
@@ -144,11 +148,19 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   entries, module shape, return arity and types, including definite fallthrough.
   While return syntax is incomplete, provisionally match a unique candidate
   module and avoid guessing between ambiguous tables.
+- A module may also declare `entry_variants`, mapping each hook name to a
+  nonempty array of entries. Each must specify a nonempty `when` or
+  `any_of`. Reject a name also declared in `entries`, more than 64 condition
+  maps per variant list or any two variants that could match the same
+  document. Two condition maps are disjoint if some shared key accepts
+  disjoint values. Only the matching entry supplies a signature, required
+  flag and effect policy. If none matches, a definition is unavailable.
+  Number its alternatives across all variants in declaration order.
 - For a chunk returning a function directly, set `chunk.returns` to
   `"function"` and supply one `chunk.entry` with `params`, `returns` and
   optional `forbid_effects`. As with module signatures, omitted lists are empty.
-  The fields `entries`, `when` and `required` apply only to the module form
-  of the contract. The direct function is always required.
+  The fields `entries`, `entry_variants`, `when`, `any_of` and `required` apply
+  only to the module form of the contract. The direct function is always required.
   Bind its parameters by position when every chunk return identifies the
   same function. An unfinished function literal can identify itself, but a
   missing return never selects a local helper. Check the declared results

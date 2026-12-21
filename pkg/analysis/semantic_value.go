@@ -364,6 +364,7 @@ type Member struct {
 	display       string
 	detail        string
 	gate          When
+	anyOf         AnyOf
 	available     bool
 	effects       []string
 }
@@ -433,10 +434,16 @@ func (member *Member) Detail() string {
 	return member.detail
 }
 
-// When returns a copy of the gate on the declaration. A symbol reports the
+// When returns a copy of the when map, if present. A symbol reports the
 // gate of its set.
 func (member *Member) When() When {
 	return cloneWhen(member.gate)
+}
+
+// AnyOf returns a copy of the alternative gates, if present. A symbol
+// reports the alternatives of its set.
+func (member *Member) AnyOf() AnyOf {
+	return cloneSlice(member.anyOf, cloneWhen)
 }
 
 // Available reports whether the gate passes under the document's active
@@ -506,7 +513,8 @@ func (table *memberTable) global(name string) (*Member, bool) {
 			kind: MemberGlobal, name: name, declared: declared.Type,
 			signature: functionSignature(declared.Type),
 			summary:   declared.Summary, documentation: declared.Documentation, display: declared.Signature,
-			gate: declared.When, available: table.context.Available(declared.When), effects: declared.Effects,
+			gate: declared.When, anyOf: declared.AnyOf, effects: declared.Effects,
+			available: table.context.available(declared.When, declared.AnyOf),
 		}
 	}), true
 }
@@ -521,7 +529,8 @@ func (table *memberTable) field(owner, name string) (*Member, bool) {
 			kind: MemberField, owner: owner, name: name, declared: declared.Type,
 			signature: functionSignature(declared.Type),
 			summary:   declared.Summary, documentation: declared.Documentation, display: declared.Signature,
-			gate: declared.When, available: table.context.Available(declared.When), effects: declared.Effects,
+			gate: declared.When, anyOf: declared.AnyOf, effects: declared.Effects,
+			available: table.context.available(declared.When, declared.AnyOf),
 		}
 	}), true
 }
@@ -536,7 +545,8 @@ func (table *memberTable) method(owner, name string) (*Member, bool) {
 			kind: MemberMethod, owner: owner, name: name,
 			signature: &Signature{Params: declared.Params, Returns: declared.Returns},
 			summary:   declared.Summary, documentation: declared.Documentation, display: declared.Signature,
-			gate: declared.When, available: table.context.Available(declared.When), effects: declared.Effects,
+			gate: declared.When, anyOf: declared.AnyOf, effects: declared.Effects,
+			available: table.context.available(declared.When, declared.AnyOf),
 		}
 	}), true
 }
@@ -557,11 +567,12 @@ func (table *memberTable) contextField(path, name string) (*Member, bool) {
 
 func (table *memberTable) symbol(set string, declared Symbol) *Member {
 	return table.intern("symbol\x00"+set+"\x00"+declared.Name, func() *Member {
-		gate := table.profile.SymbolSets[set].When
+		setDeclaration := table.profile.SymbolSets[set]
 		return &Member{
 			kind: MemberSymbol, owner: set, name: declared.Name, declared: Type{Symbol: set},
 			documentation: declared.Documentation, detail: declared.Detail,
-			gate: gate, available: table.context.Available(gate),
+			gate: setDeclaration.When, anyOf: setDeclaration.AnyOf,
+			available: table.context.available(setDeclaration.When, setDeclaration.AnyOf),
 		}
 	})
 }

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "symbol_sets": {"objects": {}},
+  "types": {"Context": {"methods": {"mutate": {"effects": ["mutates-player"]}}}},
+  "chunk": {
+    "returns": "module",
+    "entries": {
+      "on_open": {"any_of": [
+        {"kind": {"in": ["object", "chest"]}, "level": {"min": 3}},
+        {"kind": {"in": ["shared"]}, "level": {"min": 5}}
+      ]}
+    },
+    "entry_variants": {
+      "on_used": [
+        {
+          "when": {"kind": {"in": ["object"]}, "level": {"min": 2}},
+          "params": [{"name": "ctx", "type": "Context"}, {"name": "object", "type": {"symbol": "objects"}}],
+          "returns": ["boolean"],
+          "required": true
+        },
+        {
+          "when": {"kind": {"in": ["item"]}, "level": {"min": 3}},
+          "params": [{"name": "ctx", "type": "Context"}],
+          "returns": ["integer"]
+        },
+        {
+          "any_of": [{"kind": {"in": ["shared"]}, "level": {"min": 4}}],
+          "params": [{"name": "ctx", "type": "Context"}, {"name": "object", "type": {"symbol": "objects"}}],
+          "returns": ["boolean"],
+          "forbid_effects": ["mutates-player"]
+        }
+      ]
+    }
+  }
+}

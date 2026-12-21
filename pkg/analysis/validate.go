@@ -80,7 +80,7 @@ func (validated *ValidatedProfile) SymbolSet(name string) (SymbolSet, bool) {
 	if !ok {
 		return SymbolSet{}, false
 	}
-	return SymbolSet{Constants: slices.Clone(set.Constants), When: cloneWhen(set.When)}, true
+	return cloneSymbolSet(set), true
 }
 
 // GlobalNames returns the declared host global names in sorted order.
@@ -125,7 +125,15 @@ func (validated *ValidatedProfile) EntryNames() []string {
 	if validated.profile.Chunk == nil {
 		return nil
 	}
-	return sortedNames(validated.profile.Chunk.Entries)
+	chunk := validated.profile.Chunk
+	names := sortedNames(chunk.Entries)
+	if len(chunk.EntryVariants) != 0 {
+		for name := range chunk.EntryVariants {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+	}
+	return names
 }
 
 // ResolveFieldPath follows dot fields from the named root type and returns the
@@ -205,7 +213,7 @@ func (validation *validator) run(live *Catalog) (*Catalog, error) {
 		if err := validation.symbols(set.Constants, memberPath(path, "constants"), nil); err != nil {
 			return nil, err
 		}
-		if err := validation.when(set.When, path); err != nil {
+		if err := validation.gate(set.When, set.AnyOf, path); err != nil {
 			return nil, err
 		}
 	}
@@ -316,7 +324,7 @@ func (validation *validator) typeDefinition(definition TypeDefinition, path stri
 		if err := validation.signature(method.Params, method.Returns, methodPath, 0); err != nil {
 			return err
 		}
-		if err := validation.when(method.When, methodPath); err != nil {
+		if err := validation.gate(method.When, method.AnyOf, methodPath); err != nil {
 			return err
 		}
 		if err := validation.tags(method.Effects, memberPath(methodPath, "effects")); err != nil {
@@ -330,7 +338,7 @@ func (validation *validator) member(field Field, path string) error {
 	if err := validation.typeExpression(field.Type, memberPath(path, "type"), 0); err != nil {
 		return err
 	}
-	if err := validation.when(field.When, path); err != nil {
+	if err := validation.gate(field.When, field.AnyOf, path); err != nil {
 		return err
 	}
 	return validation.tags(field.Effects, memberPath(path, "effects"))
@@ -348,6 +356,9 @@ func (chunk Chunk) validateShape(path string) error {
 	case ChunkReturnsFunction:
 		if chunk.Entries != nil {
 			return fail("entries", "a function declares a single entry")
+		}
+		if chunk.EntryVariants != nil {
+			return fail("entry_variants", "a function declares a single entry")
 		}
 		if chunk.Entry == nil {
 			return fail("entry", "a function requires an entry")
@@ -367,6 +378,9 @@ func (validation *validator) chunk(chunk Chunk, path string) error {
 		if entry.When != nil {
 			return validation.fail(memberPath(entryPath, "when"), "only module entries may be conditional")
 		}
+		if entry.AnyOf != nil {
+			return validation.fail(memberPath(entryPath, "any_of"), "only module entries may be conditional")
+		}
 		if entry.Required {
 			return validation.fail(memberPath(entryPath, "required"), "only module entries may specify required")
 		}
@@ -382,6 +396,19 @@ func (validation *validator) chunk(chunk Chunk, path string) error {
 			return err
 		}
 	}
+	variantsPath := memberPath(path, "entry_variants")
+	for _, name := range sortedNames(chunk.EntryVariants) {
+		location := memberPath(variantsPath, name)
+		if err := validation.identifier(name, location, "entry"); err != nil {
+			return err
+		}
+		if _, exists := chunk.Entries[name]; exists {
+			return validation.fail(location, "name already declared in entries")
+		}
+		if err := validation.variants(chunk.EntryVariants[name], location); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -389,7 +416,7 @@ func (validation *validator) entry(entry Entry, path string) error {
 	if err := validation.signature(entry.Params, entry.Returns, path, 0); err != nil {
 		return err
 	}
-	if err := validation.when(entry.When, path); err != nil {
+	if err := validation.gate(entry.When, entry.AnyOf, path); err != nil {
 		return err
 	}
 	return validation.tags(entry.ForbidEffects, memberPath(path, "forbid_effects"))

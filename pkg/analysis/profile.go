@@ -63,6 +63,7 @@ func (sandbox ProfileSandbox) IsZero() bool { return len(sandbox.Exclude) == 0 }
 type SymbolSet struct {
 	Constants []Symbol `json:"constants,omitempty"`
 	When      When     `json:"when,omitempty"`
+	AnyOf     AnyOf    `json:"any_of,omitempty"`
 }
 
 // Symbol is one member of a symbol set.
@@ -84,6 +85,7 @@ type Global struct {
 	// Signature overrides the display text otherwise derived from Type.
 	Signature string `json:"signature,omitempty"`
 	When      When   `json:"when,omitempty"`
+	AnyOf     AnyOf  `json:"any_of,omitempty"`
 	// Effects tags a function-valued global with the effects of calling it.
 	Effects []string `json:"effects,omitempty"`
 }
@@ -105,6 +107,7 @@ type Field struct {
 	Documentation string   `json:"documentation,omitempty"`
 	Signature     string   `json:"signature,omitempty"`
 	When          When     `json:"when,omitempty"`
+	AnyOf         AnyOf    `json:"any_of,omitempty"`
 	Effects       []string `json:"effects,omitempty"`
 }
 
@@ -117,6 +120,7 @@ type Method struct {
 	Documentation string      `json:"documentation,omitempty"`
 	Signature     string      `json:"signature,omitempty"`
 	When          When        `json:"when,omitempty"`
+	AnyOf         AnyOf       `json:"any_of,omitempty"`
 	Effects       []string    `json:"effects,omitempty"`
 }
 
@@ -136,6 +140,9 @@ type Chunk struct {
 	Returns string `json:"returns"`
 	// Entries is only for a module.
 	Entries map[string]Entry `json:"entries,omitempty"`
+	// EntryVariants declares disjoint alternatives for a module entry.
+	// A name can occur in only one of Entries and EntryVariants.
+	EntryVariants map[string][]Entry `json:"entry_variants,omitempty"`
 	// Entry is required for a directly returned function. Only Params,
 	// Returns and ForbidEffects apply.
 	Entry *Entry `json:"entry,omitempty"`
@@ -147,6 +154,7 @@ type Entry struct {
 	Params  []Parameter `json:"params"`
 	Returns []Type      `json:"returns"`
 	When    When        `json:"when,omitempty"`
+	AnyOf   AnyOf       `json:"any_of,omitempty"`
 	// Required reports a missing entry when it is available. Entries are
 	// optional by default.
 	Required bool `json:"required,omitempty"`
@@ -220,14 +228,9 @@ const profileDocument = "profile"
 func cloneProfile(profile Profile) Profile {
 	clone := profile
 	clone.Sandbox.Exclude = slices.Clone(profile.Sandbox.Exclude)
-	clone.SymbolSets = cloneMap(profile.SymbolSets, func(set SymbolSet) SymbolSet {
-		return SymbolSet{Constants: slices.Clone(set.Constants), When: cloneWhen(set.When)}
-	})
+	clone.SymbolSets = cloneMap(profile.SymbolSets, cloneSymbolSet)
 	clone.Globals = cloneMap(profile.Globals, func(global Global) Global {
-		global.Type = cloneType(global.Type)
-		global.When = cloneWhen(global.When)
-		global.Effects = slices.Clone(global.Effects)
-		return global
+		return Global(cloneField(Field(global)))
 	})
 	clone.Types = cloneMap(profile.Types, cloneTypeDefinition)
 	if profile.Chunk != nil {
@@ -235,6 +238,13 @@ func cloneProfile(profile Profile) Profile {
 		clone.Chunk = &chunk
 	}
 	return clone
+}
+
+func cloneSymbolSet(set SymbolSet) SymbolSet {
+	set.Constants = slices.Clone(set.Constants)
+	set.When = cloneWhen(set.When)
+	set.AnyOf = cloneSlice(set.AnyOf, cloneWhen)
+	return set
 }
 
 func cloneTypeDefinition(definition TypeDefinition) TypeDefinition {
@@ -247,6 +257,7 @@ func cloneTypeDefinition(definition TypeDefinition) TypeDefinition {
 func cloneField(field Field) Field {
 	field.Type = cloneType(field.Type)
 	field.When = cloneWhen(field.When)
+	field.AnyOf = cloneSlice(field.AnyOf, cloneWhen)
 	field.Effects = slices.Clone(field.Effects)
 	return field
 }
@@ -255,12 +266,16 @@ func cloneMethod(method Method) Method {
 	method.Params = cloneParameters(method.Params)
 	method.Returns = cloneTypes(method.Returns)
 	method.When = cloneWhen(method.When)
+	method.AnyOf = cloneSlice(method.AnyOf, cloneWhen)
 	method.Effects = slices.Clone(method.Effects)
 	return method
 }
 
 func cloneChunk(chunk Chunk) Chunk {
 	chunk.Entries = cloneMap(chunk.Entries, cloneEntry)
+	chunk.EntryVariants = cloneMap(chunk.EntryVariants, func(entries []Entry) []Entry {
+		return cloneSlice(entries, cloneEntry)
+	})
 	if chunk.Entry != nil {
 		entry := cloneEntry(*chunk.Entry)
 		chunk.Entry = &entry
@@ -272,8 +287,17 @@ func cloneEntry(entry Entry) Entry {
 	entry.Params = cloneParameters(entry.Params)
 	entry.Returns = cloneTypes(entry.Returns)
 	entry.When = cloneWhen(entry.When)
+	entry.AnyOf = cloneSlice(entry.AnyOf, cloneWhen)
 	entry.ForbidEffects = slices.Clone(entry.ForbidEffects)
 	return entry
+}
+
+func cloneSlice[V any](values []V, cloneValue func(V) V) []V {
+	clone := slices.Clone(values)
+	for i, v := range values {
+		clone[i] = cloneValue(v)
+	}
+	return clone
 }
 
 func cloneMap[V any](values map[string]V, cloneValue func(V) V) map[string]V {
@@ -347,7 +371,7 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 
 	if node, ok := members["chunk"]; ok {
 		path := memberPath(rootPath, "chunk")
-		fields, err := reader.object(node, path, "returns", "entries", "entry")
+		fields, err := reader.object(node, path, "returns", "entries", "entry", "entry_variants")
 		if err != nil {
 			return Profile{}, err
 		}
@@ -356,6 +380,9 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 			return Profile{}, err
 		}
 		if chunk.Entries, err = decodeMap(reader, fields, path, "entries", reader.entry); err != nil {
+			return Profile{}, err
+		}
+		if chunk.EntryVariants, err = decodeMap(reader, fields, path, "entry_variants", reader.entryVariants); err != nil {
 			return Profile{}, err
 		}
 		if node, ok := fields["entry"]; ok {
@@ -400,8 +427,27 @@ func decodeMap[V any](reader decoder, members map[string]*jsonNode, parent, key 
 	return values, nil
 }
 
+func decodeList[V any](reader decoder, node *jsonNode, path string, decodeValue func(*jsonNode, string) (V, error)) ([]V, error) {
+	if err := reader.expect(node, path, jsonArray); err != nil {
+		return nil, err
+	}
+	values := make([]V, len(node.elements))
+	for index, element := range node.elements {
+		value, err := decodeValue(element, elementPath(path, index))
+		if err != nil {
+			return nil, err
+		}
+		values[index] = value
+	}
+	return values, nil
+}
+
+func (reader decoder) entryVariants(node *jsonNode, path string) ([]Entry, error) {
+	return decodeList(reader, node, path, reader.entry)
+}
+
 func (reader decoder) symbolSet(node *jsonNode, path string) (SymbolSet, error) {
-	members, err := reader.object(node, path, "constants", "when")
+	members, err := reader.object(node, path, "constants", "when", "any_of")
 	if err != nil {
 		return SymbolSet{}, err
 	}
@@ -411,7 +457,7 @@ func (reader decoder) symbolSet(node *jsonNode, path string) (SymbolSet, error) 
 			return SymbolSet{}, err
 		}
 	}
-	if set.When, err = reader.when(members, path); err != nil {
+	if set.When, set.AnyOf, err = reader.gate(members, path); err != nil {
 		return SymbolSet{}, err
 	}
 	return set, nil
@@ -449,10 +495,11 @@ type memberDetails struct {
 	documentation string
 	signature     string
 	when          When
+	anyOf         AnyOf
 	effects       []string
 }
 
-var memberDetailKeys = []string{"summary", "documentation", "signature", "when", "effects"}
+var memberDetailKeys = []string{"summary", "documentation", "signature", "when", "any_of", "effects"}
 
 func (reader decoder) memberDetails(members map[string]*jsonNode, path string) (memberDetails, error) {
 	var details memberDetails
@@ -466,7 +513,7 @@ func (reader decoder) memberDetails(members map[string]*jsonNode, path string) (
 	if details.signature, err = reader.optionalText(members, path, "signature"); err != nil {
 		return memberDetails{}, err
 	}
-	if details.when, err = reader.when(members, path); err != nil {
+	if details.when, details.anyOf, err = reader.gate(members, path); err != nil {
 		return memberDetails{}, err
 	}
 	if details.effects, err = reader.optionalTextList(members, path, "effects"); err != nil {
@@ -494,6 +541,7 @@ func (reader decoder) field(node *jsonNode, path string) (Field, error) {
 		Documentation: details.documentation,
 		Signature:     details.signature,
 		When:          details.when,
+		AnyOf:         details.anyOf,
 		Effects:       details.effects,
 	}, nil
 }
@@ -541,12 +589,13 @@ func (reader decoder) method(node *jsonNode, path string) (Method, error) {
 		Documentation: details.documentation,
 		Signature:     details.signature,
 		When:          details.when,
+		AnyOf:         details.anyOf,
 		Effects:       details.effects,
 	}, nil
 }
 
 func (reader decoder) entry(node *jsonNode, path string) (Entry, error) {
-	members, err := reader.object(node, path, "params", "returns", "when", "required", "forbid_effects")
+	members, err := reader.object(node, path, "params", "returns", "when", "any_of", "required", "forbid_effects")
 	if err != nil {
 		return Entry{}, err
 	}
@@ -559,7 +608,7 @@ func (reader decoder) entryFields(members map[string]*jsonNode, path string) (En
 		return Entry{}, err
 	}
 	entry := Entry{Params: signature.Params, Returns: signature.Returns}
-	if entry.When, err = reader.when(members, path); err != nil {
+	if entry.When, entry.AnyOf, err = reader.gate(members, path); err != nil {
 		return Entry{}, err
 	}
 	if entry.Required, err = reader.optionalBoolean(members, path, "required"); err != nil {
