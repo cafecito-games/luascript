@@ -191,6 +191,7 @@ func (view *SemanticView) infer() {
 		resultCells:      make(map[*Function]results),
 		seeds:            make(map[*Binding]Value),
 		escapedFunctions: make(map[*Function]bool),
+		fieldReads:       make(map[*Function]map[*tableField]struct{}),
 		tables:           make(map[*Node]*Table),
 	}
 	settled := false

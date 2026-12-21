@@ -89,6 +89,10 @@ type tableField struct {
 	effective   []int
 	values      []Value
 	conditional bool
+	// early records that a function reading the field can run before the
+	// field is set, so only the defining function's own later reads are
+	// known.
+	early bool
 }
 
 // Table is a table built by one constructor in the document. A constructor
@@ -192,7 +196,11 @@ type inference struct {
 	resultCells      map[*Function]results
 	seeds            map[*Binding]Value
 	escapedFunctions map[*Function]bool
-	tables           map[*Node]*Table
+	// fieldReads holds, per function, the table fields it or anything it
+	// calls reads, which is what a call ahead of a field's definition
+	// would see unset.
+	fieldReads map[*Function]map[*tableField]struct{}
+	tables     map[*Node]*Table
 	// tableOrder lists the tables in the order their constructors were
 	// first evaluated, which is fixed for a given source.
 	tableOrder []*Table
@@ -251,6 +259,10 @@ func (state *inference) escape(value Value) {
 			}
 			state.escapedFunctions[current.function] = true
 			state.changed = true
+			// Code out of sight can call the function at any time.
+			for _, field := range state.sortedReads(current.function) {
+				pending = state.markEarly(field, pending)
+			}
 			pending = append(pending, state.resultCells[current.function].values...)
 		case ValueTable:
 			if current.table.escaped {
@@ -260,6 +272,62 @@ func (state *inference) escape(value Value) {
 			state.changed = true
 			for _, name := range sortedNames(current.table.fields) {
 				pending = append(pending, current.table.fields[name].values...)
+			}
+		}
+	}
+}
+
+// sortedReads returns the fields a function reads in a fixed order.
+func (state *inference) sortedReads(function *Function) []*tableField {
+	fields := slices.Collect(maps.Keys(state.fieldReads[function]))
+	slices.SortFunc(fields, func(left, right *tableField) int {
+		return left.definitions[0].span.Start - right.definitions[0].span.Start
+	})
+	return fields
+}
+
+// markEarly records that a reader of field can run before its definition.
+// Readers then see unknown, so what the field holds joins pending to
+// escape.
+func (state *inference) markEarly(field *tableField, pending []Value) []Value {
+	if field.early {
+		return pending
+	}
+	field.early = true
+	state.changed = true
+	return append(pending, field.values...)
+}
+
+// recordRead notes that function reads field, directly or through a call.
+func (state *inference) recordRead(function *Function, field *tableField) {
+	reads := state.fieldReads[function]
+	if reads == nil {
+		reads = make(map[*tableField]struct{})
+		state.fieldReads[function] = reads
+	}
+	if _, known := reads[field]; known {
+		return
+	}
+	reads[field] = struct{}{}
+	state.changed = true
+	if state.escapedFunctions[function] {
+		for _, value := range state.markEarly(field, nil) {
+			state.escape(value)
+		}
+	}
+}
+
+// recordCall notes that the current function calls callee at call. The
+// caller reads whatever the callee reads, and a field the caller itself
+// defines only after the call is read early.
+func (state *inference) recordCall(callee *Function, call *Node) {
+	reads := state.fieldReads[callee]
+	state.step(len(reads))
+	for _, field := range state.sortedReads(callee) {
+		state.recordRead(state.function, field)
+		if field.definers[0] == state.function && call.span.Start < field.effective[0] {
+			for _, value := range state.markEarly(field, nil) {
+				state.escape(value)
 			}
 		}
 	}
@@ -655,13 +723,21 @@ func (state *inference) returnStatement(statement *Node) {
 
 func (state *inference) assignment(statement *Node) {
 	list := state.evaluateList(statement, RoleValue)
-	position := 0
+	// Lua evaluates every target before it stores anything, then stores
+	// from the last target to the first, so a name assigned twice keeps
+	// the value of its first position.
+	var targets []*Node
 	for _, target := range statement.children {
 		if target.role != RoleTarget {
 			continue
 		}
-		value := list.at(position)
-		position++
+		if target.kind != NodeNameExpression {
+			state.evaluate(target)
+		}
+		targets = append(targets, target)
+	}
+	for position := len(targets) - 1; position >= 0; position-- {
+		target, value := targets[position], list.at(position)
 		switch target.kind {
 		case NodeNameExpression:
 			state.values[target] = value
@@ -672,10 +748,8 @@ func (state *inference) assignment(statement *Node) {
 				state.escape(value)
 			}
 		case NodeMemberExpression, NodeIndexExpression:
-			state.evaluate(target)
 			state.defineThrough(target, value)
 		default:
-			state.evaluate(target)
 			state.escape(value)
 		}
 	}
@@ -783,9 +857,15 @@ func (state *inference) readField(table *Table, name string, reader *Node) Value
 	if !table.settled(field) {
 		return unknownValue
 	}
+	state.recordRead(state.function, field)
 	// In the function that defines the field, a read ahead of the
-	// definition runs before it.
-	if field.definers[0] == state.function && reader.span.Start < field.effective[0] {
+	// definition runs before it. Any other function is known to read the
+	// definition only while no call can reach it sooner.
+	if field.definers[0] == state.function {
+		if reader.span.Start < field.effective[0] {
+			return unknownValue
+		}
+	} else if field.early {
 		return unknownValue
 	}
 	return field.values[0]
@@ -1243,7 +1323,7 @@ func (state *inference) call(node *Node) Value {
 	if list := presentChild(node, RoleArguments); list != nil {
 		arguments = state.evaluatedList(list, RoleArgument)
 	}
-	record.results = state.apply(record, arguments)
+	record.results = state.apply(record, arguments, node)
 	state.calls[node] = record
 	state.expanded[node] = record.results
 	return record.results.at(0)
@@ -1291,7 +1371,7 @@ func (state *inference) typedResults(declared []Type) results {
 
 // apply resolves what a call invokes, feeds its arguments to the callee
 // when that is a document function, and returns the call's results.
-func (state *inference) apply(record *callRecord, arguments results) results {
+func (state *inference) apply(record *callRecord, arguments results, call *Node) results {
 	callee := record.callee
 	switch callee.kind {
 	case valueUnset:
@@ -1299,6 +1379,7 @@ func (state *inference) apply(record *callRecord, arguments results) results {
 	case ValueFunction:
 		function := callee.function
 		record.function = function
+		state.recordCall(function, call)
 		offset := 0
 		if record.method {
 			offset = 1

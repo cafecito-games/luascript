@@ -665,6 +665,69 @@ return npc`)
 	assert.False(t, wrapped.Value.Known(), "a field does not define itself")
 }
 
+func TestComputedWritesUnbindEntries(t *testing.T) {
+	view, _ := analyzeSource(t, exampleContext(t), `
+local npc = {}
+function npc.on_notice(ctx) local seen = ctx end
+local key = "on_notice"
+npc[key] = false
+return npc`)
+	module := view.Module()
+	assert.Equal(t, ModuleResolved, module.Status)
+	assert.Equal(t, EntryUnknown, module.Entries[0].Status)
+	assert.Nil(t, module.Entries[0].Function)
+	assert.Len(t, module.Entries[0].Definitions, 1)
+	assert.Equal(t, EntryUnknown, module.Entries[1].Status, "a computed write may have defined the entry")
+	assert.False(t, view.BindingValue(view.BindingOf(findName(t, view, "seen"))).Known())
+}
+
+func TestMultipleAssignmentStoresRightToLeft(t *testing.T) {
+	view, _ := analyzeSource(t, exampleContext(t), `
+local npc = {}
+local other = {}
+function npc.on_notice(ctx)
+	local x
+	x, x = ctx.player.bag, ctx.player
+	local result = x
+	local holder = npc
+	holder, holder.field = other, ctx.player
+end
+return npc`)
+	assert.Equal(t, "Bag", view.BindingValue(view.BindingOf(findName(t, view, "result"))).String(),
+		"a name assigned twice keeps the value of its first position")
+	_, onModule := view.Module().Table.Field("field")
+	assert.True(t, onModule, "a target's receiver is evaluated before any store")
+}
+
+func TestHelperCalledBeforeFieldDefinitionReadsNothingKnown(t *testing.T) {
+	view, _ := analyzeSource(t, exampleContext(t), `
+local npc = {}
+local settings = {}
+local function page() return settings.page end
+local function indirect() return page() end
+local function title() return settings.title end
+local before = indirect()
+settings.page = pages.thanks
+settings.title = pages.thanks
+local after = title()
+local registered = {}
+local function listed() return registered.page end
+pcall(listed)
+registered.page = pages.thanks
+function npc.on_option_chosen(ctx, option)
+	return title()
+end
+return npc`)
+	value := func(name string) Value {
+		return view.BindingValue(view.BindingOf(findName(t, view, name)))
+	}
+	assert.False(t, value("before").Known(), "the call runs while the field is still unset")
+	assert.Equal(t, `symbol("pages").thanks`, value("after").String())
+	results, _ := value("listed").Function().Results()
+	require.Len(t, results, 1)
+	assert.False(t, results[0].Known(), "an escaped function can run at any time")
+}
+
 func TestRecursiveHelpersTerminateAndConverge(t *testing.T) {
 	view, _ := analyzeSource(t, exampleContext(t), `
 local npc = {}

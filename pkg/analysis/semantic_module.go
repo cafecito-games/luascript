@@ -55,7 +55,9 @@ const (
 	// cannot identify, or the module accepts fields it cannot see.
 	EntryUnknown EntryStatus = iota
 	// EntryBound means exactly one unconditional definition gives the entry
-	// a document function.
+	// a document function and the module is never written through a
+	// computed key. The profile's contract is taken to hold even when the
+	// module is also passed to code the analysis cannot see.
 	EntryBound
 	// EntryMissing means the module defines no field of that name.
 	EntryMissing
@@ -258,14 +260,18 @@ func (state *inference) bindEntry(table *Table, name string) EntryBinding {
 		Available: state.view.context.Available(declared.When),
 	}
 	field := table.fields[name]
-	if field == nil {
-		binding.Status = EntryMissing
-		if table.dynamic {
-			binding.Status = EntryUnknown
-		}
+	if field != nil {
+		binding.Definitions = field.definitions
+	}
+	// A write through a computed key can have set or replaced any field.
+	if table.dynamic {
+		binding.Status = EntryUnknown
 		return binding
 	}
-	binding.Definitions = field.definitions
+	if field == nil {
+		binding.Status = EntryMissing
+		return binding
+	}
 	if len(field.definitions) != 1 || field.conditional {
 		binding.Status = EntryAmbiguous
 		return binding
