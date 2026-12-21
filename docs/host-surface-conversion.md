@@ -88,14 +88,17 @@ A `SurfaceHandle.HandleType` is read for its name and method names only. Its
 callbacks are never invoked. The conversion fails when:
 
 - `Name` is set and differs from the live type's name;
-- `Methods` names a method the live type does not register;
+- `Methods` or `Functions` names a member the live type does not register as
+  a method;
 - the live type registers a method that neither `Methods` nor `Functions`
   declares. The LuaLS renderer gives such a method an untyped signature, which
   a profile cannot express, so it is rejected rather than dropped.
 
 `Index`, `IndexInt`, `Len`, and `Iterate` callbacks are not visible to the
-conversion. Fields they serve appear in the profile only when `Fields`
-declares them.
+conversion. Data fields they serve appear in the profile only when `Fields`
+declares them, and a function-valued member served only by `Index` cannot be
+verified, so declare it in a profile directly. A defect in a name the live
+type supplies is reported at `handle_type`.
 
 ## Errors
 

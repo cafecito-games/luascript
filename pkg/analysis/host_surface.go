@@ -170,6 +170,11 @@ func (conversion *surfaceConversion) handleName(handle luascript.SurfaceHandle, 
 		if name != "" && name != liveName {
 			return "", conversion.fail(namePath, "handle name "+strconv.Quote(name)+" does not match the live handle type "+strconv.Quote(liveName))
 		}
+		if name == "" {
+			// The live type supplies the name, so a defect in it is the live
+			// type's rather than that of the field the host left empty.
+			namePath = memberPath(path, "handle_type")
+		}
 		name = liveName
 	}
 	if name == "" {
@@ -300,6 +305,11 @@ func (conversion *surfaceConversion) handle(handle luascript.SurfaceHandle, name
 		}
 		if err := conversion.fieldName(function.Name, functionPath, definition); err != nil {
 			return TypeDefinition{}, err
+		}
+		// A dot function the live type does not register could only come from
+		// an index callback, which is not visible here and so cannot be verified.
+		if handle.HandleType != nil && !slices.Contains(liveMethods, function.Name) {
+			return TypeDefinition{}, conversion.fail(memberPath(functionPath, "name"), strconv.Quote(function.Name)+" is not a method of the live handle type "+strconv.Quote(name))
 		}
 		functions[function.Name] = struct{}{}
 		signature, err := conversion.signature(function, functionPath, false)

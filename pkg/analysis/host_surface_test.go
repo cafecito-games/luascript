@@ -738,6 +738,42 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 			reason: `"clear" is not a method of the live handle type "Bag"`,
 		},
 		{
+			name: "dot function absent from the live handle type",
+			mutate: func(surface *luascript.HostSurface) {
+				surface.Handles[2].HandleType = liveHandleType(t, "Bag", "take", "clear")
+				surface.Handles[2].Functions = []luascript.SurfaceFunction{{Name: "drop"}}
+			},
+			path:   "$.handles[2].functions[0].name",
+			reason: `"drop" is not a method of the live handle type "Bag"`,
+		},
+		{
+			name: "invalid name supplied by the live handle type",
+			mutate: func(surface *luascript.HostSurface) {
+				surface.Handles[2].Name = ""
+				surface.Handles[2].HandleType = liveHandleType(t, "game.Bag", "take", "clear")
+			},
+			path:   "$.handles[2].handle_type",
+			reason: `type name "game.Bag" is not a Lua identifier`,
+		},
+		{
+			name: "primitive name supplied by the live handle type",
+			mutate: func(surface *luascript.HostSurface) {
+				surface.Handles[2].Name = ""
+				surface.Handles[2].HandleType = liveHandleType(t, "string", "take", "clear")
+			},
+			path:   "$.handles[2].handle_type",
+			reason: `type name conflicts with the primitive type "string"`,
+		},
+		{
+			name: "zero live handle type",
+			mutate: func(surface *luascript.HostSurface) {
+				surface.Handles[2].Name = ""
+				surface.Handles[2].HandleType = new(luascript.HandleType)
+			},
+			path:   "$.handles[2].handle_type",
+			reason: "a handle must be named to become a profile type",
+		},
+		{
 			name: "handle name contradicting the live handle type",
 			mutate: func(surface *luascript.HostSurface) {
 				surface.Handles[2].HandleType = liveHandleType(t, "Satchel", "take", "clear")
