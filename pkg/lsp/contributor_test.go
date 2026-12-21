@@ -955,7 +955,7 @@ func TestCodeActionRequestsAreValidatedAndFiltered(t *testing.T) {
 	// still got what the client sent.
 	later := second.Load().(lsp.CodeActionRequest)
 	require.Len(t, request.Diagnostics, 1, "only a diagnostic this server can have published is passed on")
-	assert.Equal(t, json.RawMessage(`{"name":"xyz"}`), request.Diagnostics[0].Data)
+	assert.JSONEq(t, `{"name":"xyz"}`, string(request.Diagnostics[0].Data.(json.RawMessage)))
 	require.Len(t, later.Diagnostics, 1)
 	assert.Equal(t, analysis.Diagnostic{
 		Range:    analysis.Range{Start: analysis.Position{Character: 6}, End: analysis.Position{Character: 9}},
