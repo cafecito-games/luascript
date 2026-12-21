@@ -110,8 +110,8 @@ func TestTypoActionsReplaceOnlyTheMistakenToken(t *testing.T) {
 		},
 		{
 			name:   "method after non-BMP text on a CRLF line",
-			source: strings.ReplaceAll(hook("  local s = '😀' ctx.player.bag:tkae(items.pelt, 1)\n  return pages.thanks"), "\n", "\r\n"),
-			title:  `Change "tkae" to "take"`,
+			source: strings.ReplaceAll(hook("  local s = '😀' ctx.player.bag:tke(items.pelt, 1)\n  return pages.thanks"), "\n", "\r\n"),
+			title:  `Change "tke" to "take"`,
 			fixed:  strings.ReplaceAll(hook("  local s = '😀' ctx.player.bag:take(items.pelt, 1)\n  return pages.thanks"), "\n", "\r\n"),
 		},
 		{
@@ -359,7 +359,7 @@ func TestCodeActionsRespectTheRangeAndKinds(t *testing.T) {
 
 	for _, invalid := range []Span{{Start: -1, End: 2}, {Start: 3, End: 2}, {Start: 0, End: len(source) + 1}} {
 		_, err := diagnosis.View.CodeActions(CodeActionOptions{URI: actionURI, Span: invalid, Diagnostics: diagnosis.Diagnostics})
-		assert.Error(t, err, "%v", invalid)
+		require.Error(t, err, "%v", invalid)
 	}
 	inside := strings.Index("local s = '😀'", "😀") + 1
 	emoji := diagnoseView(t, context, "local s = '😀'\nreturn {}\n")

@@ -1,0 +1,47 @@
+[
+  {
+    "title": "Define entry \"on_option_chosen\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 7
+          },
+          "end": {
+            "line": 3,
+            "character": 10
+          }
+        },
+        "severity": 1,
+        "code": "missing-entry",
+        "source": "luascript",
+        "message": "the module does not define the required entry \"on_option_chosen\"",
+        "data": {
+          "entry": "on_option_chosen"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/code-action-missing-entry": [
+          {
+            "range": {
+              "start": {
+                "line": 3,
+                "character": 0
+              },
+              "end": {
+                "line": 3,
+                "character": 0
+              }
+            },
+            "newText": "function npc.on_option_chosen(ctx, option)\n\t\nend\n"
+          }
+        ]
+      }
+    }
+  }
+]

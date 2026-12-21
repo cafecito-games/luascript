@@ -1,0 +1,92 @@
+[
+  {
+    "title": "Define entry \"on_notice\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 9
+          },
+          "end": {
+            "line": 2,
+            "character": 14
+          }
+        },
+        "severity": 1,
+        "code": "missing-entry",
+        "source": "luascript",
+        "message": "the module does not define the required entry \"on_notice\"",
+        "data": {
+          "entry": "on_notice"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/code-action-missing-entries-after-emoji-crlf": [
+          {
+            "range": {
+              "start": {
+                "line": 2,
+                "character": 2
+              },
+              "end": {
+                "line": 2,
+                "character": 2
+              }
+            },
+            "newText": "function hooks.on_notice(ctx)\r\n  \t\r\n  end\r\n  "
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "Define entry \"on_option_chosen\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 9
+          },
+          "end": {
+            "line": 2,
+            "character": 14
+          }
+        },
+        "severity": 1,
+        "code": "missing-entry",
+        "source": "luascript",
+        "message": "the module does not define the required entry \"on_option_chosen\"",
+        "data": {
+          "entry": "on_option_chosen"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/code-action-missing-entries-after-emoji-crlf": [
+          {
+            "range": {
+              "start": {
+                "line": 2,
+                "character": 2
+              },
+              "end": {
+                "line": 2,
+                "character": 2
+              }
+            },
+            "newText": "function hooks.on_option_chosen(ctx, option)\r\n  \t\r\n  end\r\n  "
+          }
+        ]
+      }
+    }
+  }
+]
