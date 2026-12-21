@@ -1,0 +1,16 @@
+{
+  "contents": {
+    "kind": "markdown",
+    "value": "```lua\nTarget.ref: string\n```\n\nThe target's reference."
+  },
+  "range": {
+    "start": {
+      "line": 5,
+      "character": 30
+    },
+    "end": {
+      "line": 5,
+      "character": 33
+    }
+  }
+}

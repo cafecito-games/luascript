@@ -16,8 +16,8 @@ const (
 	// is never evidence that an operation is safe or that a member is absent.
 	ValueUnknown ValueKind = iota
 	// ValueTyped is a value of a profile type: a primitive, a declared object
-	// type, a symbol set namespace, a symbol, an optional, a union or a
-	// function signature.
+	// type, a symbol set namespace, a symbol, an optional, a union, a
+	// list or a function signature.
 	ValueTyped
 	// ValueBuiltin is a sandbox global or library member from the catalog.
 	ValueBuiltin
@@ -195,6 +195,8 @@ func sameType(left, right Type) bool {
 		return left.Set == right.Set
 	case TypeKindSymbol:
 		return left.Symbol == right.Symbol
+	case TypeKindList:
+		return sameType(*left.List, *right.List)
 	default:
 		return left.String() == right.String()
 	}

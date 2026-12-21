@@ -61,5 +61,5 @@ func ExampleProfileFromHostSurface() {
 
 	// Output:
 	// Bag function(item: string, count?: integer) -> (optional(integer))
-	// host surface: $.handles[1].methods[0].returns[0].type: type "list<integer>": a list has no version 1 counterpart
+	// host surface: $.handles[1].methods[0].returns[0].type: type "list<integer>": host surface lists are unsupported by conversion; declare the list in the profile
 }

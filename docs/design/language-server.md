@@ -123,7 +123,7 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   named objects, or single-key objects. `{"set":"items"}` is a namespace and
   `{"symbol":"items"}` is an opaque member, distinct from strings and other sets.
   Support `{"optional":"Player"}` for a nullable value,
-  `{"union":["integer","string"]}` and
+  `{"union":["integer","string"]}`, `{"list":"Player"}` and
   `{"function":{"params":[],"returns":["boolean"]}}`. Unions have at least two
   distinct alternatives. Integers are assignable to number.
 - Globals and dot fields have a type. Colon methods implicitly receive self.
@@ -144,6 +144,32 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   entries, module shape, return arity and types, including definite fallthrough.
   While return syntax is incomplete, provisionally match a unique candidate
   module and avoid guessing between ambiguous tables.
+
+### Lists of host values
+
+Use `{"list":"Target"}` or `analysis.ListType(analysis.NamedType("Target"))`
+in a field, parameter, or result type. The element type can itself be a list
+or any other declared type expression. Lists use one-based integer keys and
+may be empty. Applying `#` to a known list yields an integer, with no
+inferred length. Use `{"optional":{"list":"Target"}}` when the list value
+itself may be `nil`. A length expression on that optional type has no
+inferred result type.
+
+An integer lookup such as `visible[1]` or `visible[index]` yields
+`optional(Target)` even after a length check. Completion and hover use
+the element declaration for member access, while the script can check
+for `nil` before using an element. An unresolved key or receiver gives
+no element type. Ordinary Lua tables and named-field access such as
+`obj["ref"]` keep their existing behavior.
+
+The [scout fixture](../../pkg/headless/parity/fixtures/v1/host-list-index-typo)
+declares a module entry that receives a typed context. Run it from the
+repository root to see the diagnostic for `nearest.reff`.
+
+```sh
+fixture=pkg/headless/parity/fixtures/v1/host-list-index-typo
+go run ./cmd/luascript diagnose --profile "$fixture/profile.json" --context "$fixture/context.json" "$fixture/source.lua"
+```
 
 ## Document context v1
 

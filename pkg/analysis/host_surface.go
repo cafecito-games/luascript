@@ -247,7 +247,7 @@ func (conversion *surfaceConversion) handle(handle luascript.SurfaceHandle, name
 	}
 	if handle.IndexType != "" {
 		return TypeDefinition{}, conversion.fail(memberPath(path, "index_type"),
-			"indexed access has no version 1 counterpart; declare each field by name")
+			"host surface handle indexing is unsupported by conversion; declare each field by name")
 	}
 
 	var definition TypeDefinition
@@ -430,7 +430,7 @@ func (conversion *surfaceConversion) signature(function luascript.SurfaceFunctio
 
 const (
 	inlineRecordReason = "an inline record has no named profile type; declare it as a handle and refer to that handle by name"
-	listReason         = "a list has no version 1 counterpart"
+	listReason         = "host surface lists are unsupported by conversion; declare the list in the profile"
 	mapReason          = "a map has no version 1 counterpart"
 )
 

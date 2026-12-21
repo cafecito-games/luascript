@@ -61,7 +61,7 @@ type, and nothing is left out of the result.
 | An empty `Type` | The LuaLS renderer reads it as `any`. A profile has no `any`. |
 | `any`, `unknown`, `value`, `interface{}` | A profile has no `any`. |
 | `table`, `object`, `record`, `userdata`, `handle`, `thread`, `coroutine` | Not a typed value. Declare a handle and refer to it by name. |
-| `list<T>`, `array<T>`, `[]T`, `T[]` | Version 1 has no list type. |
+| `list<T>`, `array<T>`, `[]T`, `T[]` | Conversion does not parse list types. Declare `{"list": T}` directly in the profile. |
 | `map<K, V>`, `table<K, V>`, `map[K]V` | Version 1 has no map type. |
 | `A \| B`, `T?` | Type strings are matched by exact name, not parsed. Use `Optional` or `Nullable` for `nil`. |
 | `fun(...)`, `function`, `func` | Declare the function with typed `Params` and `Returns`. |
@@ -69,9 +69,10 @@ type, and nothing is left out of the result.
 | A quoted literal such as `"easy"` | Version 1 has no literal type. |
 | `Enums`, and a `Type` naming one | A string enum is never turned into a symbol set. |
 | A name that is not a declared handle | An unresolved reference. |
-| `Fields`, `ElementFields`, or `ClassName` on a field or return | An inline record has no named type. Declare a handle. |
+| `Fields` or `ClassName` on a field or return | An inline record has no named type. Declare a handle. |
+| `ElementFields` on a field or return | Conversion does not synthesize an element type. Declare a named object and a list of it in the profile. |
 | A dotted function name such as `blackboard.get` | It attaches to an inline record. Declare the function on a handle. |
-| `SurfaceHandle.IndexType` | Version 1 has no indexed access. |
+| `SurfaceHandle.IndexType` | Conversion does not map handle indexing to profile types. |
 | `SurfaceHandle.ClassName` different from the handle name | It renames the LuaLS class only. References use the handle name. |
 | `SurfaceHandle.Description`, `SurfaceParam.Description`, `SurfaceReturn.Name`, `SurfaceReturn.Description` | A profile has nowhere to keep them. |
 | An explicit `self` parameter on a method | Methods receive `self` implicitly. |

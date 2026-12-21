@@ -64,6 +64,7 @@
             "set": {"type": "string", "minLength": 1},
             "symbol": {"type": "string", "minLength": 1},
             "optional": {"$ref": "#/$defs/type"},
+            "list": {"$ref": "#/$defs/type"},
             "union": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/type"}},
             "function": {
               "type": "object",

@@ -43,13 +43,15 @@ const (
 	TypeKindUnion
 	// TypeKindFunction is a function value called with a dot.
 	TypeKindFunction
+	// TypeKindList is a one-based list with a declared element type.
+	TypeKindList
 )
 
 // Type is a profile type expression. Exactly one field is set.
 //
 // In JSON a primitive or named type is a string and every other form is an
 // object with a single key: {"set":"items"}, {"symbol":"items"},
-// {"optional":"Player"}, {"union":["integer","string"]} or
+// {"optional":"Player"}, {"union":["integer","string"]}, {"list":"Player"} or
 // {"function":{"params":[],"returns":["boolean"]}}.
 type Type struct {
 	// Name is a primitive type name or the name of a declared object type.
@@ -65,6 +67,8 @@ type Type struct {
 	Union []Type
 	// Function is the signature of a function value.
 	Function *Signature
+	// List is the element type of a one-based list, which may be empty.
+	List *Type
 }
 
 // NamedType returns the primitive or named object type called name.
@@ -84,6 +88,9 @@ func UnionType(alternatives ...Type) Type { return Type{Union: alternatives} }
 
 // FunctionType returns the type of a function value with the given signature.
 func FunctionType(signature Signature) Type { return Type{Function: &signature} }
+
+// ListType returns the type of a one-based list of element values.
+func ListType(element Type) Type { return Type{List: &element} }
 
 // Kind reports which form the type takes, or TypeKindInvalid when it sets no
 // form or more than one.
@@ -112,6 +119,10 @@ func (expression Type) Kind() TypeKind {
 	}
 	if expression.Function != nil {
 		kind = TypeKindFunction
+		forms++
+	}
+	if expression.List != nil {
+		kind = TypeKindList
 		forms++
 	}
 	if forms != 1 {
@@ -152,6 +163,10 @@ func (expression Type) render(builder *strings.Builder, depth int) {
 			}
 			alternative.render(builder, depth+1)
 		}
+		builder.WriteString(")")
+	case TypeKindList:
+		builder.WriteString("list(")
+		expression.List.render(builder, depth+1)
 		builder.WriteString(")")
 	case TypeKindFunction:
 		builder.WriteString("function(")
@@ -196,6 +211,8 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 		return json.Marshal(map[string]*Type{"optional": expression.Optional})
 	case TypeKindUnion:
 		return json.Marshal(map[string][]Type{"union": expression.Union})
+	case TypeKindList:
+		return json.Marshal(map[string]*Type{"list": expression.List})
 	case TypeKindFunction:
 		return json.Marshal(map[string]*Signature{"function": expression.Function})
 	default:
@@ -203,7 +220,7 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 	}
 }
 
-const invalidTypeFormReason = "a type must set exactly one of a name, set, symbol, optional, union or function"
+const invalidTypeFormReason = "a type must set exactly one of a name, set, symbol, optional, union, list or function"
 
 // Signature is the ordered parameters and results of a function value.
 type Signature struct {
@@ -264,6 +281,10 @@ func cloneTypeAt(expression Type, depth int) Type {
 		element := cloneTypeAt(*expression.Optional, depth+1)
 		clone.Optional = &element
 	}
+	if expression.List != nil {
+		element := cloneTypeAt(*expression.List, depth+1)
+		clone.List = &element
+	}
 	if expression.Union != nil {
 		clone.Union = cloneTypesAt(expression.Union, depth+1)
 	}
@@ -316,7 +337,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		return Type{}, reader.fail(path, "a type must be a type name or an object with a single key")
 	}
 	if len(node.members) != 1 {
-		return Type{}, reader.fail(path, "a type object must have exactly one of set, symbol, optional, union or function")
+		return Type{}, reader.fail(path, "a type object must have exactly one of set, symbol, optional, union, list or function")
 	}
 	member := node.members[0]
 	valuePath := memberPath(path, member.key)
@@ -333,6 +354,12 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 			return Type{}, err
 		}
 		return Type{Optional: &element}, nil
+	case "list":
+		element, err := reader.typeExpression(member.value, valuePath)
+		if err != nil {
+			return Type{}, err
+		}
+		return ListType(element), nil
 	case "union":
 		alternatives, err := reader.typeList(member.value, valuePath)
 		if err != nil {
@@ -350,7 +377,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		}
 		return Type{Function: &signature}, nil
 	default:
-		return Type{}, reader.fail(valuePath, "unknown type form; expected set, symbol, optional, union or function")
+		return Type{}, reader.fail(valuePath, "unknown type form; expected set, symbol, optional, union, list or function")
 	}
 }
 

@@ -1,1 +1,1 @@
-{"schema_version": 1, "globals": {"value": {"type": {"list": "integer"}}}}
+{"schema_version": 1, "globals": {"value": {"type": {"sequence": "integer"}}}}

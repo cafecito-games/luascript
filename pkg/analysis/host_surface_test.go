@@ -390,13 +390,13 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 			name:   "list",
 			mutate: func(surface *luascript.HostSurface) { surface.Handles[1].Fields[0].Type = "list<Bag>" },
 			path:   "$.handles[1].fields[0].type",
-			reason: `type "list<Bag>": a list has no version 1 counterpart`,
+			reason: `type "list<Bag>": host surface lists are unsupported by conversion; declare the list in the profile`,
 		},
 		{
 			name:   "array suffix",
 			mutate: func(surface *luascript.HostSurface) { surface.Functions[0].Returns[1].Type = "string[]" },
 			path:   "$.functions[0].returns[1].type",
-			reason: `type "string[]": a list has no version 1 counterpart`,
+			reason: `type "string[]": host surface lists are unsupported by conversion; declare the list in the profile`,
 		},
 		{
 			name:   "map",
@@ -549,7 +549,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 			name:   "index type",
 			mutate: func(surface *luascript.HostSurface) { surface.Handles[2].IndexType = "integer" },
 			path:   "$.handles[2].index_type",
-			reason: "indexed access has no version 1 counterpart; declare each field by name",
+			reason: "host surface handle indexing is unsupported by conversion; declare each field by name",
 		},
 		{
 			name: "duplicate field",
@@ -627,7 +627,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 				}}
 			},
 			path:   "$.handles[2].fields[0].element_fields",
-			reason: "a list has no version 1 counterpart",
+			reason: "host surface lists are unsupported by conversion; declare the list in the profile",
 		},
 		{
 			name:   "field class name",
