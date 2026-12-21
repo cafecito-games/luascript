@@ -1094,6 +1094,23 @@ The editor controls how it displays the preview. LSP 3.18
 `WorkspaceEditMetadata` belongs to server-initiated `workspace/applyEdit`
 requests. LuaScript includes its edits in rename and code-action responses.
 
+#### Code action documentation
+
+A Go host can register [LSP 3.18 code action documentation](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#codeActionOptions)
+with `lsp.Options.CodeActionDocumentation`. Each
+entry pairs a unique action kind with an `lsp.Command` whose title is displayed
+in the editor. The host's editor implements that command to show the help.
+LuaScript advertises the entries in `codeActionProvider.documentation` when
+the client announces `textDocument.codeAction.documentationSupport` during
+initialization. Without entries or client support, the provider remains
+`true`. Help commands appear only in the initialize result.
+
+The [example host](examples/lspcontributor/main.go) registers `quickfix` help
+with the command `questscript.showHelp`. Its editor can display the supplied
+text argument in a help panel. The text explains when LuaScript can replace
+a typo or insert a missing hook and why both repairs need a diagnostic that
+still matches the current document.
+
 ## Headless queries
 
 The same queries run without a server, a URI, or an open document:

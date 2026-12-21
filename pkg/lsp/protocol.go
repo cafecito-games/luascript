@@ -51,6 +51,7 @@ type clientCapabilities struct {
 		} `json:"rename"`
 		CodeAction struct {
 			HonorsChangeAnnotations bool `json:"honorsChangeAnnotations"`
+			DocumentationSupport    bool `json:"documentationSupport"`
 		} `json:"codeAction"`
 		Completion struct {
 			CompletionItem struct {
@@ -126,6 +127,9 @@ type clientSettings struct {
 	snippetEdits bool
 	// textDocumentContent reports that the client can fetch generated documents.
 	textDocumentContent bool
+	// codeActionDocumentation reports that the client can show help for
+	// code action kinds, advertised alongside the provider.
+	codeActionDocumentation bool
 }
 
 func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
@@ -147,13 +151,14 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		noActiveParameter:  document.SignatureHelp.SignatureInformation.NoActiveParameterSupport,
 		relatedInformation: document.PublishDiagnostics.RelatedInformation,
 
-		hierarchicalSymbols: document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
-		prepareRename:       document.Rename.PrepareSupport,
-		annotateRename:      annotatedEdits && document.Rename.HonorsChangeAnnotations,
-		annotateCodeAction:  annotatedEdits && document.CodeAction.HonorsChangeAnnotations,
-		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
-		snippetEdits:        capabilities.Workspace.WorkspaceEdit.SnippetEditSupport,
-		textDocumentContent: capabilities.Workspace.TextDocumentContent != nil,
+		hierarchicalSymbols:     document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
+		prepareRename:           document.Rename.PrepareSupport,
+		annotateRename:          annotatedEdits && document.Rename.HonorsChangeAnnotations,
+		annotateCodeAction:      annotatedEdits && document.CodeAction.HonorsChangeAnnotations,
+		versionedEdits:          capabilities.Workspace.WorkspaceEdit.DocumentChanges,
+		snippetEdits:            capabilities.Workspace.WorkspaceEdit.SnippetEditSupport,
+		textDocumentContent:     capabilities.Workspace.TextDocumentContent != nil,
+		codeActionDocumentation: document.CodeAction.DocumentationSupport,
 	}
 }
 

@@ -112,10 +112,45 @@ func codeActionProviders(contributors []Contributor) []codeActionProvider {
 	return providers
 }
 
-func codeActionFeature() feature {
+type protocolCodeActionDocumentation struct {
+	Kind    CodeActionKind  `json:"kind"`
+	Command protocolCommand `json:"command"`
+}
+
+// encodeCodeActionDocumentation validates registrations and makes an
+// independent snapshot, including the JSON of nested command arguments.
+func encodeCodeActionDocumentation(entries []CodeActionDocumentation) ([]protocolCodeActionDocumentation, error) {
+	documentation := make([]protocolCodeActionDocumentation, 0, len(entries))
+	seen := make(map[CodeActionKind]bool, len(entries))
+	for index, entry := range entries {
+		switch {
+		case strings.TrimSpace(string(entry.Kind)) == "":
+			return nil, fmt.Errorf("lsp: Options.CodeActionDocumentation[%d] has no kind", index)
+		case seen[entry.Kind]:
+			return nil, fmt.Errorf("lsp: Options.CodeActionDocumentation[%d] duplicates kind %q", index, entry.Kind)
+		case strings.TrimSpace(entry.Command.Title) == "" || strings.TrimSpace(entry.Command.Command) == "":
+			return nil, fmt.Errorf("lsp: Options.CodeActionDocumentation[%d] has a blank command title or identifier", index)
+		}
+		command, err := encodeCommand(entry.Command)
+		if err != nil {
+			return nil, fmt.Errorf("lsp: Options.CodeActionDocumentation[%d] %w", index, err)
+		}
+		seen[entry.Kind] = true
+		documentation = append(documentation, protocolCodeActionDocumentation{Kind: entry.Kind, Command: command})
+	}
+	return documentation, nil
+}
+
+func codeActionFeature(documentation []protocolCodeActionDocumentation) feature {
 	return feature{
-		advertise: func(capabilities map[string]any) { capabilities["codeActionProvider"] = true },
-		requests:  map[string]prepareFunc{methodCodeAction: prepareCodeAction},
+		advertiseForClient: func(capabilities map[string]any, client clientSettings) {
+			if len(documentation) > 0 && client.codeActionDocumentation {
+				capabilities["codeActionProvider"] = map[string]any{"documentation": documentation}
+			} else {
+				capabilities["codeActionProvider"] = true
+			}
+		},
+		requests: map[string]prepareFunc{methodCodeAction: prepareCodeAction},
 	}
 }
 
@@ -405,18 +440,27 @@ func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, settings
 			}
 		}
 	}
-	if command := action.Command; command != nil {
-		if command.Title == "" || command.Command == "" {
-			return encoded, errors.New("has a command without a title or an identifier")
+	if action.Command != nil {
+		command, err := encodeCommand(*action.Command)
+		if err != nil {
+			return encoded, err
 		}
-		encoded.Command = &protocolCommand{Title: command.Title, Command: command.Command}
-		if len(command.Arguments) > 0 {
-			arguments, err := json.Marshal(command.Arguments)
-			if err != nil {
-				return encoded, fmt.Errorf("has command arguments that do not encode: %w", err)
-			}
-			encoded.Command.Arguments = arguments
+		encoded.Command = &command
+	}
+	return encoded, nil
+}
+
+func encodeCommand(command Command) (protocolCommand, error) {
+	if command.Title == "" || command.Command == "" {
+		return protocolCommand{}, errors.New("has a command without a title or an identifier")
+	}
+	encoded := protocolCommand{Title: command.Title, Command: command.Command}
+	if len(command.Arguments) > 0 {
+		arguments, err := json.Marshal(command.Arguments)
+		if err != nil {
+			return protocolCommand{}, fmt.Errorf("has command arguments that do not encode: %w", err)
 		}
+		encoded.Arguments = arguments
 	}
 	return encoded, nil
 }

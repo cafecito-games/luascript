@@ -199,6 +199,15 @@ const (
 	CodeActionSource   CodeActionKind = "source"
 )
 
+// CodeActionDocumentation describes help for one code action kind.
+type CodeActionDocumentation struct {
+	// Kind must be nonblank and unique within a server's registrations.
+	Kind CodeActionKind
+	// Command supplies the title shown by the editor and the command it
+	// runs to display help. The embedding host provides that client command.
+	Command Command
+}
+
 // CodeAction is one action offered for a range. It is sent as a protocol
 // CodeAction whose edit changes only the requested document. For clients
 // that support versioned document changes, the server uses the version
