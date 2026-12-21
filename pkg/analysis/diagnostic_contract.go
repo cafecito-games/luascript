@@ -13,9 +13,9 @@ import (
 type contractReporter struct {
 	view        *SemanticView
 	diagnostics []Diagnostic
-	// neverReturns caches, per document function, whether a call to it
-	// provably does not come back.
-	neverReturns map[*Function]bool
+	// callOutcomes caches, per document function, whether a call of it
+	// comes back.
+	callOutcomes map[*Function]flowOutcome
 }
 
 // environmentName is the upvalue every chunk holds its global table in. The
@@ -23,7 +23,7 @@ type contractReporter struct {
 const environmentName = "_ENV"
 
 func (view *SemanticView) contractDiagnostics() []Diagnostic {
-	reporter := &contractReporter{view: view, neverReturns: make(map[*Function]bool)}
+	reporter := &contractReporter{view: view, callOutcomes: make(map[*Function]flowOutcome)}
 	for node := range view.snapshot.root.Walk() {
 		switch node.kind {
 		case NodeNameExpression:

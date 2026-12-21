@@ -498,6 +498,11 @@ func TestEntryReturnTypesArityAndFallthrough(t *testing.T) {
 		{"known call in an initializer", module("function npc.on_option_chosen(ctx, option)\n\tlocal hunt = ctx.player:quest(quests.hunt)\n\tlocal later = function() error(\"later\") end\nend"), []string{
 			`return-type 4:0-4:3 {"entry":"on_option_chosen","expected":["symbol(\"pages\")"],"actual":[]}`,
 		}},
+		{"helper that raises in an initializer", module("local function fail()\n\tlocal x = error(\"unsupported\")\nend\nfunction npc.on_option_chosen(ctx, option)\n\tlocal result = fail()\nend"), nil},
+		{"helper that may raise in a branch", module("local function check(ctx)\n\tif ctx then\n\t\tctx.params[1]()\n\tend\n\treturn 1\nend\nfunction npc.on_option_chosen(ctx, option)\n\tcheck(ctx)\nend"), nil},
+		{"helper that always comes back", module("local function count(bag)\n\tif bag then\n\t\treturn 1\n\tend\n\treturn 2\nend\nfunction npc.on_option_chosen(ctx, option)\n\tlocal total = count(ctx.player.bag)\nend"), []string{
+			`return-type 9:0-9:3 {"entry":"on_option_chosen","expected":["symbol(\"pages\")"],"actual":[]}`,
+		}},
 		{"unknown callee may not return", module("function npc.on_option_chosen(ctx, option)\n\tctx.params[option]()\nend"), nil},
 		{"goto is not followed", module("function npc.on_option_chosen(ctx, option)\n\tgoto done\n\t::done::\nend"), nil},
 		{"entry without results may fall through", module("function npc.on_notice(ctx)\n\tlocal bag = ctx.player.bag\nend"), nil},

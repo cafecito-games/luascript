@@ -50,17 +50,27 @@ func (reporter *contractReporter) statementOutcome(statement *Node) flowOutcome 
 // holds a call that is not known to come back. Nested blocks are classified
 // on their own and function bodies run only when called.
 func (reporter *contractReporter) evaluatesCallThatMayNotReturn(statement *Node) bool {
-	switch statement.kind {
-	case NodeFunctionStatement, NodeLocalFunctionStatement, NodeGlobalFunctionStatement:
-		return false
+	return reporter.holdsCallThatMayNotReturn(statement, false)
+}
+
+// holdsCallThatMayNotReturn scans the expressions under root for a call
+// that is not known to come back. It never enters the body of a nested
+// function, and enters nested blocks only when asked to.
+func (reporter *contractReporter) holdsCallThatMayNotReturn(root *Node, enterBlocks bool) bool {
+	if root == nil {
+		return true
 	}
-	pending := []*Node{statement}
+	pending := []*Node{root}
 	for len(pending) > 0 {
 		node := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		switch node.kind {
-		case NodeBlock, NodeFunctionExpression:
+		case NodeFunctionExpression, NodeFunctionStatement, NodeLocalFunctionStatement, NodeGlobalFunctionStatement:
 			continue
+		case NodeBlock:
+			if node != root && !enterBlocks {
+				continue
+			}
 		case NodeCallExpression, NodeMethodCallExpression:
 			if reporter.callOutcome(node) != flowFalls {
 				return true
@@ -150,24 +160,34 @@ func (reporter *contractReporter) callOutcome(expression *Node) flowOutcome {
 	}
 	switch {
 	case call.Function != nil:
-		if reporter.functionNeverReturns(call.Function) {
-			return flowExits
-		}
+		return reporter.functionCallOutcome(call.Function)
 	case call.Member != nil && call.Member.kind == MemberBuiltin && call.Member.path == "error":
 		return flowExits
 	}
 	return flowFalls
 }
 
-func (reporter *contractReporter) functionNeverReturns(function *Function) bool {
-	if never, known := reporter.neverReturns[function]; known {
-		return never
+// functionCallOutcome classifies a call of a document function: it never
+// comes back when the body cannot reach its end and holds no return, it
+// comes back when nothing the function evaluates can raise, and otherwise
+// it is undecided.
+func (reporter *contractReporter) functionCallOutcome(function *Function) flowOutcome {
+	if outcome, known := reporter.callOutcomes[function]; known {
+		return outcome
 	}
 	// A function that is being classified, as in a recursive call, counts
-	// as returning until its own body proves otherwise.
-	reporter.neverReturns[function] = false
-	never := len(function.returns) == 0 && !function.node.incomplete &&
-		reporter.blockOutcome(presentChild(function.node, RoleBody)) == flowExits
-	reporter.neverReturns[function] = never
-	return never
+	// as coming back until its own body shows otherwise.
+	reporter.callOutcomes[function] = flowFalls
+	outcome := flowMaybe
+	if !function.node.incomplete {
+		body := presentChild(function.node, RoleBody)
+		switch {
+		case len(function.returns) == 0 && reporter.blockOutcome(body) == flowExits:
+			outcome = flowExits
+		case !reporter.holdsCallThatMayNotReturn(body, true):
+			outcome = flowFalls
+		}
+	}
+	reporter.callOutcomes[function] = outcome
+	return outcome
 }
