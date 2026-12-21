@@ -35,9 +35,9 @@ var ErrClosed = errors.New("lsptest: the server closed its output")
 
 // Message is one message received from a server.
 type Message struct {
-	// ID is the raw id of a response, and nil for a notification.
+	// ID is the raw id of a request or response, and nil for a notification.
 	ID json.RawMessage
-	// Method is the method of a notification, and empty for a response.
+	// Method is set on requests and notifications.
 	Method string
 	Params json.RawMessage
 	// Result is the raw result of a successful response.
@@ -50,7 +50,12 @@ type Message struct {
 
 // IsResponse reports whether the message answers a request.
 func (message Message) IsResponse() bool {
-	return message.ID != nil
+	return message.ID != nil && message.Method == ""
+}
+
+// IsRequest reports whether the server sent a request to the client.
+func (message Message) IsRequest() bool {
+	return message.ID != nil && message.Method != ""
 }
 
 // Error is the error member of a response.
@@ -240,6 +245,22 @@ func (client *Client) Notify(method string, params any) error {
 	return client.WriteMessage(body)
 }
 
+// Reply sends a successful response to a request received from the server.
+func (client *Client) Reply(request Message, result any) error {
+	if !request.IsRequest() {
+		return errors.New("lsptest: can only reply to a server request")
+	}
+	body, err := json.Marshal(struct {
+		Version string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  any             `json:"result"`
+	}{"2.0", request.ID, result})
+	if err != nil {
+		return err
+	}
+	return client.WriteMessage(body)
+}
+
 // Cancel asks the server to cancel a request.
 func (client *Client) Cancel(pending *Pending) error {
 	return client.Notify("$/cancelRequest", map[string]int{"id": pending.ID})
@@ -281,7 +302,7 @@ func (client *Client) AwaitMessage(what string, match func(Message) bool) (Messa
 // accepts and that was not returned before. A nil match accepts any.
 func (client *Client) Await(method string, match func(params json.RawMessage) bool) (json.RawMessage, error) {
 	message, err := client.AwaitMessage("a "+method+" notification", func(message Message) bool {
-		return !message.IsResponse() && message.Method == method && (match == nil || match(message.Params))
+		return message.ID == nil && message.Method == method && (match == nil || match(message.Params))
 	})
 	return message.Params, err
 }
@@ -424,10 +445,10 @@ func parseMessage(body []byte) (Message, error) {
 	}
 	message := Message{ID: wire.ID, Method: wire.Method, Params: wire.Params, Result: wire.Result, Error: wire.Error, Raw: body}
 	switch {
-	case wire.Method != "" && wire.ID != nil:
-		return Message{}, fmt.Errorf("lsptest: the server sent a request, which no test expects: %q", body)
+	case wire.Method != "" && (wire.Result != nil || wire.Error != nil):
+		return Message{}, fmt.Errorf("lsptest: a request or notification cannot carry a response: %q", body)
 	case wire.Method == "" && wire.ID == nil:
-		return Message{}, fmt.Errorf("lsptest: a message is neither a response nor a notification: %q", body)
+		return Message{}, fmt.Errorf("lsptest: a message is missing both an id and a method: %q", body)
 	case wire.Method == "" && (wire.Result == nil) == (wire.Error == nil):
 		return Message{}, fmt.Errorf("lsptest: a response needs exactly one of result and error: %q", body)
 	}

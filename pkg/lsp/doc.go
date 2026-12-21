@@ -63,6 +63,14 @@
 // push identical to the context in effect is ignored. Closing a document
 // drops its context.
 //
+// A replacement requests a workspace refresh of semantic tokens and inlay
+// hints for each advertised refreshSupport capability. Each method has at
+// most one request awaiting a reply, with one trailing request if further
+// replacements occurred. For either method without refresh support, a client
+// that pushes context can invalidate its cached view for that URI and re-query
+// after the push. Discard replies to queries issued under an older context
+// revision, even if the text version is still current.
+//
 // A notification has no response, so one the server does not apply is
 // reported through a window/showMessage error of bounded length, and
 // logged. That covers a stale version, a ranged or empty change, an invalid context,

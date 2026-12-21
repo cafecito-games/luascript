@@ -319,13 +319,16 @@ func (session *session) setDocumentContext(params json.RawMessage) error {
 		return fmt.Errorf("the context for %q is invalid and the previous one stays in effect: %w (supported context versions: %v)",
 			*decoded.URI, err, analysis.SupportedDocumentContextVersions())
 	}
-	session.mutex.Lock()
-	defer session.mutex.Unlock()
+	// Equality only reads immutable contexts, and only the dispatcher can
+	// replace target.context.
 	if replacement.Equal(target.context) {
 		return nil
 	}
+	session.mutex.Lock()
 	target.context = replacement
 	target.contextRevision++
 	session.replaceSnapshot(target, nil)
+	session.mutex.Unlock()
+	session.refreshDocumentViews()
 	return nil
 }

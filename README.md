@@ -815,6 +815,19 @@ of a document is whatever the client last sent. Logs go to stderr.
   version. An identical push is ignored. An invalid push keeps the last valid
   context and is reported with a `window/showMessage` error. Closing a document
   drops its context.
+- **Context refresh.** A context replacement can refresh colors and hints
+  without changing the text version. A client can advertise
+  `workspace.semanticTokens.refreshSupport` or `workspace.inlayHint.refreshSupport`
+  at initialize. The server sends the corresponding parameterless
+  `workspace/semanticTokens/refresh` or `workspace/inlayHint/refresh` request.
+  These workspace requests ask the client to re-query its views. While a
+  request awaits a reply, further replacements for that session are coalesced
+  into one trailing request for that method. With refresh support disabled
+  for a view, the client that pushes the context can invalidate that view for
+  the affected URI and re-request `textDocument/semanticTokens/full` or
+  `textDocument/inlayHint` after the push. Track a local context revision per
+  URI and discard results from requests sent before the current context, even
+  when their text version matches.
 - **Text.** The server advertises full synchronization and UTF-16 positions. A
   change must carry the whole text and a newer version. A character past the end
   of a line means the end of that line.
