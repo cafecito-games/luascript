@@ -130,26 +130,26 @@ These numbers are for this machine only. They say nothing about Apple silicon.
   `go1.26.9`.
 - **Conditions.** Recorded 2026-12-21 from the commit that added this page,
   with `task bench:latency`: 1000 samples each. The machine was shared with
-  other builds and test runs; its one-minute load average was 11.6 when the run
-  started and 0.5 when it ended. The run was not repeated on an idle machine.
+  other builds and test runs; its one-minute load average was 4.7 when the run
+  started and 1.2 when it ended. The run was not taken on an idle machine.
 - **Result.** No sample of any measurement missed its target.
 
 | Transport | Measurement | Samples | p50 | p95 | Maximum | Misses | Target |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| in-process | completion after edit | 1000 | 6.18 ms | 7.69 ms | 10.23 ms | 0 | 50 ms |
-| in-process | hover after edit | 1000 | 7.70 ms | 9.03 ms | 9.94 ms | 0 | 50 ms |
-| in-process | signature help after edit | 1000 | 7.76 ms | 9.73 ms | 35.83 ms | 0 | 50 ms |
-| in-process | completion on unchanged text | 1000 | 0.47 ms | 0.77 ms | 2.80 ms | 0 | 50 ms |
-| in-process | hover on unchanged text | 1000 | 0.015 ms | 0.036 ms | 0.34 ms | 0 | 50 ms |
-| in-process | signature help on unchanged text | 1000 | 0.017 ms | 0.043 ms | 0.38 ms | 0 | 50 ms |
-| in-process | change to diagnostics | 1000 | 38.52 ms | 40.00 ms | 46.91 ms | 0 | 150 ms |
-| stdio binary | completion after edit | 1000 | 8.71 ms | 10.00 ms | 15.40 ms | 0 | 50 ms |
-| stdio binary | hover after edit | 1000 | 8.08 ms | 9.25 ms | 10.49 ms | 0 | 50 ms |
-| stdio binary | signature help after edit | 1000 | 8.02 ms | 9.30 ms | 10.89 ms | 0 | 50 ms |
-| stdio binary | completion on unchanged text | 1000 | 0.45 ms | 0.97 ms | 1.38 ms | 0 | 50 ms |
-| stdio binary | hover on unchanged text | 1000 | 0.030 ms | 0.053 ms | 0.25 ms | 0 | 50 ms |
-| stdio binary | signature help on unchanged text | 1000 | 0.029 ms | 0.055 ms | 0.25 ms | 0 | 50 ms |
-| stdio binary | change to diagnostics | 1000 | 38.78 ms | 40.09 ms | 41.14 ms | 0 | 150 ms |
+| in-process | completion after edit | 1000 | 6.09 ms | 7.74 ms | 9.29 ms | 0 | 50 ms |
+| in-process | hover after edit | 1000 | 7.66 ms | 8.88 ms | 10.02 ms | 0 | 50 ms |
+| in-process | signature help after edit | 1000 | 7.73 ms | 9.13 ms | 10.30 ms | 0 | 50 ms |
+| in-process | completion on unchanged text | 1000 | 0.38 ms | 0.48 ms | 1.78 ms | 0 | 50 ms |
+| in-process | hover on unchanged text | 1000 | 0.012 ms | 0.035 ms | 0.34 ms | 0 | 50 ms |
+| in-process | signature help on unchanged text | 1000 | 0.013 ms | 0.037 ms | 0.28 ms | 0 | 50 ms |
+| in-process | change to diagnostics | 1000 | 39.09 ms | 40.41 ms | 41.35 ms | 0 | 150 ms |
+| stdio binary | completion after edit | 1000 | 8.81 ms | 10.08 ms | 11.32 ms | 0 | 50 ms |
+| stdio binary | hover after edit | 1000 | 8.13 ms | 9.41 ms | 10.25 ms | 0 | 50 ms |
+| stdio binary | signature help after edit | 1000 | 8.13 ms | 9.39 ms | 10.41 ms | 0 | 50 ms |
+| stdio binary | completion on unchanged text | 1000 | 0.45 ms | 0.97 ms | 1.48 ms | 0 | 50 ms |
+| stdio binary | hover on unchanged text | 1000 | 0.030 ms | 0.057 ms | 0.29 ms | 0 | 50 ms |
+| stdio binary | signature help on unchanged text | 1000 | 0.030 ms | 0.052 ms | 0.32 ms | 0 | 50 ms |
+| stdio binary | change to diagnostics | 1000 | 38.87 ms | 40.15 ms | 40.88 ms | 0 | 150 ms |
 
 The output the table was taken from:
 
@@ -158,20 +158,20 @@ goos: linux
 goarch: amd64
 pkg: github.com/cafecito-games/luascript/cmd/luascript
 cpu: AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
-BenchmarkServerLatency/in-process/completion-after-edit-16                  1000   6298772 ns/op  10.23 max-ms   0 misses  6.183 p50-ms    7.687 p95-ms
-BenchmarkServerLatency/in-process/hover-after-edit-16                       1000   7724084 ns/op  9.939 max-ms   0 misses  7.703 p50-ms    9.031 p95-ms
-BenchmarkServerLatency/in-process/signature-help-after-edit-16              1000   8220721 ns/op  35.83 max-ms   0 misses  7.759 p50-ms    9.729 p95-ms
-BenchmarkServerLatency/in-process/completion-on-unchanged-text-16           1000    497382 ns/op  2.797 max-ms   0 misses  0.4686 p50-ms   0.7698 p95-ms
-BenchmarkServerLatency/in-process/hover-on-unchanged-text-16                1000     20081 ns/op  0.3388 max-ms  0 misses  0.01474 p50-ms  0.03646 p95-ms
-BenchmarkServerLatency/in-process/signature-help-on-unchanged-text-16       1000     22570 ns/op  0.3841 max-ms  0 misses  0.01691 p50-ms  0.04321 p95-ms
-BenchmarkServerLatency/in-process/change-to-diagnostics-16                  1000  38572337 ns/op  46.91 max-ms   0 misses  38.52 p50-ms    40.00 p95-ms
-BenchmarkServerLatency/stdio-binary/completion-after-edit-16                1000   8686697 ns/op  15.40 max-ms   0 misses  8.713 p50-ms    9.995 p95-ms
-BenchmarkServerLatency/stdio-binary/hover-after-edit-16                     1000   8050926 ns/op  10.49 max-ms   0 misses  8.077 p50-ms    9.254 p95-ms
-BenchmarkServerLatency/stdio-binary/signature-help-after-edit-16            1000   8012997 ns/op  10.89 max-ms   0 misses  8.021 p50-ms    9.303 p95-ms
-BenchmarkServerLatency/stdio-binary/completion-on-unchanged-text-16         1000    566042 ns/op  1.376 max-ms   0 misses  0.4529 p50-ms   0.9706 p95-ms
-BenchmarkServerLatency/stdio-binary/hover-on-unchanged-text-16              1000     34074 ns/op  0.2492 max-ms  0 misses  0.03007 p50-ms  0.05280 p95-ms
-BenchmarkServerLatency/stdio-binary/signature-help-on-unchanged-text-16     1000     34812 ns/op  0.2531 max-ms  0 misses  0.02940 p50-ms  0.05505 p95-ms
-BenchmarkServerLatency/stdio-binary/change-to-diagnostics-16                1000  38817182 ns/op  41.14 max-ms   0 misses  38.78 p50-ms    40.09 p95-ms
+BenchmarkServerLatency/in-process/completion-after-edit-16                  1000   6243218 ns/op  9.294 max-ms   0 misses  6.093 p50-ms    7.739 p95-ms
+BenchmarkServerLatency/in-process/hover-after-edit-16                       1000   7662668 ns/op  10.02 max-ms   0 misses  7.663 p50-ms    8.875 p95-ms
+BenchmarkServerLatency/in-process/signature-help-after-edit-16              1000   7750962 ns/op  10.30 max-ms   0 misses  7.727 p50-ms    9.129 p95-ms
+BenchmarkServerLatency/in-process/completion-on-unchanged-text-16           1000    415855 ns/op  1.783 max-ms   0 misses  0.3772 p50-ms   0.4770 p95-ms
+BenchmarkServerLatency/in-process/hover-on-unchanged-text-16                1000     17111 ns/op  0.3382 max-ms  0 misses  0.01217 p50-ms  0.03465 p95-ms
+BenchmarkServerLatency/in-process/signature-help-on-unchanged-text-16       1000     18423 ns/op  0.2778 max-ms  0 misses  0.01267 p50-ms  0.03675 p95-ms
+BenchmarkServerLatency/in-process/change-to-diagnostics-16                  1000  39071278 ns/op  41.35 max-ms   0 misses  39.09 p50-ms    40.41 p95-ms
+BenchmarkServerLatency/stdio-binary/completion-after-edit-16                1000   8784338 ns/op  11.32 max-ms   0 misses  8.811 p50-ms    10.08 p95-ms
+BenchmarkServerLatency/stdio-binary/hover-after-edit-16                     1000   8093931 ns/op  10.25 max-ms   0 misses  8.128 p50-ms    9.409 p95-ms
+BenchmarkServerLatency/stdio-binary/signature-help-after-edit-16            1000   8108537 ns/op  10.41 max-ms   0 misses  8.128 p50-ms    9.386 p95-ms
+BenchmarkServerLatency/stdio-binary/completion-on-unchanged-text-16         1000    551662 ns/op  1.475 max-ms   0 misses  0.4537 p50-ms   0.9655 p95-ms
+BenchmarkServerLatency/stdio-binary/hover-on-unchanged-text-16              1000     35587 ns/op  0.2920 max-ms  0 misses  0.03033 p50-ms  0.05659 p95-ms
+BenchmarkServerLatency/stdio-binary/signature-help-on-unchanged-text-16     1000     35199 ns/op  0.3159 max-ms  0 misses  0.02989 p50-ms  0.05199 p95-ms
+BenchmarkServerLatency/stdio-binary/change-to-diagnostics-16                1000  38869945 ns/op  40.88 max-ms   0 misses  38.87 p50-ms    40.15 p95-ms
 ```
 
 ## Binaries
@@ -233,15 +233,15 @@ with `task verify:release`.
 
 | Target | Built, `CGO_ENABLED=0` | Linkage as inspected | Size | Executed |
 | --- | --- | --- | ---: | --- |
-| `linux/amd64` | yes | ELF amd64, statically linked, no interpreter, no libraries | 6,095,010 bytes | **Yes, natively.** `describe` and `--version` reported the injected version, commit and date, the `initialize` result of `lsp` reported the same version and commit (it carries no date), and the binary replayed 26 fixtures and 3 sessions. |
-| `linux/arm64` | yes | ELF arm64, statically linked, no interpreter, no libraries | 5,636,258 bytes | **No.** This host cannot run it and has no emulator. |
-| `darwin/amd64` | yes | Mach-O amd64, `libSystem.B.dylib`, `libresolv.9.dylib` | 6,169,440 bytes | **No.** This host cannot run it. |
-| `darwin/arm64` | yes | Mach-O arm64, `libSystem.B.dylib`, `libresolv.9.dylib` | 5,681,074 bytes | **No.** This host cannot run it. |
+| `linux/amd64` | yes | ELF amd64, statically linked, no interpreter, no libraries | 6,193,314 bytes | **Yes, natively.** `describe` and `--version` reported the injected version, commit and date, the `initialize` result of `lsp` reported the same version and commit (it carries no date), and the binary replayed 33 fixtures and 3 sessions. |
+| `linux/arm64` | yes | ELF arm64, statically linked, no interpreter, no libraries | 5,701,794 bytes | **No.** This host cannot run it and has no emulator. |
+| `darwin/amd64` | yes | Mach-O amd64, `libSystem.B.dylib`, `libresolv.9.dylib` | 6,265,856 bytes | **No.** This host cannot run it. |
+| `darwin/arm64` | yes | Mach-O arm64, `libSystem.B.dylib`, `libresolv.9.dylib` | 5,765,842 bytes | **No.** This host cannot run it. |
 
-The same four results came from GoReleaser's own snapshot build on this machine
+The same linkage came from GoReleaser's own snapshot build on this machine
 (`goreleaser release --snapshot --clean`, then `task verify:release -- -dist
 "$PWD/dist"`), where the `linux/amd64` binary reported the snapshot version
-`0.7.1-SNAPSHOT-59c646c` and commit `59c646c`, matching `dist/metadata.json`,
+`0.7.1-SNAPSHOT-5c0e0bd` and commit `5c0e0bd`, matching `dist/metadata.json`,
 and the date of that commit, read from the checkout.
 
 The **Release Snapshot** check of PR Checks repeats this for every pull request
@@ -259,7 +259,7 @@ binaries it has just published. Both run on Linux x86-64, so in CI too only
 | Isolation and failed work | The recorded session `document-isolation` pushes invalid contexts, stale versions and ranged changes at one document and requires the other to answer byte for byte as before. `FuzzSessionStorm` requires every rejected input to leave the state it found. |
 | Stale work | `FuzzSessionStorm` requires that publications for a document never go back in version and that each document ends on the diagnostics of its final text and context. |
 | Races | `task test:race`, which CI runs, covers all of the above in process, including the fuzz targets' seed corpora. |
-| Deterministic replay across processes | `TestBuiltBinaryReplaysThePublishedFixtures` runs the 26 published fixtures and replays each recorded session six times, each replay in its own process, against the recording in `cmd/luascript/testdata/transcripts/v1`. `TestRecordedTranscriptsReplayToTheirRecordedOutcome` does the same in process under the race detector. |
+| Deterministic replay across processes | `TestBuiltBinaryReplaysThePublishedFixtures` runs the published fixtures and replays each recorded session six times, each replay in its own process, against the recording in `cmd/luascript/testdata/transcripts/v1`. `TestRecordedTranscriptsReplayToTheirRecordedOutcome` does the same in process under the race detector. |
 
 A recorded session compares what the input determines: each response by id with
 member and array order intact, refusals and shown messages in order, and the
