@@ -115,4 +115,40 @@
 // no state shared with other views, so documents cannot affect each other,
 // and a caller replaces a view by building a new one from the current text
 // and context.
+//
+// # Diagnostics
+//
+// [Diagnose] is the whole diagnostic pass of one document: it applies the
+// byte limit, parses, analyzes and returns a [Diagnosis] with the ordered
+// findings and the snapshot and view behind them. A caller that already
+// holds a view calls [SemanticView.Diagnostics].
+//
+//	diagnosis, err := analysis.Diagnose(source, context, analysis.DiagnoseOptions{})
+//
+// Compile errors come from the real compiler, run with the profile's compile
+// options ([SyntaxSnapshot.CompileDiagnostics]); recoveries of the tolerant
+// parser are never reported. The remaining findings check the document
+// against the host contract: unknown globals, members and symbols, gated or
+// excluded names, argument counts and types of host signatures, what entry
+// functions return, the shape of the module and its required entries. Each
+// [Diagnostic] carries a stable [DiagnosticCode], a UTF-16 [Range] over the
+// offending token and a data value of the type its code documents, which is
+// what a client builds a fix from.
+//
+// A finding is reported only where the view proved it. An unknown value, a
+// missing node or an unfinished construct reports nothing, so one mistake
+// does not cascade: "items.pelte" is one unknown-symbol, and the call it is
+// passed to stays quiet. An unavailable name is reported as unavailable and
+// never also as unknown. Source over the byte limit gets a single
+// source-limit and nothing else, and an exhausted budget is reported as
+// analysis-limit next to whatever was still proved.
+//
+// [MergeDiagnostics] defines the published order: by range, code, message
+// and data. Every pass merges through it, so the order is the same whatever
+// produced the findings.
+//
+// [RankNames] and [SuggestName] are the typo ranking behind every
+// suggestion, and [When.Failures] and [ValidatedContext.FailedConditions]
+// explain why a gate fails. Diagnostics, completion, hover and code actions
+// share them.
 package analysis
