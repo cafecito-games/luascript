@@ -55,6 +55,55 @@ func rejectRename(format string, arguments ...any) error {
 	return fmt.Errorf("%w: %s", ErrRenameRejected, fmt.Sprintf(format, arguments...))
 }
 
+// PrepareRenameResult identifies the occurrence to select and its current
+// spelling to show in the rename prompt.
+type PrepareRenameResult struct {
+	Range       Range  `json:"range"`
+	Placeholder string `json:"placeholder"`
+}
+
+// PrepareRename returns the range and spelling of a renameable local or
+// upvalue at the cursor, which touches an identifier as it does for Rename.
+// An ineligible cursor returns nil and an invalid byte offset returns an
+// error. Rename rechecks the target and checks the proposed name separately.
+func (view *SemanticView) PrepareRename(offset int) (*PrepareRenameResult, error) {
+	name, binding, err := view.renameBindingAt(offset)
+	if err != nil {
+		if errors.Is(err, ErrRenameRejected) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	span := identifierSpan(name)
+	if offset < span.Start || offset > span.End || binding.name == environmentName {
+		return nil, nil
+	}
+	if err := view.checkRenameScope(binding.name, binding.name); err != nil {
+		return nil, nil
+	}
+	return &PrepareRenameResult{Range: view.rangeOf(span), Placeholder: binding.name}, nil
+}
+
+// renameBindingAt finds an explicitly declared binding and the occurrence at
+// the cursor. The caller checks what the rest of the document means for it.
+func (view *SemanticView) renameBindingAt(offset int) (*Node, *Binding, error) {
+	if err := view.checkCursor(offset); err != nil {
+		return nil, nil, err
+	}
+	name, found := view.identifierAt(offset)
+	if !found {
+		return nil, nil, rejectRename("there is no name at the cursor")
+	}
+	binding := view.bindingOfName(name)
+	switch {
+	case binding == nil:
+		return nil, nil, rejectRename("%q is not a local of this document; only locals and upvalues can be renamed", name.Text())
+	case binding.declaration == nil:
+		return nil, nil, rejectRename("%q is implicit here and has no declaration to rename", binding.name)
+	}
+	return name, binding, nil
+}
+
 // Rename returns the edit that renames the local or upvalue at a cursor:
 // its declaring name and every name expression bound to that declaration.
 // Nothing else is edited, so a shadowing or shadowed local of the same
@@ -88,19 +137,9 @@ func rejectRename(format string, arguments ...any) error {
 // It fails for an offset outside the source or inside a UTF-8 sequence. The
 // result depends only on the view, the offset and the options.
 func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceEdit, error) {
-	if err := view.checkCursor(offset); err != nil {
+	_, binding, err := view.renameBindingAt(offset)
+	if err != nil {
 		return nil, err
-	}
-	name, found := view.identifierAt(offset)
-	if !found {
-		return nil, rejectRename("there is no name at the cursor")
-	}
-	binding := view.bindingOfName(name)
-	switch {
-	case binding == nil:
-		return nil, rejectRename("%q is not a local of this document; only locals and upvalues can be renamed", name.Text())
-	case binding.declaration == nil:
-		return nil, rejectRename("%q is implicit here and has no declaration to rename", binding.name)
 	}
 	if err := view.checkNewName(options.NewName); err != nil {
 		return nil, err
@@ -114,13 +153,7 @@ func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceE
 		// that the globals keep their meaning.
 		return nil, rejectRename("renaming %q to %q would change the environment globals are read from", binding.name, options.NewName)
 	}
-	if view.snapshot.depthLimitHit {
-		// Past the limit the parser reads the rest of a construct as loose
-		// statements, so names there are resolved in the wrong scope.
-		return nil, rejectRename("the document nests deeper than %d syntax levels, so what its names refer to is not known",
-			view.snapshot.options.MaxDepth)
-	}
-	if err := view.checkEveryUseIsPlaced(binding.name, options.NewName); err != nil {
+	if err := view.checkRenameScope(binding.name, options.NewName); err != nil {
 		return nil, err
 	}
 
@@ -165,14 +198,20 @@ func (view *SemanticView) checkNewName(name string) error {
 	return rejectRename("%q is not a valid name", name)
 }
 
-// checkEveryUseIsPlaced rejects a document that spells either name where
-// the name resolution does not account for it. Text the parser left
+// checkRenameScope rejects a document that exceeds the depth limit or spells
+// either name where name resolution does not account for it. Text the parser left
 // unparsed or skipped could hold a use the edit would miss or one it would
 // capture. A global declaration of either name is refused as well: it
 // changes what the name means for part of a block, and the rename stays out
 // of a document that mixes the two meanings of one spelling.
-func (view *SemanticView) checkEveryUseIsPlaced(oldName, newName string) error {
+func (view *SemanticView) checkRenameScope(oldName, newName string) error {
 	snapshot := view.snapshot
+	if snapshot.depthLimitHit {
+		// Past the limit the parser reads the rest of a construct as loose
+		// statements, so names there are resolved in the wrong scope.
+		return rejectRename("the document nests deeper than %d syntax levels, so what its names refer to is not known",
+			snapshot.options.MaxDepth)
+	}
 	owner := snapshot.root
 	for index := 0; index < snapshot.significantCount; index++ {
 		lexical := snapshot.tokens[index]

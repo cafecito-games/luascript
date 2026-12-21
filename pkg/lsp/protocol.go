@@ -44,6 +44,9 @@ type initializeParams struct {
 
 type clientCapabilities struct {
 	TextDocument struct {
+		Rename struct {
+			PrepareSupport bool `json:"prepareSupport"`
+		} `json:"rename"`
 		Completion struct {
 			CompletionItem struct {
 				SnippetSupport      bool                  `json:"snippetSupport"`
@@ -91,6 +94,8 @@ type clientSettings struct {
 	// hierarchicalSymbols reports that the client reads a document's
 	// outline as nested DocumentSymbol values.
 	hierarchicalSymbols bool
+	// prepareRename reports that the client can check targets before rename.
+	prepareRename bool
 	// versionedEdits reports that the client applies the documentChanges of
 	// a workspace edit, which name the document version they were computed
 	// from.
@@ -114,6 +119,7 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		relatedInformation: document.PublishDiagnostics.RelatedInformation,
 
 		hierarchicalSymbols: document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
+		prepareRename:       document.Rename.PrepareSupport,
 		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
 	}
 }
@@ -188,7 +194,12 @@ func (session *session) initialize(params json.RawMessage) (*initializeResult, *
 		}},
 	}
 	for _, feature := range server.features {
-		feature.advertise(capabilities)
+		if feature.advertise != nil {
+			feature.advertise(capabilities)
+		}
+		if feature.advertiseForClient != nil {
+			feature.advertiseForClient(capabilities, settings)
+		}
 	}
 	return &initializeResult{
 		Capabilities: capabilities,

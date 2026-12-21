@@ -427,7 +427,7 @@ and `--default-profile` prints the profile analysis uses when a host supplies
 none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
 `signature-help`, `diagnose`, `code-actions`, `semantic-tokens`,
-`document-symbols`, `definition`, `references`, `highlight`, `rename`,
+`document-symbols`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`,
 `symbol-references`, `folding-ranges`, `selection-ranges`, `inlay-hints`,
 `format`, `format-range`, and `format-on-type` are the
 [headless queries](#headless-queries), which print
@@ -456,7 +456,7 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `rename`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
 | `--uri <uri>` | `code-actions`, `definition`, `references`, `rename`, `symbol-references` | Name of the document in the printed edits and locations (default `luascript-headless:/source`); never resolved or read |
 | `--include-declaration` | `references` | Include the declaration of the local |
 | `--new-name <name>` | `rename` | The name to give the local |
@@ -744,6 +744,7 @@ outline := view.DocumentSymbols()
 location, err := view.Definition(offset, uri)
 references, err := view.References(offset, analysis.ReferenceOptions{URI: uri, IncludeDeclaration: true})
 highlights, err := view.DocumentHighlights(offset)
+target, err := view.PrepareRename(offset)
 edit, err := view.Rename(offset, analysis.RenameOptions{URI: uri, NewName: "total"})
 uses, err := view.SymbolReferences(uri, "items", "pelt")
 ```
@@ -767,7 +768,11 @@ uses, err := view.SymbolReferences(uri, "items", "pelt")
   declaration and the names bound to it, not a shadowing local, a field, a
   string, or a comment with the same spelling. Results are in source order. The
   definition of a host declaration is `null`, because the client owns it.
-- **Rename** edits one local or upvalue and returns a `WorkspaceEdit`. It fails
+- **Prepare rename** returns the UTF-16 range and current spelling
+  (`placeholder`) of the eligible local or upvalue at the cursor. It returns
+  `null` for an ineligible target and an error for an invalid byte offset.
+- **Rename** rechecks the target, edits one local or upvalue, and returns a
+  `WorkspaceEdit`. It fails
   with `analysis.ErrRenameRejected` for anything else, for a new name that is
   not one identifier, and when the renamed text would bind any name
   differently, such as a new name that an inner local or a global already uses.
@@ -827,7 +832,13 @@ of a document is whatever the client last sent. Logs go to stderr.
   `textDocument/documentSymbol` (nested, or flat for a client without
   `hierarchicalDocumentSymbolSupport`), `textDocument/definition`,
   `textDocument/references`, `textDocument/documentHighlight`, and
-  `textDocument/rename`. A rejected rename fails with `RequestFailed` and the
+  `textDocument/rename`. Clients that announce
+  `textDocument.rename.prepareSupport` receive
+  `renameProvider: {prepareProvider: true}` and can call
+  `textDocument/prepareRename` before prompting for a new name. Other clients
+  receive `renameProvider: true`. Preparation returns `{range, placeholder}`
+  on an eligible target and `null` elsewhere. Invalid request parameters fail
+  with `InvalidParams`. A rejected rename fails with `RequestFailed` and the
   reason. A client that announces `workspace.workspaceEdit.documentChanges`
   gets the edit with the document version it was computed from. The
   `luascript/symbolReferences` request takes `{uri, set, name}` and returns the
@@ -956,6 +967,7 @@ luascript document-symbols --profile p.json --context c.json hook.lua
 luascript definition --profile p.json --context c.json --offset 42 --uri script:/hook hook.lua
 luascript references --profile p.json --context c.json --offset 42 --uri script:/hook --include-declaration hook.lua
 luascript highlight --profile p.json --context c.json --offset 42 hook.lua
+luascript prepare-rename --profile p.json --context c.json --offset 42 hook.lua
 luascript rename --profile p.json --context c.json --offset 42 --uri script:/hook --new-name total hook.lua
 luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
 luascript folding-ranges hook.lua
@@ -970,13 +982,15 @@ Standard output is the raw result on one line and nothing else: the LSP
 `CompletionList`, `Hover`, or `SignatureHelp` (`null` when there is none), or the
 ordered diagnostics array (`[]` when there are none). It is byte for byte the
 `result` or `diagnostics` that `luascript lsp` sends a client that supports
-snippets, Markdown, parameter label offsets, and nested document symbols, and
-does not ask for related diagnostic information or versioned document changes.
+snippets, Markdown, parameter label offsets, nested document symbols, and
+rename preparation. That client does not ask for related diagnostic information
+or versioned document changes.
 JSON is the only output, so `--json` is optional.
 
 The other queries print `SemanticTokens`, a `DocumentSymbol` array, a
 `Location` or `null`, a `Location` array, a `DocumentHighlight` array, and a
 `WorkspaceEdit` with `changes`, or `null` when the new name is the current one.
+`prepare-rename` prints `{range, placeholder}` or `null`.
 A query whose result names the document takes `--uri`, an opaque name that is
 copied into the result and never read. A rename the analysis rejects, a symbol
 set the profile does not declare, and a missing required flag are invalid input.

@@ -15,6 +15,8 @@ type feature struct {
 	// advertise adds the feature to the capabilities of the initialize
 	// result.
 	advertise func(capabilities map[string]any)
+	// advertiseForClient adds capabilities for the negotiated client.
+	advertiseForClient func(capabilities map[string]any, client clientSettings)
 	// requests maps each method to its handler.
 	requests map[string]prepareFunc
 }

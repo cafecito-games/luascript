@@ -23,7 +23,7 @@ layout; in short:
 | `semantic-tokens`, `document-symbols` | none | no | none |
 | `definition` | one | yes | none |
 | `references` | one | yes | `includeDeclaration` (boolean, optional, default `false`) |
-| `highlight` | one | no | none |
+| `highlight`, `prepare-rename` | one | no | none |
 | `rename` | one | yes | `newName` (string, required) |
 | `symbol-references` | none | yes | `set` and `name` (strings, required) |
 | `folding-ranges` | none | no | none |
@@ -90,7 +90,7 @@ the source under and the `--uri` of the command line. It is an opaque name that
 nothing reads.
 
 A language server gets the same result when its client announces snippet
-support, Markdown, and parameter label offsets
+support, Markdown, parameter label offsets, nested symbols and rename preparation
 (`headless.ClientCapabilities()`), opens the source, and pushes the context with
 `luascript/setDocumentContext`. A `diagnose` fixture expects the `diagnostics`
 array of the last publication for the document.
@@ -175,6 +175,8 @@ that declares the label `pelt` in all four symbol sets.
 | `highlight-symbol-at-cursor` | highlight | A symbol reached through a local alias of its set |
 | `highlight-keyword-empty` | highlight | Nothing resolves on a keyword: `[]` |
 | `rename-outer-local` | rename | Edits for one binding, leaving shadowing locals, strings and comments alone |
+| `prepare-rename-after-emoji-crlf` | prepare-rename | The upvalue's exact occurrence and current spelling before the matching rename |
+| `prepare-rename-field-null` | prepare-rename | A field cannot be renamed |
 | `rename-after-emoji-crlf` | rename | Edit ranges after non-BMP characters with CRLF line endings |
 | `rename-to-the-same-name-null` | rename | Nothing to change: `null` |
 | `symbol-references-items-pelt` | symbol-references | `items.pelt`, through an alias and as `items["pelt"]`, and not the same label in three other sets or on a document table |

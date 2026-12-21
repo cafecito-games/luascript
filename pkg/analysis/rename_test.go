@@ -100,21 +100,28 @@ func TestRenameReachesUpvaluesAndNonBMPText(t *testing.T) {
 
 func TestRenameRejectsWhatIsNotALocal(t *testing.T) {
 	for name, marked := range map[string]string{
-		"a host global":    optionHook("return pa▮ges.thanks"),
-		"a symbol":         optionHook("return pages.tha▮nks"),
-		"a host member":    optionHook("return ctx.pla▮yer"),
-		"a builtin":        optionHook("return ma▮th.pi"),
-		"a script global":  "counter = 1\nreturn cou▮nter",
-		"an unknown name":  "return mys▮tery",
-		"a table field":    "local npc = { size = 1 }\nreturn npc.si▮ze",
-		"an entry name":    "local npc = {}\nfunction npc.on_no▮tice(ctx) end\nreturn npc",
-		"an implicit self": "local npc = {}\nfunction npc:tick() return se▮lf end",
-		"a keyword":        "ret▮urn 1",
-		"a string":         "local count = 1\nreturn \"cou▮nt\"",
-		"a comment":        "local count = 1 -- cou▮nt\nreturn count",
-		"white space":      "local count = 1\n▮\nreturn count",
+		"a host global":     optionHook("return pa▮ges.thanks"),
+		"a symbol":          optionHook("return pages.tha▮nks"),
+		"a host member":     optionHook("return ctx.pla▮yer"),
+		"a builtin":         optionHook("return ma▮th.pi"),
+		"a script global":   "counter = 1\nreturn cou▮nter",
+		"an unknown name":   "return mys▮tery",
+		"a table field":     "local npc = { size = 1 }\nreturn npc.si▮ze",
+		"a local attribute": "local count <co▮nst> = 1",
+		"an entry name":     "local npc = {}\nfunction npc.on_no▮tice(ctx) end\nreturn npc",
+		"an implicit self":  "local npc = {}\nfunction npc:tick() return se▮lf end",
+		"a keyword":         "ret▮urn 1",
+		"a string":          "local count = 1\nreturn \"cou▮nt\"",
+		"a comment":         "local count = 1 -- cou▮nt\nreturn count",
+		"white space":       "local count = 1\n▮\nreturn count",
+		"a label":           "::cou▮nt::\ngoto count",
 	} {
-		_, err := renameAt(t, exampleContext(t), marked, "renamed")
+		view, offset := analyzeSource(t, exampleContext(t), marked)
+		prepared, err := view.PrepareRename(offset)
+		require.NoError(t, err, name)
+		assert.Nil(t, prepared, name)
+
+		_, err = view.Rename(offset, RenameOptions{URI: scriptURI, NewName: "renamed"})
 		require.ErrorIs(t, err, ErrRenameRejected, name)
 	}
 }
@@ -213,9 +220,15 @@ func TestRenameRefusesWhenNotEveryUseIsKnown(t *testing.T) {
 	require.True(t, snapshot.DepthLimitExceeded())
 	view, err := Analyze(snapshot, mustDefaultContext(t), SemanticOptions{})
 	require.NoError(t, err)
+	prepared, err := view.PrepareRename(6)
+	require.NoError(t, err)
+	assert.Nil(t, prepared)
 	_, err = view.Rename(6, RenameOptions{URI: scriptURI, NewName: "total"})
 	require.ErrorIs(t, err, ErrRenameRejected)
 	assert.Contains(t, err.Error(), "deeper than 3 syntax levels")
+	edit, err := view.Rename(6, RenameOptions{URI: scriptURI, NewName: "count"})
+	require.NoError(t, err)
+	assert.Nil(t, edit)
 
 	// Locals are resolved without regard to global declarations, so a name
 	// one of them declares is not renamed from or to.

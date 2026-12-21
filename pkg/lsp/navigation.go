@@ -21,6 +21,7 @@ const (
 	methodDefinition         = "textDocument/definition"
 	methodReferences         = "textDocument/references"
 	methodDocumentHighlight  = "textDocument/documentHighlight"
+	methodPrepareRename      = "textDocument/prepareRename"
 	methodRename             = "textDocument/rename"
 )
 
@@ -200,26 +201,37 @@ type renameParams struct {
 
 func renameFeature() feature {
 	return feature{
-		advertise: func(capabilities map[string]any) { capabilities["renameProvider"] = true },
-		requests: map[string]prepareFunc{methodRename: withParams(func(extra *renameParams) (prepareFunc, *ResponseError) {
-			if extra.NewName == nil {
-				return nil, invalidParams("params need newName")
+		advertiseForClient: func(capabilities map[string]any, client clientSettings) {
+			if client.prepareRename {
+				capabilities["renameProvider"] = map[string]any{"prepareProvider": true}
+				return
 			}
-			newName := *extra.NewName
-			return atPosition(func(query positionQuery) (any, error) {
-				options := analysis.RenameOptions{URI: query.uri, NewName: newName}
-				if query.client.versionedEdits {
-					options.DocumentVersion = &query.version
+			capabilities["renameProvider"] = true
+		},
+		requests: map[string]prepareFunc{
+			methodPrepareRename: atPosition(func(query positionQuery) (any, error) {
+				return query.view.PrepareRename(query.offset)
+			}),
+			methodRename: withParams(func(extra *renameParams) (prepareFunc, *ResponseError) {
+				if extra.NewName == nil {
+					return nil, invalidParams("params need newName")
 				}
-				edit, err := query.view.Rename(query.offset, options)
-				if errors.Is(err, analysis.ErrRenameRejected) {
-					// The reason quotes the names involved, which the
-					// client chose.
-					return nil, &ResponseError{Code: CodeRequestFailed, Message: boundText(err.Error(), maxShowMessageBytes)}
-				}
-				return edit, err
-			}), nil
-		})},
+				newName := *extra.NewName
+				return atPosition(func(query positionQuery) (any, error) {
+					options := analysis.RenameOptions{URI: query.uri, NewName: newName}
+					if query.client.versionedEdits {
+						options.DocumentVersion = &query.version
+					}
+					edit, err := query.view.Rename(query.offset, options)
+					if errors.Is(err, analysis.ErrRenameRejected) {
+						// The reason quotes the names involved, which the
+						// client chose.
+						return nil, &ResponseError{Code: CodeRequestFailed, Message: boundText(err.Error(), maxShowMessageBytes)}
+					}
+					return edit, err
+				}), nil
+			}),
+		},
 	}
 }
 

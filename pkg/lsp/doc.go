@@ -202,7 +202,14 @@
 // located by the URI of the request.
 //
 // Definition, references, highlight and rename follow locals and upvalues
-// of the one document. A rename the analysis rejects, such as one of a host
+// of the one document. A client that announces
+// textDocument.rename.prepareSupport gets renameProvider with prepareProvider
+// set to true. Other clients get the boolean renameProvider. The
+// textDocument/prepareRename request returns a {range, placeholder} pair for
+// an eligible target and null for an ineligible target. Bad params fail with
+// [CodeInvalidParams]. The rename request checks the current snapshot again.
+//
+// A rename the analysis rejects, such as one of a host
 // member, to an invalid name or one that would capture another name, fails
 // with [CodeRequestFailed] and the reason, and leaves nothing changed. Its
 // edit is a WorkspaceEdit with changes keyed by the request's URI. A client

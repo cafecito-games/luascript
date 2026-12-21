@@ -400,6 +400,15 @@ var queries = []Query{
 		},
 	},
 	{
+		Name:    "prepare-rename",
+		Summary: "Print the range and current spelling of a renameable local at a byte offset, or null.",
+		Method:  "textDocument/prepareRename",
+		Cursor:  true,
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return diagnosis.View.PrepareRename(input.Offset)
+		},
+	},
+	{
 		Name:    "rename",
 		Summary: "Print the workspace edit that renames the local at a byte offset.",
 		Method:  "textDocument/rename",
@@ -744,9 +753,9 @@ func (query Query) RequestParams(uri string, sourceMap *analysis.SourceMap, offs
 
 // ClientCapabilities returns the capabilities member of the initialize
 // params of the client the headless queries answer for: one that inserts
-// snippets, reads Markdown, takes parameter labels as offsets and reads an
-// outline as nested symbols. It announces nothing else. In particular it
-// does not announce textDocument.publishDiagnostics.relatedInformation,
+// snippets, reads Markdown, takes parameter labels as offsets, reads an
+// outline as nested symbols and prepares renames. It does not announce
+// textDocument.publishDiagnostics.relatedInformation,
 // which would add a member that needs the document URI to each published
 // diagnostic, nor workspace.workspaceEdit.documentChanges, which would make
 // a rename name a document version that a query without a server has none
@@ -764,6 +773,7 @@ func ClientCapabilities() map[string]any {
 				"parameterInformation": map[string]any{"labelOffsetSupport": true},
 			}},
 			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
+			"rename":         map[string]any{"prepareSupport": true},
 		},
 	}
 }
