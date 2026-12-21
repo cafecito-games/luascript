@@ -208,6 +208,7 @@ func (view *SemanticView) infer() {
 		profile:          &view.context.profile.profile,
 		catalog:          view.context.profile.sandbox,
 		members:          view.members,
+		moduleEntries:    view.context.moduleEntries(),
 		maxSteps:         view.options.MaxSteps,
 		interprocedural:  true,
 		parameterCells:   make(map[*Binding]Value),

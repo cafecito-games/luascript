@@ -1,0 +1,59 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 1
+      },
+      "end": {
+        "line": 2,
+        "character": 7
+      }
+    },
+    "severity": 1,
+    "code": "forbidden-effect",
+    "source": "luascript",
+    "message": "\"mutate\" has the effect \"mutates-player\", which entry \"on_used\" forbids",
+    "data": {
+      "entry": "on_used",
+      "effect": "mutates-player",
+      "member": "mutate"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 15
+      },
+      "end": {
+        "line": 3,
+        "character": 20
+      }
+    },
+    "severity": 1,
+    "code": "unavailable",
+    "source": "luascript",
+    "message": "\"poses\" is unavailable here: (kind is \"shared\", requires one of \"object\", \"chest\") or (level is 4, requires at least 5)",
+    "data": {
+      "name": "poses",
+      "failed": [
+        {
+          "alternative": 1,
+          "condition": "kind",
+          "in": [
+            "object",
+            "chest"
+          ],
+          "actual": "shared"
+        },
+        {
+          "alternative": 2,
+          "condition": "level",
+          "min": 5,
+          "actual": 4
+        }
+      ]
+    }
+  }
+]

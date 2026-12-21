@@ -31,6 +31,12 @@
 // path. A context only has meaning against a profile, so it is validated by
 // [ValidatedProfile.ValidateContext] into an immutable [ValidatedContext].
 //
+// Globals, fields, methods, symbol sets and module entries accept [When]
+// for a conjunction or [AnyOf] for alternative conjunctions. For a module
+// hook with different signatures or policies under disjoint conditions,
+// [Chunk.EntryVariants] lists the contracts. The document context selects
+// at most one per name.
+//
 // # Fail-closed readers
 //
 // Profile and context each carry an integer schema_version, currently 1,
@@ -167,7 +173,7 @@
 // produced the findings.
 //
 // [RankNames] and [SuggestName] are the typo ranking behind every
-// suggestion, and [When.Failures] and [ValidatedContext.FailedConditions]
+// suggestion. [When.Failures], [AnyOf.Failures] and [ValidatedContext.FailedConditions]
 // explain why a gate fails. Diagnostics, completion, hover and code actions
 // share them.
 //

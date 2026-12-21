@@ -655,6 +655,46 @@ describe shape; rules that depend on other declarations or on the live sandbox
 are enforced by the Go validator alone. A standalone example profile and
 context are in [pkg/analysis/examples](pkg/analysis/examples).
 
+### Conditional declarations and module entries
+
+A global, field, method, symbol set or module entry can use `when` to require
+all the listed conditions. Use `any_of` instead when any one of several
+condition maps grants access. For example, this global is available to object
+and chest scripts from level 3 and shared scripts from level 5.
+
+```json
+{
+  "schema_version": 1,
+  "symbol_sets": {"poses": {}},
+  "globals": {
+    "poses": {
+      "type": {"set": "poses"},
+      "any_of": [
+        {"kind": {"in": ["object", "chest"]}, "level": {"min": 3}},
+        {"kind": {"in": ["shared"]}, "level": {"min": 5}}
+      ]
+    }
+  }
+}
+```
+
+In Go, set the declaration's `AnyOf` field to an `analysis.AnyOf` slice of
+`analysis.When` maps. The slice and its maps must be nonempty. A missing
+condition or a value of the wrong kind fails that predicate. A declaration
+without either gate is always available.
+
+When a module hook's contract varies by document, list its alternatives under
+`chunk.entry_variants` (`Chunk.EntryVariants` in Go). The
+[example profile](pkg/analysis/testdata/profile/valid/entry-variants.json)
+gives `on_used` two parameters for object and shared scripts, one for item
+scripts, and forbids player mutations only for shared scripts. Each variant
+has its own gate, parameters, results, `required` flag and `forbid_effects`.
+A name can appear in either `entries` or `entry_variants`. The validator
+rejects overlapping variants and limits each name in `entry_variants` to
+64 condition maps across all its variants. If none matches, the editor
+omits the hook from completions and reports a definition as unavailable
+without assuming a signature or policy.
+
 ### Describing a returned function
 
 For a script called through `VM.Call` or `VM.Call1`, set `chunk.returns` to
@@ -754,7 +794,7 @@ has source `luascript`, a stable code, and a data object for tooling:
 | `unknown-global` | a name that is no local, host global, or builtin | `name`, `suggestion` |
 | `unknown-member` | a name a known receiver does not declare | `name`, `receiver`, `suggestion` |
 | `unknown-symbol` | a name that is no member of a symbol set | `set`, `name`, `suggestion` |
-| `unavailable` | a gated declaration whose `when` fails, or an excluded builtin | `name`, then `failed` or `excluded` and `exclusion` |
+| `unavailable` | a declaration whose gate fails, or an excluded builtin | `name`, then `failed` or `excluded` and `exclusion` |
 | `argument-count`, `argument-type` | a call that does not fit a host signature | `expected`, `actual`, `callee`, plus `argument` and `parameter` |
 | `return-type` | an entry function that returns the wrong values or ends without returning | `entry`, `expected`, `actual`, `index` |
 | `chunk-shape` | a chunk that violates its declared return shape, or a non-function module entry | `expected`, `actual`, `entry` |
@@ -765,8 +805,10 @@ Only proven findings are reported. An unknown value or unfinished syntax
 reports nothing, so `items.pelte` is one `unknown-symbol` suggesting `pelt` and
 the call it is passed to stays quiet. `analysis.MergeDiagnostics` defines the
 published order: by range, code, message, and data. `analysis.RankNames` is the
-typo ranking behind every suggestion, and `When.Failures` explains a failed
-gate.
+typo ranking behind every suggestion. `When.Failures` and `AnyOf.Failures`
+explain failed gates. For alternatives, `failed` groups conditions by the
+one-based `alternative` index in declaration order, then by condition name.
+For unmatched variants the index counts condition maps across all variants.
 
 ### Completion, hover, and signature help
 
@@ -789,7 +831,7 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
   `bag:take(`, then the bindings in scope from the nearest outward, host
   globals, sandbox globals, and keywords. Each item replaces the whole
   identifier under the cursor and carries `sortText`, `kind`, `labelDetails`,
-  and inline documentation. A declaration is left out when its `when` gate
+  and inline documentation. A declaration is left out when its gate
   fails, the profile excludes it, a local shadows it, or calling it there would
   be a `forbidden-effect`. After `function npc.` it lists only the available
   entries the module does not define yet, as a snippet with the name,

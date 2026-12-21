@@ -340,9 +340,8 @@ func (view *SemanticView) describeMember(member *Member) description {
 		described.code = append(described.code, typed)
 	}
 	if !member.available {
-		for _, failed := range view.context.FailedConditions(member.gate) {
-			described.unavailable = append(described.unavailable, failed.String())
-		}
+		failed := view.context.failures(member.gate, member.anyOf)
+		described.unavailable = append(described.unavailable, failureReason(failed))
 	}
 	return described
 }

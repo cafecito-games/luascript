@@ -3,7 +3,6 @@ package analysis
 import (
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // contractReporter collects the findings of one view against its host
@@ -109,17 +108,13 @@ func (reporter *contractReporter) gated(span Span, name string, member *Member) 
 	if member == nil || member.available {
 		return
 	}
-	reporter.unavailable(span, name, member.gate)
+	reporter.unavailable(span, name, member.gate, member.anyOf)
 }
 
-func (reporter *contractReporter) unavailable(span Span, name string, gate When) {
-	failed := reporter.view.context.FailedConditions(gate)
-	reasons := make([]string, len(failed))
-	for index, failure := range failed {
-		reasons[index] = failure.String()
-	}
+func (reporter *contractReporter) unavailable(span Span, name string, when When, anyOf AnyOf) {
+	failed := reporter.view.context.failures(when, anyOf)
 	reporter.report(span, CodeUnavailable,
-		strconv.Quote(name)+" is unavailable here: "+strings.Join(reasons, "; "),
+		strconv.Quote(name)+" is unavailable here: "+failureReason(failed),
 		UnavailableData{Name: name, Failed: failed})
 }
 
@@ -472,7 +467,7 @@ func (reporter *contractReporter) chunk() {
 		quoted := strconv.Quote(entry.Name)
 		if !entry.Available {
 			for _, definition := range entry.Definitions {
-				reporter.unavailable(definitionNameSpan(definition), entry.Name, entry.Entry.When)
+				reporter.unavailable(definitionNameSpan(definition), entry.Name, entry.Entry.When, entry.Entry.AnyOf)
 			}
 			continue
 		}

@@ -270,6 +270,20 @@ func (validated *ValidatedContext) FailedConditions(gate When) []FailedCondition
 	return gate.Failures(validated.context.Conditions)
 }
 
+func (validated *ValidatedContext) available(when When, anyOf AnyOf) bool {
+	if anyOf != nil {
+		return anyOf.Matches(validated.context.Conditions)
+	}
+	return validated.Available(when)
+}
+
+func (validated *ValidatedContext) failures(when When, anyOf AnyOf) []FailedCondition {
+	if anyOf != nil {
+		return anyOf.Failures(validated.context.Conditions)
+	}
+	return validated.FailedConditions(when)
+}
+
 // SetMembers returns every member of a symbol set for this document: the
 // profile's constants followed by the document's symbols, each in declaration
 // order. It returns false when the profile declares no such set.

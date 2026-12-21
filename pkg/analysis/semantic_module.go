@@ -104,7 +104,8 @@ type Module struct {
 // EntryBinding is one declared entry and its definition in the document.
 type EntryBinding struct {
 	Name string
-	// Entry is a copy of the profile declaration.
+	// Entry is the single declaration or selected variant. If no variant
+	// matches, only AnyOf is set, listing all the alternatives in order.
 	Entry Entry
 	// Available reports whether the entry's gate passes under the active
 	// conditions.
@@ -166,7 +167,7 @@ func (state *inference) resolveChunk() {
 	}
 	seeds := make(map[*Binding]Value)
 	for _, binding := range view.entries {
-		if binding.Function != nil {
+		if binding.Function != nil && binding.hasContract(state.profile.Chunk) {
 			seedParameters(state, seeds, binding.Function, binding.Entry)
 		}
 	}
@@ -248,9 +249,9 @@ func (state *inference) resolveModule() Module {
 		module.Status, module.Table = state.candidateModule()
 	}
 
-	if module.Table != nil && state.profile.Chunk != nil {
-		for _, name := range sortedNames(state.profile.Chunk.Entries) {
-			module.Entries = append(module.Entries, state.bindEntry(module.Table, name))
+	if module.Table != nil {
+		for _, entry := range state.moduleEntries {
+			module.Entries = append(module.Entries, bindEntry(module.Table, entry))
 		}
 	}
 	return module
@@ -268,12 +269,10 @@ func (state *inference) candidateModule() (ModuleStatus, *Table) {
 			continue
 		}
 		all = append(all, table)
-		if state.profile.Chunk != nil {
-			for name := range state.profile.Chunk.Entries {
-				if table.fields[name] != nil {
-					definesEntry = append(definesEntry, table)
-					break
-				}
+		for _, entry := range state.moduleEntries {
+			if table.fields[entry.Name] != nil {
+				definesEntry = append(definesEntry, table)
+				break
 			}
 		}
 		if table.targeted || holdsDocumentFunction(table) {
@@ -304,14 +303,8 @@ func holdsDocumentFunction(table *Table) bool {
 	return false
 }
 
-func (state *inference) bindEntry(table *Table, name string) EntryBinding {
-	declared := state.profile.Chunk.Entries[name]
-	binding := EntryBinding{
-		Name:      name,
-		Entry:     declared,
-		Available: state.view.context.Available(declared.When),
-	}
-	field := table.fields[name]
+func bindEntry(table *Table, binding EntryBinding) EntryBinding {
+	field := table.fields[binding.Name]
 	if field != nil {
 		binding.Definitions = sourceOrdered(field.definitions)
 	}

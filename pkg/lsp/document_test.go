@@ -498,3 +498,35 @@ func TestReturnedFunctionFieldsChangeForOneDocumentAtTheSameVersion(t *testing.T
 	require.NoError(t, session.End())
 	assert.Len(t, publications(t, session.Received(), bearURI), 1)
 }
+
+func TestChangingContextReselectsAnEntryVariant(t *testing.T) {
+	profile, err := analysis.LoadProfile([]byte(`{
+		"schema_version":1,
+		"globals":{"mutate":{"type":{"function":{}},"effects":["mutates-player"]}},
+		"chunk":{"returns":"module","entry_variants":{"on_used":[
+			{"when":{"kind":{"in":["item"]}},"returns":["boolean"]},
+			{"when":{"kind":{"in":["shared"]}},"returns":["integer"],"forbid_effects":["mutates-player"]}
+		]}}
+	}`))
+	require.NoError(t, err)
+	session := start(t, newServer(t, lsp.Options{Profile: profile, Limits: immediate()}))
+	item := json.RawMessage(`{"schema_version":1,"conditions":{"kind":"item"}}`)
+	_, err = session.Initialize(snippetClient(item))
+	require.NoError(t, err)
+	const source = "local m = {}\nfunction m.on_used() mutate() return true end\nreturn m"
+	require.NoError(t, session.Open(wolfURI, 1, source))
+	check := func(codes ...string) {
+		t.Helper()
+		published, err := session.DiagnosticsAt(wolfURI, 1)
+		require.NoError(t, err)
+		assert.Equal(t, append([]string{}, codes...), diagnosticCodes(t, published))
+	}
+	check()
+	require.NoError(t, session.SetContext(wolfURI, json.RawMessage(`{"schema_version":1,"conditions":{"kind":"shared"}}`)))
+	check("forbidden-effect", "return-type")
+	require.NoError(t, session.SetContext(wolfURI, json.RawMessage(`{"schema_version":1}`)))
+	check("unavailable")
+	require.NoError(t, session.SetContext(wolfURI, item))
+	check()
+	require.NoError(t, session.End())
+}

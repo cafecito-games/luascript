@@ -139,7 +139,13 @@ type When map[string]Predicate
 
 // Matches reports whether every predicate is satisfied by conditions.
 func (gate When) Matches(conditions map[string]Scalar) bool {
-	return len(gate.Unmet(conditions)) == 0
+	for key, predicate := range gate {
+		active, present := conditions[key]
+		if !predicate.Matches(active, present) {
+			return false
+		}
+	}
+	return true
 }
 
 // Unmet returns, in sorted order, the keys whose predicates conditions do not
@@ -171,12 +177,54 @@ func cloneWhen(gate When) When {
 	return clone
 }
 
-func (reader decoder) when(members map[string]*jsonNode, parent string) (When, error) {
-	node, ok := members["when"]
-	if !ok {
-		return nil, nil
+// AnyOf gates a declaration on at least one matching When. Use either
+// When or AnyOf on a declaration. AnyOf and each alternative must be nonempty.
+type AnyOf []When
+
+// Matches reports whether at least one alternative passes.
+func (alternatives AnyOf) Matches(conditions map[string]Scalar) bool {
+	for _, when := range alternatives {
+		if when.Matches(conditions) {
+			return true
+		}
 	}
-	path := memberPath(parent, "when")
+	return false
+}
+
+// Failures returns every failing predicate in alternative order, then
+// condition name order, or nil if any alternative passes.
+func (alternatives AnyOf) Failures(conditions map[string]Scalar) []FailedCondition {
+	if alternatives.Matches(conditions) {
+		return nil
+	}
+	var failed []FailedCondition
+	for index, when := range alternatives {
+		group := when.Failures(conditions)
+		for i := range group {
+			group[i].Alternative = index + 1
+		}
+		failed = append(failed, group...)
+	}
+	return failed
+}
+
+func (reader decoder) gate(members map[string]*jsonNode, parent string) (When, AnyOf, error) {
+	var when When
+	var anyOf AnyOf
+	var err error
+	if node, ok := members["when"]; ok {
+		when, err = reader.when(node, memberPath(parent, "when"))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if node, ok := members["any_of"]; ok {
+		anyOf, err = decodeList(reader, node, memberPath(parent, "any_of"), reader.when)
+	}
+	return when, anyOf, err
+}
+
+func (reader decoder) when(node *jsonNode, path string) (When, error) {
 	if err := reader.expect(node, path, jsonObject); err != nil {
 		return nil, err
 	}
@@ -214,8 +262,30 @@ func (reader decoder) when(members map[string]*jsonNode, parent string) (When, e
 	return gate, nil
 }
 
-func (validation *validator) when(gate When, parent string) error {
-	path := memberPath(parent, "when")
+func (validation *validator) gate(when When, anyOf AnyOf, parent string) error {
+	if anyOf == nil {
+		return validation.when(when, memberPath(parent, "when"))
+	}
+	path := memberPath(parent, "any_of")
+	if when != nil {
+		return validation.fail(path, "cannot declare both when and any_of")
+	}
+	if len(anyOf) == 0 {
+		return validation.fail(path, "must list at least one alternative")
+	}
+	for index, alternative := range anyOf {
+		location := elementPath(path, index)
+		if len(alternative) == 0 {
+			return validation.fail(location, "must declare at least one condition")
+		}
+		if err := validation.when(alternative, location); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (validation *validator) when(gate When, path string) error {
 	for _, key := range sortedNames(gate) {
 		predicatePath := memberPath(path, key)
 		if key == "" {
@@ -254,6 +324,8 @@ func (validation *validator) when(gate When, parent string) error {
 // {"condition":"kind","in":["npc"],"actual":"item"}. actual is omitted when
 // the document sets no value for the condition.
 type FailedCondition struct {
+	// Alternative is the one-based index of an AnyOf branch, zero for When.
+	Alternative int `json:"alternative,omitempty"`
 	// Condition is the condition name the predicate tests.
 	Condition string `json:"condition"`
 	// In and Min are the predicate, exactly one of which is set.
@@ -327,4 +399,24 @@ func (gate When) Failures(conditions map[string]Scalar) []FailedCondition {
 		failures = append(failures, failed)
 	}
 	return failures
+}
+
+// failureReason keeps alternatives separate so a disjunction is never
+// presented as if all its conditions had to hold together.
+func failureReason(failed []FailedCondition) string {
+	var groups []string
+	for len(failed) > 0 {
+		alternative := failed[0].Alternative
+		var reasons []string
+		for len(failed) > 0 && failed[0].Alternative == alternative {
+			reasons = append(reasons, failed[0].String())
+			failed = failed[1:]
+		}
+		group := strings.Join(reasons, "; ")
+		if alternative != 0 {
+			group = "(" + group + ")"
+		}
+		groups = append(groups, group)
+	}
+	return strings.Join(groups, " or ")
 }
