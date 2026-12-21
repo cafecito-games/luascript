@@ -60,4 +60,59 @@
 // sandbox.exclude list narrows that catalog for analysis only:
 // [ValidatedProfile.Sandbox] omits the excluded entries, while [LiveCatalog]
 // and the runtime are unchanged. Hosts enforce their own runtime restrictions.
+//
+// # Syntax snapshots
+//
+// [ParseSyntax] builds an immutable [SyntaxSnapshot] of one source text. It
+// follows the compiler's grammar but keeps going where the compiler stops:
+// absent syntax becomes a missing [Node], stray tokens an error node, and
+// every departure is listed as a [Recovery]. A snapshot holds the tokens,
+// the comments, the node tree and a [SourceMap] that converts between byte
+// offsets, UTF-16 protocol positions and compiler positions. Operator and
+// suffix chains nest as deep as they are long, so descend with [Node.Walk]
+// or a loop rather than recursion. [Node.Incomplete] marks every subtree
+// that contains missing or malformed syntax.
+//
+// # Semantic view
+//
+// [Analyze] combines a snapshot with a [ValidatedContext] into an immutable
+// [SemanticView], the answer to what a script can reach at any position:
+//
+//	snapshot, err := analysis.ParseSyntax(source, analysis.SyntaxOptions{ReservedGlobal: profile.ReservedGlobal()})
+//	view, err := analysis.Analyze(snapshot, context, analysis.SemanticOptions{})
+//
+// The view resolves every name to a [Binding], a host global, a sandbox
+// builtin, an excluded builtin or nothing ([SemanticView.ReferenceOf]), and
+// lists the bindings in scope at a cursor ([SemanticView.VisibleAt]). It
+// gives every expression a [Value] ([SemanticView.ValueOf]), following
+// field chains, local aliases, method results and multiple results through
+// assignments and branches. It reports how each member access and call
+// resolved ([SemanticView.MemberOf], [SemanticView.CallOf]), which table
+// the chunk returns and which functions are the profile's entries
+// ([SemanticView.Module]), and the type a position expects from an argument
+// list, an equality or an entry's results ([SemanticView.ExpectedAt]).
+//
+// Entry parameters take their declared types by position, whatever the
+// script names them. Parameters of other document functions take the types
+// their callers pass, when every caller is known and they agree.
+//
+// The view never guesses. A value is unknown when the evidence is missing
+// or ambiguous: a computed index, a union receiver, branches that disagree,
+// a local a closure assigns, a function that reaches code the analysis
+// cannot see. Unknown is never proof that code is safe or that a name does
+// not exist. Statuses such as [MemberNotFound] and [EntryMissing] are
+// reported only where every alternative is declared.
+//
+// The work is bounded. Scopes and bindings cost time linear in the source.
+// Inference repeats whole passes until its summaries settle, within
+// [SemanticOptions.MaxPasses] passes and [SemanticOptions.MaxSteps] steps.
+// [SemanticView.Limits] names any budget that ran out, including the
+// snapshot's depth limit, and the values that depended on the unfinished
+// work are unknown. Recursion follows blocks and function bodies only,
+// which [SyntaxOptions.MaxDepth] bounds.
+//
+// A view is a pure function of its snapshot, context and options. It holds
+// no state shared with other views, so documents cannot affect each other,
+// and a caller replaces a view by building a new one from the current text
+// and context.
 package analysis
