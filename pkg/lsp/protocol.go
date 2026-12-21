@@ -169,6 +169,9 @@ type ExperimentalCapabilities struct {
 	// SymbolReferencesProvider reports that the server answers
 	// MethodSymbolReferences.
 	SymbolReferencesProvider bool `json:"symbolReferencesProvider,omitempty"`
+	// SymbolAtPositionProvider reports that the server answers
+	// MethodSymbolAtPosition.
+	SymbolAtPositionProvider bool `json:"symbolAtPositionProvider,omitempty"`
 }
 
 // initialize fixes the session's profile, default context and client

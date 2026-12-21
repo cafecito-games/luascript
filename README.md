@@ -474,7 +474,7 @@ none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
 `signature-help`, `diagnose`, `code-actions`, `semantic-tokens`,
 `document-symbols`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`,
-`symbol-references`, `folding-ranges`, `selection-ranges`, `inlay-hints`,
+`symbol-references`, `symbol-at-position`, `folding-ranges`, `selection-ranges`, `inlay-hints`,
 `format`, `format-range`, and `format-on-type` are the
 [headless queries](#headless-queries), which print
 what the language server would answer for one source text. A script file with
@@ -502,7 +502,7 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`, `symbol-at-position`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
 | `--uri <uri>` | `code-actions`, `definition`, `references`, `rename`, `symbol-references` | Name of the document in the printed edits and locations (default `luascript-headless:/source`); never resolved or read |
 | `--include-declaration` | `references` | Include the declaration of the local |
 | `--new-name <name>` | `rename` | The name to give the local |
@@ -794,6 +794,7 @@ highlights, err := view.DocumentHighlights(offset)
 target, err := view.PrepareRename(offset)
 edit, err := view.Rename(offset, analysis.RenameOptions{URI: uri, NewName: "total"})
 uses, err := view.SymbolReferences(uri, "items", "pelt")
+symbol, err := view.SymbolAtPosition(offset)
 ```
 
 - **Semantic tokens** use the legend `analysis.SemanticTokenLegend()` returns.
@@ -829,6 +830,12 @@ uses, err := view.SymbolReferences(uri, "items", "pelt")
   References and highlights return the same places from a cursor on either
   spelling. In a plain quoted key, the cursor can touch either edge of the
   name and the returned range covers the name alone.
+- **Symbol at position** returns the set, name, UTF-16 name range and whether
+  the active declarations include the label. It follows the same resolution
+  as symbol references, including local aliases and plain quoted keys.
+  Profile constants count as declared. A missing label on a known set still
+  returns its identity with `declared: false`. A cursor without a symbol
+  identity returns `null`.
 
 ## Language server
 
@@ -909,6 +916,11 @@ of a document is whatever the client last sent. Logs go to stderr.
   `luascript/symbolReferences` request takes `{uri, set, name}` and returns the
   locations in that one open document, and
   `capabilities.experimental.luascript.symbolReferencesProvider` advertises it.
+  `luascript/symbolAtPosition` takes `{textDocument: {uri}, position: {line, character}}`
+  for an open document and returns `{set, name, range, declared}` or `null`.
+  The range covers just the spelling of the label. The result reflects the
+  current context, including replacements without a text version change.
+  `capabilities.experimental.luascript.symbolAtPositionProvider` advertises it.
 - **Structure and formatting.** The server answers
   `textDocument/foldingRange`, `textDocument/selectionRange`,
   `textDocument/inlayHint` (parameter names, never for the implicit receiver
@@ -1043,6 +1055,7 @@ luascript highlight --profile p.json --context c.json --offset 42 hook.lua
 luascript prepare-rename --profile p.json --context c.json --offset 42 hook.lua
 luascript rename --profile p.json --context c.json --offset 42 --uri script:/hook --new-name total hook.lua
 luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
+luascript symbol-at-position --profile p.json --context c.json --offset 42 hook.lua
 luascript folding-ranges hook.lua
 luascript selection-ranges --offsets 42,97 hook.lua
 luascript inlay-hints --type-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
@@ -1067,6 +1080,9 @@ The other queries print `SemanticTokens`, a `DocumentSymbol` array, a
 A query whose result names the document takes `--uri`, an opaque name that is
 copied into the result and never read. A rename the analysis rejects, a symbol
 set the profile does not declare, and a missing required flag are invalid input.
+
+`symbol-at-position` prints the same object as `luascript/symbolAtPosition` or
+`null`, using `--offset` to place the cursor.
 
 `code-actions` prints the `CodeAction` array (`[]` when there is none) for a
 cursor at the offset: the [quick fixes](#quick-fixes) for the diagnostics the

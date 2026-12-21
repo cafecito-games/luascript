@@ -454,6 +454,15 @@ var queries = []Query{
 		whole: true,
 	},
 	{
+		Name:    "symbol-at-position",
+		Summary: "Print the host symbol identity, range and declaration status at a byte offset, or null.",
+		Method:  "luascript/symbolAtPosition",
+		Cursor:  true,
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return diagnosis.View.SymbolAtPosition(input.Offset)
+		},
+	},
+	{
 		Name:    "folding-ranges",
 		Summary: "Print the ranges of lines that fold: blocks, tables, argument lists, long strings and comments.",
 		Method:  "textDocument/foldingRange",

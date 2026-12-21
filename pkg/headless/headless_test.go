@@ -57,7 +57,8 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
 		"highlight": true, "prepare-rename": true, "rename": true, "symbol-references": true,
-		"folding-ranges": true, "selection-ranges": true, "inlay-hints": true,
+		"symbol-at-position": true,
+		"folding-ranges":     true, "selection-ranges": true, "inlay-hints": true,
 		"format": true, "format-range": true, "format-on-type": true,
 	}, names)
 	_, ok := headless.Lookup("reformat")
@@ -432,13 +433,14 @@ func TestRequestParamsPlaceArgumentsWhereTheRequestTakesThem(t *testing.T) {
 		arguments headless.Arguments
 		expected  string
 	}{
-		"hover":             {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
-		"semantic-tokens":   {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
-		"document-symbols":  {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
-		"references":        {headless.Arguments{"includeDeclaration": true}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"context":{"includeDeclaration":true}}`},
-		"prepare-rename":    {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
-		"rename":            {headless.Arguments{"newName": "grab"}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"newName":"grab"}`},
-		"symbol-references": {headless.Arguments{"set": "items", "name": "pelt"}, `{"uri":"uzirworld-script:/wolf-hunt","set":"items","name":"pelt"}`},
+		"hover":              {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
+		"semantic-tokens":    {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
+		"document-symbols":   {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"}}`},
+		"references":         {headless.Arguments{"includeDeclaration": true}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"context":{"includeDeclaration":true}}`},
+		"prepare-rename":     {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
+		"rename":             {headless.Arguments{"newName": "grab"}, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2},"newName":"grab"}`},
+		"symbol-references":  {headless.Arguments{"set": "items", "name": "pelt"}, `{"uri":"uzirworld-script:/wolf-hunt","set":"items","name":"pelt"}`},
+		"symbol-at-position": {nil, `{"textDocument":{"uri":"uzirworld-script:/wolf-hunt"},"position":{"line":5,"character":2}}`},
 	} {
 		params, err := query(t, name).RequestParams(documentURI, sourceMap, offset, testCase.arguments)
 		require.NoError(t, err, name)

@@ -1,0 +1,15 @@
+{
+  "set": "pages",
+  "name": "end_conversation",
+  "range": {
+    "start": {
+      "line": 0,
+      "character": 14
+    },
+    "end": {
+      "line": 0,
+      "character": 30
+    }
+  },
+  "declared": true
+}
