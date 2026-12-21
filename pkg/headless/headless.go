@@ -459,7 +459,8 @@ var queries = []Query{
 		}},
 		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
 			ranges, err := diagnosis.Syntax.SelectionRanges(input.Arguments.Offsets("positions"))
-			if errors.Is(err, analysis.ErrInvalidQueryOptions) {
+			var tooDeep *analysis.SelectionTooDeepError
+			if errors.Is(err, analysis.ErrInvalidQueryOptions) || errors.As(err, &tooDeep) {
 				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 			}
 			return ranges, err
@@ -802,8 +803,9 @@ type Input struct {
 // A failure that wraps ErrInvalidInput is the caller's to fix: arguments
 // the query does not declare or of the wrong kind, a place no cursor can
 // be at, or a request the analysis rejects, such as a rename of something
-// that is not a local, format options the one style cannot honor or a
-// format that would grow the source over the active byte limit.
+// that is not a local, format options the one style cannot honor, a
+// format that would grow the source over the active byte limit or a
+// selection that nests deeper than analysis.MaxSelectionRangeDepth.
 //
 // The answer depends only on the query and the input.
 func (query Query) Answer(input Input) (json.RawMessage, error) {

@@ -36,7 +36,8 @@ type FoldingRange struct {
 //
 // A body, table or argument list that is not closed is left out, because
 // where it ends is a guess, and so is a long comment without its closing
-// bracket. Of several ranges that start on one line only the longest is
+// bracket. A body is closed by the keyword that belongs to its construct
+// and by no other: "until" after the body of a "do" closes nothing. Of several ranges that start on one line only the longest is
 // kept, since an editor offers one fold a line. The result is ordered by
 // start line, is never nil, and depends only on the snapshot.
 func (snapshot *SyntaxSnapshot) FoldingRanges() []FoldingRange {
@@ -58,8 +59,7 @@ func (snapshot *SyntaxSnapshot) FoldingRanges() []FoldingRange {
 			if node.parent.kind == NodeChunk || node.endToken >= snapshot.significantCount {
 				continue
 			}
-			switch snapshot.tokenText(node.endToken) {
-			case "end", "else", "elseif", "until":
+			if snapshot.endsBody(node) {
 				add(node.parent.span.Start, beforeLineOf(node.endToken), "")
 			}
 		case NodeTableExpression, NodeArgumentList:
@@ -123,4 +123,29 @@ func (snapshot *SyntaxSnapshot) FoldingRanges() []FoldingRange {
 		}
 	}
 	return kept
+}
+
+// endsBody reports whether the token after a body is the keyword that
+// ends it: "until" for a repeat loop, "else", "elseif" or the "end" of
+// the statement for a clause of an "if", and the construct's own "end"
+// for everything else.
+func (snapshot *SyntaxSnapshot) endsBody(body *Node) bool {
+	owner := body.parent
+	closing := snapshot.tokens[body.endToken]
+	if closing.kind != TokenKeyword {
+		return false
+	}
+	text := snapshot.tokenText(body.endToken)
+	switch owner.kind {
+	case NodeRepeatStatement:
+		return text == "until"
+	case NodeIfClause, NodeElseIfClause:
+		if text == "else" || text == "elseif" {
+			return true
+		}
+		owner = owner.parent
+	case NodeElseClause:
+		owner = owner.parent
+	}
+	return text == "end" && closedByEnd(owner.kind) && !owner.unterminated && owner.endToken == body.endToken+1
 }

@@ -329,6 +329,24 @@ func TestFormattingThatWouldExceedTheSourceLimitFails(t *testing.T) {
 	assert.JSONEq(t, `[{"startLine":0,"endLine":2}]`, string(result))
 }
 
+// A selection that nests deeper than the limit is refused with the limit,
+// never answered with steps left out.
+func TestSelectionDeeperThanTheLimitFailsAndNamesIt(t *testing.T) {
+	session := startExample(t)
+	require.NoError(t, session.Open(wolfURI, 1, "return "+strings.Repeat("a + ", 200)+"a"))
+	_, err := session.Call("textDocument/selectionRange", with(document(wolfURI), map[string]any{
+		"positions": []any{protocolPosition(0, 0), protocolPosition(0, 7)},
+	}))
+	failure := responseError(t, err)
+	assert.Equal(t, int(lsp.CodeRequestFailed), failure.Code)
+	assert.Equal(t, "the selection at byte offset 7 nests 202 ranges deep, over the limit of 128", failure.Message)
+	assert.JSONEq(t, `{"limit":"selection-range-depth","maximum":128}`, string(failure.Data))
+
+	result, err := session.Call("textDocument/selectionRange", with(document(wolfURI), map[string]any{"positions": []any{protocolPosition(0, 0)}}))
+	require.NoError(t, err)
+	assert.Contains(t, string(result), `"parent"`)
+}
+
 // Two documents are laid out independently, and repeated requests return
 // the same bytes.
 func TestEditingRequestsAreIsolatedPerDocumentAndRepeatable(t *testing.T) {

@@ -217,7 +217,10 @@
 // analysis.SemanticView.InlayHints, whose hints name parameters and never
 // the implicit receiver of a method call. More positions than
 // analysis.MaxSelectionRangePositions are rejected with
-// [CodeInvalidParams].
+// [CodeInvalidParams], and a position whose ranges nest deeper than
+// analysis.MaxSelectionRangeDepth fails the request with
+// [CodeRequestFailed] and [LimitSelectionRangeDepth] instead of being
+// answered with a shortened chain.
 //
 // textDocument/formatting and textDocument/rangeFormatting answer with the
 // edits of analysis.SyntaxSnapshot.Format and FormatRange, which define the

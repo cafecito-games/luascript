@@ -222,10 +222,11 @@ func requireSafeOnType(t testing.TB, source string, offset int, reservedGlobal b
 	repeated, err := snapshot.FormatOnType(offset, OnTypeFormatTrigger, twoSpaces)
 	require.NoError(t, err)
 	require.Equal(t, edits, repeated)
+	result := applyTextEdits(t, source, edits)
+	requireTheIndentationOfFormat(t, snapshot, offset, result)
 	if len(edits) == 0 {
 		return
 	}
-	result := applyTextEdits(t, source, edits)
 	ends, others := countEnds(t, source, reservedGlobal)
 	resultEnds, resultOthers := countEnds(t, result, reservedGlobal)
 	require.Equal(t, others, resultOthers, "tokens of %q at %d", source, offset)
@@ -243,6 +244,31 @@ func requireSafeOnType(t testing.TB, source string, offset int, reservedGlobal b
 	if snapshot.Complete() {
 		require.Fail(t, "a complete document lacks no end", "%q at %d became %q", source, offset, result)
 	}
+}
+
+// requireTheIndentationOfFormat checks that a line break in front of code
+// in a complete document leaves that line indented as Format indents it.
+func requireTheIndentationOfFormat(t testing.TB, snapshot *SyntaxSnapshot, offset int, result string) {
+	t.Helper()
+	source := snapshot.Source()
+	line := snapshot.lineOf(offset)
+	lineStart := snapshot.sourceMap.protocolLineStarts[line]
+	code := offset + len(source[offset:]) - len(strings.TrimLeft(source[offset:], " \t\v\f"))
+	index, onToken := snapshot.TokenAt(code)
+	if !snapshot.Complete() || line == 0 || !isBlank(source[lineStart:offset]) || snapshot.insideCommentOrToken(lineStart) ||
+		snapshot.insideCommentOrToken(offset) || !onToken || snapshot.tokens[index].span.Start != code {
+		return
+	}
+	edits, err := snapshot.Format(twoSpaces)
+	require.NoError(t, err)
+	indentation := func(text string) string {
+		sourceMap, err := NewSourceMap([]byte(text))
+		require.NoError(t, err)
+		start, err := sourceMap.PositionToOffset(Position{Line: line})
+		require.NoError(t, err)
+		return text[start : len(text)-len(strings.TrimLeft(text[start:], " \t\v\f"))]
+	}
+	require.Equal(t, indentation(applyTextEdits(t, source, edits)), indentation(result), "line %d of %q", line, source)
 }
 
 func TestOnTypeFormattingIsSafeAtEveryLineStartOfEverySeed(t *testing.T) {

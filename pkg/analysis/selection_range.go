@@ -11,6 +11,22 @@ const (
 	MaxSelectionRangeDepth = 128
 )
 
+// SelectionTooDeepError reports a position whose ranges nest deeper than
+// MaxSelectionRangeDepth. Nothing is answered for the request, because a
+// chain with steps left out would grow a selection past text the user
+// expects it to stop at.
+type SelectionTooDeepError struct {
+	// Offset is the first requested byte offset that nests too deep.
+	Offset int
+	// Limit is MaxSelectionRangeDepth and Actual the depth found.
+	Limit  int
+	Actual int
+}
+
+func (failure *SelectionTooDeepError) Error() string {
+	return fmt.Sprintf("the selection at byte offset %d nests %d ranges deep, over the limit of %d", failure.Offset, failure.Actual, failure.Limit)
+}
+
 // SelectionRange is a range an editor can grow its selection to, with the
 // next larger one as its parent. It encodes as the protocol's
 // SelectionRange.
@@ -35,15 +51,13 @@ type SelectionRange struct {
 // statement around it. Incomplete source answers from the tree as far as
 // it was recovered.
 //
-// A position nested deeper than MaxSelectionRangeDepth keeps its innermost
-// and its outermost ranges, each half of that many, and skips the ones in
-// between; only a very long chain of operators or suffixes nests that
-// deep.
-//
 // The result has one entry per offset, in the order given, and is never
 // nil. It fails for an offset outside the source or inside a UTF-8
-// sequence, and with ErrInvalidQueryOptions for more than
-// MaxSelectionRangePositions offsets. The result depends only on the
+// sequence, with ErrInvalidQueryOptions for more than
+// MaxSelectionRangePositions offsets, and with a *SelectionTooDeepError
+// for a position whose ranges nest deeper than MaxSelectionRangeDepth,
+// which only a very long chain of operators or suffixes does. No chain is
+// ever shortened. The result depends only on the
 // snapshot and the offsets.
 func (snapshot *SyntaxSnapshot) SelectionRanges(offsets []int) ([]SelectionRange, error) {
 	if len(offsets) > MaxSelectionRangePositions {
@@ -58,8 +72,7 @@ func (snapshot *SyntaxSnapshot) SelectionRanges(offsets []int) ([]SelectionRange
 	for index, offset := range offsets {
 		spans := snapshot.enclosingSpans(offset)
 		if len(spans) > MaxSelectionRangeDepth {
-			inner := MaxSelectionRangeDepth / 2
-			spans = append(spans[:inner:inner], spans[len(spans)-(MaxSelectionRangeDepth-inner):]...)
+			return nil, &SelectionTooDeepError{Offset: offset, Limit: MaxSelectionRangeDepth, Actual: len(spans)}
 		}
 		var outer *SelectionRange
 		for position := len(spans) - 1; position >= 0; position-- {

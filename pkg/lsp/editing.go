@@ -69,7 +69,18 @@ func selectionRangeFeature() feature {
 					}
 					offsets[index] = offset
 				}
-				return snapshot.SelectionRanges(offsets)
+				ranges, err := snapshot.SelectionRanges(offsets)
+				var tooDeep *analysis.SelectionTooDeepError
+				if errors.As(err, &tooDeep) {
+					// The chain is never shortened to fit: the request
+					// fails and names the limit.
+					return nil, &ResponseError{
+						Code:    CodeRequestFailed,
+						Message: tooDeep.Error(),
+						Data:    OverloadData{Limit: LimitSelectionRangeDepth, Maximum: tooDeep.Limit},
+					}
+				}
+				return ranges, err
 			})},
 	}
 }

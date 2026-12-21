@@ -41,8 +41,8 @@ const OnTypeFormatTrigger = "\n"
 //     which leaves the structure after it unknown.
 //   - The edited text, parsed again, has exactly one "end"-closed construct
 //     fewer without its "end", no more recoveries than before and no more
-//     unexpected text than before. An "end" that would be a duplicate
-//     fails this and is not inserted.
+//     unexpected text than before, and exactly one line more. An "end"
+//     that would be a duplicate fails this and is not inserted.
 //
 // # When nothing is returned
 //
@@ -86,7 +86,12 @@ func (snapshot *SyntaxSnapshot) FormatOnType(offset int, typed string, options F
 	})
 	engine := newLayoutEngine(snapshot)
 	for index := range before {
-		engine.arrive(index)
+		statementFirst := engine.arrive(index)
+		if snapshot.startsItsLine(index) {
+			// Format asks for the level of every line, which is where a
+			// continuation opens.
+			engine.lineLevel(index, statementFirst)
+		}
 		engine.leave(index)
 	}
 	level := engine.depth
@@ -140,6 +145,21 @@ func (snapshot *SyntaxSnapshot) insideCommentOrToken(offset int) bool {
 		return snapshot.tokens[index].malformed && snapshot.tokens[index].kind == TokenString
 	}
 	return false
+}
+
+// startsItsLine reports whether the token is the first on its line, with
+// nothing before it there but whitespace and comments that start on that
+// line. A token after a string or a comment that began on an earlier line
+// does not start one.
+func (snapshot *SyntaxSnapshot) startsItsLine(index int) bool {
+	start := snapshot.tokens[index].span.Start
+	lineStart := snapshot.sourceMap.protocolLineStarts[snapshot.lineOf(start)]
+	if index > 0 && snapshot.tokens[index-1].span.End > lineStart {
+		return false
+	}
+	comments := snapshot.comments
+	found := sort.Search(len(comments), func(candidate int) bool { return comments[candidate].Span.End > lineStart })
+	return found == len(comments) || comments[found].Span.Start >= lineStart
 }
 
 // startsWithin reports whether the token starts in [from, end).
@@ -290,5 +310,7 @@ func (snapshot *SyntaxSnapshot) closesOneBlock(edited string, inserted int) bool
 		return false
 	}
 	scanned := scannedSyntax{tokens: reparsed.tokens, comments: reparsed.comments}
-	return snapshot.sameLexicalContent(scanned, edited, inserted) && reparsed.unclosedBlocks() == snapshot.unclosedBlocks()-1
+	return snapshot.sameLexicalContent(scanned, edited, inserted) && reparsed.unclosedBlocks() == snapshot.unclosedBlocks()-1 &&
+		lineBreakCount(edited, false) == lineBreakCount(snapshot.source, false)+1 &&
+		lineBreakCount(edited, true) == lineBreakCount(snapshot.source, true)+1
 }

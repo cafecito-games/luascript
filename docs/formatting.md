@@ -27,9 +27,12 @@ one unit for each open block (`function`, `then`, `else`, `do`, and `repeat`
 bodies) and each open bracket (`(`, `[`, `{`).
 
 - A line that starts with what closes one (`end`, `else`, `elseif`, `until`,
-  `)`, `]`, `}`) is indented like the line that opened it.
-- Blocks and brackets opened on the same line indent what follows by one unit
-  together, so the body of `call(function()` is one level deep.
+  `)`, `]`, `}`) is indented one unit less than the lines inside it.
+- A block always indents its statements. A bracket followed on its line by
+  another bracket or by a block gives its unit to that one, so the body of
+  `call(function()` and of `call({` is one level deep, and `end)` and `})`
+  close both. If the later one closes on the same line, as in
+  `call(first(1),`, the bracket has its unit back for the lines that follow.
 - A line that continues a statement begun on an earlier line, outside any
   bracket, is indented one unit more than that statement.
 - A comment on a line of its own is indented like the next line of code, unless
@@ -55,7 +58,9 @@ whitespace becomes empty.
 whitespace of a line comment and every line of a long string or long comment;
 the space between a token and a comment on the same line, so aligned trailing
 comments stay aligned; blank lines; each line's own ending (`\n`, `\r\n`, or
-`\r`); and whether the text ends with a line break.
+`\r`); and whether the text ends with a line break. Whitespace between a `\r`
+and a `\n` that are two separate line breaks also stays, because without it
+they would read as one.
 
 ```lua
 -- before
@@ -85,8 +90,8 @@ end
   edits (`[]`). Where the parser had to recover, the structure is a guess, and
   so would its layout be.
 - **A failed check.** The edits are applied to a copy and scanned again. If the
-  result does not hold the same tokens and comments as the original, the edits
-  are withheld. The rules above rule this out; it is checked all the same.
+  result does not hold the same tokens, comments, and number of lines as the
+  original, the edits are withheld. The rules above rule this out; it is checked all the same.
 - **Formatted text.** Formatting is idempotent: formatting the formatted text
   returns no edits.
 
@@ -124,8 +129,9 @@ line its statement starts on, when all of this holds:
 - The document scans: no unfinished string or comment, no stray character, and
   no syntax nested past the depth limit.
 - The edited text, parsed again, has exactly one construct fewer without its
-  `end`, no more recoveries, and no more unexpected text than before. An `end`
-  that would be a duplicate fails this check and is not inserted.
+  `end`, no more recoveries, no more unexpected text than before, and exactly
+  one line more. An `end` that would be a duplicate fails this check and is not
+  inserted.
 
 **Nothing is returned** for any other typed text, on the first line, when
 anything but whitespace precedes the cursor on its line, and inside a comment
@@ -135,16 +141,20 @@ is closed by `until` and gets no insertion.
 ## Folding, selection, and hints
 
 - **Folding ranges** (`SyntaxSnapshot.FoldingRanges`) cover a block body down
-  to the line before its closing keyword, a table constructor, a parenthesized
+  to the line before the keyword that closes it, a table constructor, a parenthesized
   argument list, a long string or long comment that spans lines, and a run
   of two or more lines that hold only line comments (kind `comment`). A
-  construct the source never closes does not fold. One range starts on a line:
+  construct the source never closes does not fold, and neither does a body
+  that stops at a keyword of another construct, such as `until` after `do`. One range starts on a line:
   the longest.
 - **Selection ranges** (`SyntaxSnapshot.SelectionRanges`) return, for each of up
   to 1024 offsets, the chain of ranges around it from the token or comment
   outward through every enclosing syntax node to the whole document. Each
-  parent strictly contains its child. A chain deeper than 128 keeps its
-  innermost and outermost ranges, 64 of each.
+  parent strictly contains its child. A position whose chain is deeper than
+  128 ranges, which takes a very long chain of operators, fails the request
+  and names the limit (`*analysis.SelectionTooDeepError`, `RequestFailed` with
+  `{"limit":"selection-range-depth","maximum":128}` from the server). A chain
+  is never shortened.
 - **Parameter hints** (`SemanticView.InlayHints`) label the arguments of a call
   in a range with the name of the parameter each one binds, as `name:`, for a
   host callable, a builtin, or a function of the document. The receiver of a

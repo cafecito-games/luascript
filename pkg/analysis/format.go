@@ -47,10 +47,11 @@ func (options FormatOptions) indentUnit() (string, error) {
 //     by one unit for each block ("function", "then", "else", "do" and
 //     "repeat" bodies) and each bracket ("(", "[" and "{") that is open at
 //     its start. A line that starts with what closes one, such as "end",
-//     "else", "until" or ")", is indented like the line that opened it.
-//     Blocks and brackets opened on the same line indent what follows by
-//     one unit together, so the body of "call(function()" is one level
-//     deep. A line that continues a statement begun on an earlier line,
+//     "else", "until" or ")", is indented one unit less than the lines
+//     inside it. A bracket followed on its line by another bracket or by
+//     a block that stays open past the line gives its unit to that one,
+//     so the body of "call(function()" and of "call({" is one level deep
+//     and "end)" and "})" close both. A line that continues a statement begun on an earlier line,
 //     outside any bracket, is indented one unit more than that statement
 //     for as long as the statement lasts.
 //   - A comment on a line of its own is indented like the next line of
@@ -74,15 +75,16 @@ func (options FormatOptions) indentUnit() (string, error) {
 // space between a token and a comment on the same line, so aligned
 // trailing comments stay aligned; blank lines; line endings, whichever of
 // "\n", "\r\n" and "\r" each line has; and whether the text ends with a
-// line break.
+// line break. Whitespace between a "\r" and a "\n" that are two line
+// breaks is kept as well, since without it they would read as one.
 //
 // # When nothing is returned
 //
 // A document that is not Complete is returned no edits: where syntax is
 // missing or unexpected the structure is a guess, and so would its layout
 // be. The edits are also withheld if the formatted text does not scan to
-// the same tokens and comments as the original, which the rules above rule
-// out and which is checked all the same.
+// the same tokens and comments as the original or does not have its
+// lines, which the rules above rule out and which is checked all the same.
 //
 // The result is never nil, is ordered by position, and its edits do not
 // overlap. Formatting the formatted text returns no edits. It fails for
@@ -183,10 +185,59 @@ func (snapshot *SyntaxSnapshot) acceptLayout(edits []layoutEdit) ([]TextEdit, er
 	if len(formatted) > snapshot.options.MaxSourceBytes {
 		return nil, &SourceTooLargeError{Limit: snapshot.options.MaxSourceBytes, Actual: len(formatted)}
 	}
-	if !snapshot.sameLexicalContent(scanSyntaxTokens(formatted, snapshot.options.ReservedGlobal), formatted, noToken) {
+	if !snapshot.sameLexicalContent(scanSyntaxTokens(formatted, snapshot.options.ReservedGlobal), formatted, noToken) ||
+		lineBreakCount(formatted, false) != lineBreakCount(snapshot.source, false) ||
+		lineBreakCount(formatted, true) != lineBreakCount(snapshot.source, true) {
 		return []TextEdit{}, nil
 	}
 	return snapshot.textEdits(edits), nil
+}
+
+// lineBreakCount counts the line breaks of text. An editor reads "\r\n"
+// as one break and every other "\r" and "\n" as one each. The compiler
+// also reads "\n\r" as one, which eitherOrder counts, so that the two
+// counts together say whether both still see the same lines.
+func lineBreakCount(text string, eitherOrder bool) int {
+	count := 0
+	for index := 0; index < len(text); index++ {
+		if !isLineBreakByte(text[index]) {
+			continue
+		}
+		count++
+		if index+1 < len(text) && isLineBreakByte(text[index+1]) && text[index+1] != text[index] && (eitherOrder || text[index] == '\r') {
+			index++
+		}
+	}
+	return count
+}
+
+// joinsLineBreaks reports whether removing source[runStart:runEnd], a run
+// of whitespace between two line break bytes, would make one line break
+// of two, for an editor or for the compiler.
+func joinsLineBreaks(source string, runStart, runEnd int) bool {
+	if runStart == 0 || source[runStart-1] == source[runEnd] {
+		return false
+	}
+	if source[runStart-1] == '\r' {
+		// An editor pairs "\r" with a "\n" that follows it.
+		return true
+	}
+	// The compiler pairs a break byte with the other one after it, from
+	// the left, so the last of the bytes before the run is free to pair
+	// only if the one before it did not take it.
+	first := runStart
+	for first > 0 && isLineBreakByte(source[first-1]) {
+		first--
+	}
+	free := false
+	for index := first; index < runStart; index++ {
+		free = true
+		if index+1 < runStart && source[index+1] != source[index] {
+			index++
+			free = false
+		}
+	}
+	return free
 }
 
 // textEdits converts ordered edits to protocol edits in one pass over the
@@ -288,13 +339,15 @@ func (snapshot *SyntaxSnapshot) layoutEdits(unit string) []layoutEdit {
 	}
 	// whitespaceRuns removes every run of whitespace in a gap that a line
 	// break follows, and returns where the run after the last break starts.
+	// A run between "\r" and "\n" stays: it is all that keeps two line
+	// breaks from becoming one.
 	whitespaceRuns := func(start, end int) int {
 		runStart := start
 		for offset := start; offset < end; offset++ {
 			if !isLineBreakByte(source[offset]) {
 				continue
 			}
-			if offset > runStart {
+			if offset > runStart && !joinsLineBreaks(source, runStart, offset) {
 				edits = append(edits, layoutEdit{span: Span{Start: runStart, End: offset}})
 			}
 			runStart = offset + 1

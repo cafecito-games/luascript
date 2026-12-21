@@ -251,6 +251,33 @@ func lexicalContent(t testing.TB, source string, reservedGlobal bool) (tokens, c
 	return tokens, comments, breaks.String()
 }
 
+// editorLines is the number of lines the protocol sees in source.
+func editorLines(t testing.TB, source string) int {
+	t.Helper()
+	sourceMap, err := NewSourceMap([]byte(source))
+	require.NoError(t, err)
+	return sourceMap.End().Line
+}
+
+// compilerLines is the number of line breaks the Lua scanner sees, which
+// takes "\r\n" and "\n\r" as one each.
+func compilerLines(source string) int {
+	lines := 0
+	for len(source) > 0 {
+		switch {
+		case strings.HasPrefix(source, "\r\n"), strings.HasPrefix(source, "\n\r"):
+			lines++
+			source = source[2:]
+		case source[0] == '\r', source[0] == '\n':
+			lines++
+			source = source[1:]
+		default:
+			source = source[1:]
+		}
+	}
+	return lines
+}
+
 // compiledCode compiles source and returns its bytecode with its line
 // table and constants, or the compiler's error.
 func compiledCode(source string, reservedGlobal bool) ([]byte, error) {
@@ -289,6 +316,8 @@ func requireSafeFormat(t testing.TB, source string, reservedGlobal, compile bool
 		require.Equal(t, tokens, formattedTokens, "tokens of %q", source)
 		require.Equal(t, comments, formattedComments, "comments of %q", source)
 		require.Equal(t, lineBreaks, formattedBreaks, "line breaks of %q", source)
+		require.Equal(t, editorLines(t, source), editorLines(t, result), "lines an editor counts in %q", source)
+		require.Equal(t, compilerLines(source), compilerLines(result), "lines the compiler counts in %q", source)
 
 		reformatted, err := ParseSyntax([]byte(result), parseOptions)
 		require.NoError(t, err)
@@ -424,6 +453,8 @@ func FuzzFormat(f *testing.F) {
 	}
 	f.Add("local a = b - -c\nlocal d = t[ [[key]] ]\r\nlocal e = 1 .. 2\rreturn ...", false)
 	f.Add("call(function()\nreturn 1\nend, {\n1,\n})\nlocal s = builder\n:add(1)", false)
+	f.Add("local a = 1\r \n\r\t\nreturn a\n \r", false)
+	f.Add("do work()\nnext(first(1),\nx)\nend", false)
 	f.Fuzz(func(t *testing.T, source string, reservedGlobal bool) {
 		if !utf8.ValidString(source) || len(source) > 1<<12 {
 			return

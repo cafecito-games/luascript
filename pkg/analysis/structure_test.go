@@ -218,28 +218,6 @@ func TestSelectionRangesRejectPositionsOutsideTheSourceAndTooMany(t *testing.T) 
 	require.ErrorIs(t, err, ErrInvalidQueryOptions)
 }
 
-func TestSelectionRangesOfADeepChainKeepTheInnermostAndOutermostRanges(t *testing.T) {
-	source := "return " + strings.Repeat("a + ", 3*MaxSelectionRangeDepth) + "a"
-	snapshot := mustParseSyntax(t, source)
-	texts := selections(t, snapshot, len("return "))
-	require.Len(t, texts, MaxSelectionRangeDepth)
-	assert.Equal(t, "a", texts[0])
-	assert.Equal(t, "a + a", texts[1])
-	assert.Equal(t, source, texts[len(texts)-1])
-	assert.Equal(t, source[len("return "):], texts[len(texts)-2])
-
-	half := MaxSelectionRangeDepth / 2
-	assert.Equal(t, strings.Repeat("a + ", half-1)+"a", texts[half-1], "the inner half grows one operand a step")
-	assert.Equal(t, strings.Repeat("a + ", 3*MaxSelectionRangeDepth+2-half)+"a", texts[half], "the outer half follows")
-
-	fitting := "return " + strings.Repeat("a + ", MaxSelectionRangeDepth-2) + "a"
-	shallow := selections(t, mustParseSyntax(t, fitting), len("return "))
-	require.Len(t, shallow, MaxSelectionRangeDepth, "a chain that fits is not shortened")
-	for index := range MaxSelectionRangeDepth - 1 {
-		assert.Equal(t, strings.Repeat("a + ", index)+"a", shallow[index])
-	}
-}
-
 // hints renders inlay hints as "line:character label".
 func hints(t testing.TB, context *ValidatedContext, source string) []string {
 	t.Helper()

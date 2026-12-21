@@ -190,9 +190,11 @@ type layoutEntry struct {
 	kind layoutEntryKind
 	// line is the line the construct opened on.
 	line int
-	// indents reports that the construct adds a level. Of the blocks and
-	// brackets opened on one line only the last one does.
+	// indents reports that the construct adds a level. A block always
+	// does. A bracket gives its level to a bracket or block that opens
+	// later on the same line, which took it.
 	indents bool
+	took    bool
 	// until is the token index a continuation ends before: the end of the
 	// statement it continues.
 	until int
@@ -226,9 +228,10 @@ func newLayoutEngine(snapshot *SyntaxSnapshot) *layoutEngine {
 func (engine *layoutEngine) push(entry layoutEntry) {
 	if entry.kind != layoutContinuation && len(engine.stack) > 0 {
 		top := &engine.stack[len(engine.stack)-1]
-		if top.kind != layoutContinuation && top.line == entry.line && top.indents {
+		if top.kind == layoutBracket && top.line == entry.line && top.indents {
 			top.indents = false
 			engine.depth--
+			entry.took = true
 		}
 	}
 	entry.indents = true
@@ -236,12 +239,22 @@ func (engine *layoutEngine) push(entry layoutEntry) {
 	engine.stack = append(engine.stack, entry)
 }
 
+// pop closes the innermost entry. One that closes on the line it opened
+// on gives the level it took back to the bracket around it, whose later
+// lines are indented again. One that closes on a later line keeps it, so
+// that what follows "end" in "call(function() ... end, ...)" lines up
+// with the call.
 func (engine *layoutEngine) pop() {
 	last := len(engine.stack) - 1
-	if engine.stack[last].indents {
+	closed := engine.stack[last]
+	if closed.indents {
 		engine.depth--
 	}
 	engine.stack = engine.stack[:last]
+	if closed.took && closed.line == engine.line && last > 0 && !engine.stack[last-1].indents {
+		engine.stack[last-1].indents = true
+		engine.depth++
+	}
 }
 
 // popBlock closes the innermost open block and whatever was left open

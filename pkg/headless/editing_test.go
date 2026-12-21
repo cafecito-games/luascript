@@ -111,6 +111,7 @@ func TestEditingInputIsCheckedAndRejectedWithItsReason(t *testing.T) {
 		{"selection past the end", "selection-ranges", unformatted, headless.Input{Arguments: headless.Arguments{"positions": []int{0, len(unformatted) + 1}}}, `argument "positions": byte offset is outside the source`},
 		{"selection inside a character", "selection-ranges", "return \"é\"", headless.Input{Arguments: headless.Arguments{"positions": []int{9}}}, `argument "positions": byte offset is inside a UTF-8 sequence`},
 		{"selection of too many offsets", "selection-ranges", unformatted, headless.Input{Arguments: headless.Arguments{"positions": make([]int, analysis.MaxSelectionRangePositions+1)}}, "over the limit of 1024"},
+		{"selection in a chain deeper than the limit", "selection-ranges", "return " + strings.Repeat("a + ", 200) + "a", headless.Input{Arguments: headless.Arguments{"positions": []int{7}}}, "nests 202 ranges deep, over the limit of 128"},
 		{"hints from a negative start", "inlay-hints", unformatted, headless.Input{Arguments: headless.Arguments{"start": -1}}, `argument "start": byte offset is outside the source`},
 		{"hints with a text start", "inlay-hints", unformatted, headless.Input{Arguments: headless.Arguments{"start": "0"}}, `argument "start" must be an offset`},
 		{"hints of a range that ends first", "inlay-hints", unformatted, headless.Input{Arguments: headless.Arguments{"start": 9, "end": 3}}, "span ends before it starts"},

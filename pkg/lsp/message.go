@@ -33,8 +33,9 @@ const (
 	CodeServerNotInitialized ErrorCode = -32002
 	// CodeRequestFailed answers a valid request the server declines to
 	// compute: the request queue is full, the serialized result is over
-	// Limits.MaxResultBytes, or a format request would grow the text over
-	// the active source limit. Data is an OverloadData.
+	// Limits.MaxResultBytes, a format request would grow the text over the
+	// active source limit, or a selection nests deeper than
+	// analysis.MaxSelectionRangeDepth. Data is an OverloadData.
 	CodeRequestFailed ErrorCode = -32803
 	// CodeRequestCancelled answers a request the client canceled with
 	// $/cancelRequest before its response was sent.
@@ -55,7 +56,8 @@ func (failure *ResponseError) Error() string {
 // OverloadData is the data of a CodeRequestFailed response: the limit that
 // refused the request and its configured maximum.
 type OverloadData struct {
-	// Limit is LimitQueuedRequests, LimitResultBytes or LimitSourceBytes.
+	// Limit is LimitQueuedRequests, LimitResultBytes, LimitSourceBytes or
+	// LimitSelectionRangeDepth.
 	Limit   string `json:"limit"`
 	Maximum int    `json:"maximum"`
 }
@@ -67,6 +69,9 @@ const (
 	// LimitSourceBytes is the active source limit, which the text a format
 	// request would produce must stay under.
 	LimitSourceBytes = "source-bytes"
+	// LimitSelectionRangeDepth is analysis.MaxSelectionRangeDepth, the
+	// deepest chain of ranges a selection request is answered with.
+	LimitSelectionRangeDepth = "selection-range-depth"
 )
 
 // ContractErrorData is the data of the CodeInvalidParams response that fails
