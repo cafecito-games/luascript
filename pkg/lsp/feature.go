@@ -27,7 +27,8 @@ type feature struct {
 type prepareFunc func(session *session, params json.RawMessage) (task, error)
 
 func builtinFeatures() []feature {
-	return append([]feature{completionFeature(), hoverFeature(), signatureHelpFeature()}, navigationFeatures()...)
+	features := append([]feature{completionFeature(), hoverFeature(), signatureHelpFeature()}, navigationFeatures()...)
+	return append(features, editingFeatures()...)
 }
 
 type positionParams struct {

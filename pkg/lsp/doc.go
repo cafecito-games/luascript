@@ -113,6 +113,10 @@
 //	MaxDiagnostics      1000      the set is cut with an analysis-limit warning
 //	MaxResultBytes      4 MiB     as above; other results fail with CodeRequestFailed
 //
+// A format request whose edits would grow the text over MaxSourceBytes
+// fails with [CodeRequestFailed] and [LimitSourceBytes], and returns none
+// of them.
+//
 // A frame header is at most 8 lines of 256 bytes, a window/showMessage text
 // at most 1024 bytes, and at most 64 messages wait to be written, after
 // which the session slows down to the pace of its reader. Text is never
@@ -206,6 +210,25 @@
 // documentChanges instead, which name the document version the edit was
 // computed from, so the client can refuse an edit that an intervening
 // change has made stale.
+//
+// textDocument/foldingRange, textDocument/selectionRange and
+// textDocument/inlayHint answer with the values of
+// analysis.SyntaxSnapshot.FoldingRanges and SelectionRanges and of
+// analysis.SemanticView.InlayHints, whose hints name parameters and never
+// the implicit receiver of a method call. More positions than
+// analysis.MaxSelectionRangePositions are rejected with
+// [CodeInvalidParams].
+//
+// textDocument/formatting and textDocument/rangeFormatting answer with the
+// edits of analysis.SyntaxSnapshot.Format and FormatRange, which define the
+// one style. The request must state options.tabSize and
+// options.insertSpaces, the only options the style reads; any other member
+// of the options is ignored, and options the style cannot honor are
+// rejected with [CodeInvalidParams]. Incomplete source and text that is
+// already formatted get an empty array. textDocument/onTypeFormatting is
+// advertised for "\n" alone and answers with the edits of FormatOnType:
+// the indentation of the new line and, where a block opened on the line
+// above has none, its "end".
 //
 // [MethodSymbolReferences] takes {uri, set, name} and returns a Location
 // array in source order for that one open document: every place it reads
