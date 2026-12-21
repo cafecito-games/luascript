@@ -118,6 +118,9 @@ func CommandLine(launch Launch) Interface {
 // the fixture's context with luascript/setDocumentContext, sends the
 // query's request with the params headless.Query.RequestParams builds from
 // the marker's position and the fixture's arguments, shuts down and exits.
+// A code action request asks about the empty range at that position and
+// sends every diagnostic of the source in its context, which is what a
+// client holds once the server has published them.
 func StdioServer(launch Launch) Interface {
 	return Interface{name: "stdio language server", answer: func(fixture *Case) (json.RawMessage, error) {
 		files, err := writeInputs(fixture, false)
@@ -207,6 +210,18 @@ func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error
 		lsptest.NotificationMessage(lsp.MethodSetDocumentContext, map[string]any{"uri": uri, "context": json.RawMessage(fixture.Context)}),
 	}
 	if !publishes {
+		if fixture.Query.Method == methodCodeAction {
+			held, err := heldDiagnostics(fixture)
+			if err != nil {
+				return nil, err
+			}
+			position := params["position"]
+			params = map[string]any{
+				"textDocument": params["textDocument"],
+				"range":        map[string]any{"start": position, "end": position},
+				"context":      map[string]any{"diagnostics": held},
+			}
+		}
 		messages = append(messages, lsptest.RequestMessage(queryID, fixture.Query.Method, params))
 	}
 	messages = append(messages, lsptest.RequestMessage(shutdownID, "shutdown", nil), lsptest.NotificationMessage("exit", nil))
@@ -255,6 +270,23 @@ func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error
 		return nil, fmt.Errorf("the server sent no answer to %s in %d messages", fixture.Query.Method, len(received))
 	}
 	return answer, nil
+}
+
+const methodCodeAction = "textDocument/codeAction"
+
+// heldDiagnostics returns the diagnostics a client holds for the fixture's
+// source: the array the diagnose query answers with, which is the one a
+// language server publishes.
+func heldDiagnostics(fixture *Case) (json.RawMessage, error) {
+	diagnose, found := headless.Lookup("diagnose")
+	if !found {
+		return nil, errors.New("parity: there is no diagnose query to take the held diagnostics from")
+	}
+	documentContext, err := fixture.ValidatedContext()
+	if err != nil {
+		return nil, err
+	}
+	return diagnose.Answer(headless.Input{Source: fixture.Source, Context: documentContext})
 }
 
 // Equal reports whether two JSON documents hold the same value. Arrays are

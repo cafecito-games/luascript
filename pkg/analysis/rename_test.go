@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// applyEdits applies the edits of a rename to the view's source.
-func applyEdits(t testing.TB, view *SemanticView, edits []TextEdit) string {
+// applyWorkspaceEdit applies the edits of a rename to the view's source.
+func applyWorkspaceEdit(t testing.TB, view *SemanticView, edits []TextEdit) string {
 	t.Helper()
 	source := view.Syntax().Source()
 	var builder strings.Builder
@@ -39,7 +39,7 @@ func renameAt(t testing.TB, context *ValidatedContext, marked, newName string) (
 	require.NotNil(t, edit)
 	require.Len(t, edit.Changes, 1)
 	require.Empty(t, edit.DocumentChanges)
-	return applyEdits(t, view, edit.Changes[scriptURI]), nil
+	return applyWorkspaceEdit(t, view, edit.Changes[scriptURI]), nil
 }
 
 func TestRenameEditsOneBindingOnly(t *testing.T) {
@@ -89,7 +89,7 @@ func TestRenameReachesUpvaluesAndNonBMPText(t *testing.T) {
 		{"range":{"start":{"line":1,"character":28},"end":{"line":1,"character":33}},"newText":"sum"}
 	]}]}`, string(encoded))
 	assert.Equal(t, "local sum = 0 local clef = \"𝄞\" local function add(amount)\r\n  return function() sum = sum + amount end\r\nend",
-		applyEdits(t, view, edit.DocumentChanges[0].Edits))
+		applyWorkspaceEdit(t, view, edit.DocumentChanges[0].Edits))
 
 	unversioned, err := view.Rename(offset, RenameOptions{URI: scriptURI, NewName: "sum"})
 	require.NoError(t, err)

@@ -42,7 +42,7 @@ func queryUsage(query headless.Query) string {
 		inputs.WriteString(" --offset <bytes>")
 	}
 	if query.URI {
-		inputs.WriteString(" --uri <uri>")
+		inputs.WriteString(" [--uri <uri>]")
 	}
 	for _, argument := range query.Arguments {
 		usage := "--" + argument.Flag
@@ -149,8 +149,8 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 		return nil, invalidInput("provide exactly one script path, or - for stdin")
 	case query.Cursor && !given["offset"]:
 		return nil, invalidInput("--offset is required: the zero-based byte offset of the cursor")
-	case query.URI && opts.uri == "":
-		return nil, invalidInput("--uri is required: the URI the result names the document by, which is echoed and never read")
+	case given["uri"] && opts.documentURI == "":
+		return nil, invalidInput("--uri needs the name of the document")
 	}
 	arguments, err := queryArguments(query, flags, given)
 	if err != nil {
@@ -178,7 +178,7 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 		return nil, err
 	}
 	return query.Answer(headless.Input{
-		Source: source, Offset: opts.offset, URI: opts.uri, Arguments: arguments, Context: documentContext,
+		Source: source, Offset: opts.offset, URI: opts.documentURI, Arguments: arguments, Context: documentContext,
 	})
 }
 

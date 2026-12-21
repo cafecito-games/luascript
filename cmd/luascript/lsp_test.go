@@ -242,7 +242,7 @@ func TestLSPHelpDescribesTheCommand(t *testing.T) {
 		assert.Contains(t, result.stdout, "Usage: luascript lsp [--profile <profile.json>]")
 		assert.Contains(t, result.stdout, "Read the host profile from a JSON file")
 	}
-	assert.Contains(t, invokeCLI("", "--help").stdout, "describe | lsp | complete | hover | signature-help | diagnose | ")
+	assert.Contains(t, invokeCLI("", "--help").stdout, "describe | lsp | complete | hover | signature-help | diagnose | code-actions | ")
 	suggestion := invokeCLI("", "lps")
 	assert.Equal(t, 2, suggestion.code)
 	assert.Contains(t, suggestion.stderr, `did you mean "lsp"?`)

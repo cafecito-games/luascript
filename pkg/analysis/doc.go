@@ -202,6 +202,23 @@
 // an unsupported option are rejected with an error. A list that could not
 // hold every candidate says so in [CompletionList.IsIncomplete].
 //
+// # Code actions
+//
+// [SemanticView.CodeActions] turns diagnostics into edits. It takes the
+// diagnostics a client holds, a span and the document's URI as explicit
+// [CodeActionOptions] and returns [CodeAction] values that encode as
+// protocol code actions.
+//
+//	actions, err := view.CodeActions(analysis.CodeActionOptions{URI: uri, Span: span, Diagnostics: held})
+//
+// A typo diagnostic that carries a suggestion is fixed by replacing the
+// mistaken name, and a missing-entry by inserting the definition
+// [EntryFunctionSnippet] builds before the statement that returns the
+// module. A held diagnostic only selects one the view reports now, and the
+// edit is built from that: a diagnostic of older text, a typo without a
+// suggestion, an entry that is unavailable or may already be defined, and a
+// module without exactly one top-level return of a plain name get no
+// action.
 // # Coloring, outlines and navigation
 //
 // The same view colors a document, outlines it and follows its names, under

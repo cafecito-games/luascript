@@ -7,7 +7,10 @@
 // [Query.Answer] encodes the value pkg/analysis returns. The luascript
 // command line runs these queries as subcommands, and a language server
 // whose client announces [ClientCapabilities] sends the same bytes for the
-// same source, context and position.
+// same source, context and position. The code-actions query is asked the
+// way a client asks whose cursor is at the offset and which holds the
+// diagnostics the source has now: for the empty range there, with every
+// current diagnostic in the request's context.
 //
 // [Queries] is the one list of them: the command line derives its
 // subcommands from it and the fixtures of the parity package name its
@@ -22,11 +25,10 @@
 //   - [Query.Cursor]: a byte offset, [Input.Offset]. It is --offset on the
 //     command line, the cursor marker of a fixture and the position of the
 //     request.
-//   - [Query.URI]: the result names the document, so the caller supplies
-//     the URI to name it by, [Input.URI]. It is --uri on the command line,
-//     and the URI the document is open under in a language server. A
-//     fixture's URI follows from its name. The URI is echoed and never
-//     read.
+//   - [Query.URI]: the result names the document, by [Input.URI] or by
+//     [DefaultURI] without one. It is --uri on the command line, and the
+//     URI the document is open under in a language server. A fixture's URI
+//     follows from its name. The URI is echoed and never read.
 //   - [Query.Arguments]: named values, [Input.Arguments]. Each [Argument]
 //     is one flag of the command line and one member of the "arguments"
 //     object of a fixture's case.json, and [Query.RequestParams] places it
@@ -54,6 +56,10 @@ import (
 // answers by publishing rather than by responding to a request. The answer
 // is the diagnostics array of the publication.
 const MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+// DefaultURI names the document in the result of a query with Query.URI
+// when Input.URI is empty. It is a name and never a location.
+const DefaultURI = "luascript-headless:/source"
 
 // ErrInvalidInput marks a failure caused by what the caller supplied: an
 // offset outside the source or inside a UTF-8 sequence, source that is not
@@ -138,8 +144,9 @@ type Query struct {
 	// language server receives as a position. Other queries are about the
 	// whole document.
 	Cursor bool
-	// URI reports that the result names the document, so the query needs
-	// Input.URI to name it by.
+	// URI reports that the result names the document it is about, as the
+	// edit of a code action and a location do, so the query takes
+	// Input.URI.
 	URI bool
 	// Arguments are the further inputs of the query, in the order the
 	// command line lists them.
@@ -197,6 +204,22 @@ var queries = []Query{
 		Method:  MethodPublishDiagnostics,
 		answer: func(diagnosis *analysis.Diagnosis, _ Input) (any, error) {
 			return diagnosis.Diagnostics, nil
+		},
+	},
+	{
+		Name:    "code-actions",
+		Summary: "Print the quick fixes for the diagnostics at a byte offset.",
+		Method:  "textDocument/codeAction",
+		Cursor:  true,
+		URI:     true,
+		// The request is the one of a client whose cursor is at the offset
+		// and which holds every diagnostic of the source as it is now.
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return diagnosis.View.CodeActions(analysis.CodeActionOptions{
+				URI:         input.URI,
+				Span:        analysis.Span{Start: input.Offset, End: input.Offset},
+				Diagnostics: diagnosis.Diagnostics,
+			})
 		},
 	},
 	{
@@ -476,9 +499,9 @@ type Input struct {
 	// end of the source is a valid offset. A query without a cursor
 	// ignores it.
 	Offset int
-	// URI is the URI the result names the document by, for a query whose
-	// URI is set. It is copied into the result and never read, resolved or
-	// compared. Other queries ignore it.
+	// URI names the document in the result of a query with Query.URI.
+	// Empty means DefaultURI. It is copied into the result and never read,
+	// resolved or compared. Other queries ignore it.
 	URI string
 	// Arguments are the values of the arguments the query declares.
 	Arguments Arguments
@@ -501,8 +524,8 @@ type Input struct {
 // having published the diagnostic.
 //
 // A failure that wraps ErrInvalidInput is the caller's to fix: arguments
-// the query does not declare or of the wrong kind, a missing URI, a place
-// no cursor can be at, or a request the analysis rejects, such as a rename
+// the query does not declare or of the wrong kind, a place no cursor can
+// be at, or a request the analysis rejects, such as a rename
 // of something that is not a local.
 //
 // The answer depends only on the query and the input.
@@ -512,9 +535,6 @@ func (query Query) Answer(input Input) (json.RawMessage, error) {
 	}
 	if err := query.CheckArguments(input.Arguments); err != nil {
 		return nil, err
-	}
-	if query.URI && input.URI == "" {
-		return nil, fmt.Errorf("%w: %s names the document in its result and needs its URI", ErrInvalidInput, query.Name)
 	}
 	diagnosis, err := analysis.Diagnose(input.Source, input.Context, input.Limits)
 	if err != nil {
@@ -530,6 +550,9 @@ func (query Query) Answer(input Input) (json.RawMessage, error) {
 		if err := diagnosis.Syntax.SourceMap().CheckOffset(input.Offset); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
+	}
+	if input.URI == "" {
+		input.URI = DefaultURI
 	}
 	result, err := query.answer(diagnosis, input)
 	if err != nil {

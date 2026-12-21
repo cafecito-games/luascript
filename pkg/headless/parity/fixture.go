@@ -27,7 +27,9 @@
 // is given. The source of a query with a
 // cursor holds the marker ▮ (U+25AE) exactly once: it is removed before
 // analysis, and its place is both the byte offset a command line takes and
-// the position a language server takes. The source of any other query
+// the position a language server takes. A query whose result names the
+// document, such as code-actions, names it [Case.URI] through every
+// interface. The source of any other query
 // holds no marker. The expected file holds one JSON value, the raw result
 // of the query: the result of the language server request, or the
 // diagnostics array. Results are compared as JSON values, so whitespace and
@@ -116,14 +118,6 @@ type Case struct {
 	Arguments headless.Arguments
 	// Expected is the expected result as the fixture holds it.
 	Expected json.RawMessage
-}
-
-// URI returns the opaque URI the fixture's document goes by: the one a
-// language server opens it under and the one the Go API and the command
-// line are given to name it in a result. It is derived from the fixture's
-// name and never read.
-func (fixture *Case) URI() string {
-	return "luascript-fixture:/" + fixture.Name
 }
 
 // LoadAll loads every fixture directly under root, ordered by name. Files
@@ -290,6 +284,13 @@ func decodeCase(data []byte) (caseDescription, error) {
 		return decoded, errors.New("content follows the case")
 	}
 	return decoded, nil
+}
+
+// URI returns the opaque name every interface gives the fixture's document:
+// the URI a language server opens it under and the --uri of a command line
+// whose result names the document.
+func (fixture *Case) URI() string {
+	return "luascript-fixture:/" + fixture.Name
 }
 
 // ValidatedContext validates the fixture's context against its profile.

@@ -54,7 +54,7 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		assert.Equal(t, listed.Method, found.Method)
 	}
 	assert.Equal(t, map[string]bool{
-		"complete": true, "hover": true, "signature-help": true, "diagnose": true,
+		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
 		"highlight": true, "rename": true, "symbol-references": true,
 	}, names)
@@ -101,7 +101,56 @@ func TestAnswersEncodeTheValuesOfTheAnalysis(t *testing.T) {
 		answer, err = query(t, "diagnose").Answer(input)
 		require.NoError(t, err)
 		assert.Equal(t, encode(t, diagnosis.Diagnostics), string(answer))
+
+		for given, named := range map[string]string{"": headless.DefaultURI, "uzirworld-script:/wolf-hunt": "uzirworld-script:/wolf-hunt"} {
+			actions, err := diagnosis.View.CodeActions(analysis.CodeActionOptions{
+				URI: named, Span: analysis.Span{Start: offset, End: offset}, Diagnostics: diagnosis.Diagnostics,
+			})
+			require.NoError(t, err)
+			input.URI = given
+			answer, err = query(t, "code-actions").Answer(input)
+			require.NoError(t, err)
+			assert.Equal(t, encode(t, actions), string(answer))
+		}
 	}
+}
+
+// The code actions at an offset are the fixes for the diagnostics the
+// source has there now, and applying one removes its finding.
+func TestCodeActionsFixTheFindingAtTheCursor(t *testing.T) {
+	documentContext := exampleContext(t)
+	ask := func(source string, offset int) []analysis.TextEdit {
+		answer, err := query(t, "code-actions").Answer(headless.Input{Source: []byte(source), Offset: offset, Context: documentContext})
+		require.NoError(t, err)
+		var actions []struct {
+			Title string `json:"title"`
+			Edit  struct {
+				Changes map[string][]analysis.TextEdit `json:"changes"`
+			} `json:"edit"`
+		}
+		require.NoError(t, json.Unmarshal(answer, &actions))
+		require.NotNil(t, actions, "no action is an empty array")
+		if len(actions) == 0 {
+			return nil
+		}
+		require.Len(t, actions, 1)
+		require.Len(t, actions[0].Edit.Changes[headless.DefaultURI], 1)
+		return actions[0].Edit.Changes[headless.DefaultURI]
+	}
+	assert.Empty(t, ask(hook, 0))
+	assert.Empty(t, ask(hook, strings.Index(hook, "take")))
+
+	edits := ask(hook, strings.Index(hook, "pelte")+2)
+	require.Len(t, edits, 1)
+	sourceMap, err := analysis.NewSourceMap([]byte(hook))
+	require.NoError(t, err)
+	span, err := sourceMap.RangeToSpan(edits[0].Range)
+	require.NoError(t, err)
+	fixed := hook[:span.Start] + edits[0].NewText + hook[span.End:]
+	assert.Equal(t, strings.Replace(hook, "pelte", "pelt", 1), fixed)
+	answer, err := query(t, "diagnose").Answer(headless.Input{Source: []byte(fixed), Context: documentContext})
+	require.NoError(t, err)
+	assert.Equal(t, "[]", string(answer))
 }
 
 func TestNoResultIsNullAndNoFindingIsAnEmptyArray(t *testing.T) {
@@ -286,7 +335,7 @@ func TestNavigationAnswersEncodeTheValuesOfTheAnalysis(t *testing.T) {
 	assert.Equal(t, encode(t, symbols), string(answer))
 }
 
-func TestArgumentsAndURIsAreCheckedBeforeAnything(t *testing.T) {
+func TestArgumentsAreCheckedBeforeAnything(t *testing.T) {
 	documentContext := exampleContext(t)
 	offset := strings.Index(navigated, "helper(ctx")
 	cases := []struct {
@@ -299,7 +348,6 @@ func TestArgumentsAndURIsAreCheckedBeforeAnything(t *testing.T) {
 		{"a string where a boolean belongs", "references", headless.Input{URI: documentURI, Arguments: headless.Arguments{"includeDeclaration": "yes"}}, `argument "includeDeclaration" must be a boolean`},
 		{"a number where a string belongs", "rename", headless.Input{URI: documentURI, Arguments: headless.Arguments{"newName": 3}}, `argument "newName" must be a string`},
 		{"one of two required arguments", "symbol-references", headless.Input{URI: documentURI, Arguments: headless.Arguments{"set": "items"}}, `symbol-references needs the argument "name"`},
-		{"no URI to name the document by", "definition", headless.Input{}, "definition names the document in its result and needs its URI"},
 		{"a rename the analysis rejects", "rename", headless.Input{URI: documentURI, Arguments: headless.Arguments{"newName": "npc"}}, "would change what the name at line 5"},
 		{"a name that is no identifier", "rename", headless.Input{URI: documentURI, Arguments: headless.Arguments{"newName": "two words"}}, "is not a valid name"},
 		{"an unknown symbol set", "symbol-references", headless.Input{URI: documentURI, Arguments: headless.Arguments{"set": "weapons", "name": "pelt"}}, `unknown symbol set: "weapons"`},

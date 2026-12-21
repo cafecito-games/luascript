@@ -43,7 +43,7 @@ type options struct {
 	profilePath    string
 	contextPath    string
 	offset         int
-	uri            string
+	documentURI    string
 	json           bool
 	luarc          bool
 	definitions    bool
@@ -210,7 +210,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 			flags.IntVar(&opts.offset, "offset", 0, "Zero-based UTF-8 byte offset of the cursor; the end of the source is valid")
 		}
 		if query.URI {
-			flags.StringVar(&opts.uri, "uri", "", "URI the result names the document by; it is echoed and never read")
+			flags.StringVar(&opts.documentURI, "uri", headless.DefaultURI, "Name of the document in the result; it is never resolved or read")
 		}
 		defineQueryArguments(flags, query)
 		flags.Usage = func() {

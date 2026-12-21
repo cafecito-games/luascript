@@ -19,6 +19,7 @@ layout; in short:
 |---|---|---|---|
 | `complete`, `hover`, `signature-help` | one | no | none |
 | `diagnose` | none | no | none |
+| `code-actions` | one | yes | none |
 | `semantic-tokens`, `document-symbols` | none | no | none |
 | `definition` | one | yes | none |
 | `references` | one | yes | `includeDeclaration` (boolean, optional, default `false`) |
@@ -52,15 +53,22 @@ running it without its inputs. Each argument is one flag of the subcommand
 `set` is `--set`, `name` is `--name`); `luascript <query> --help` lists them.
 
 A query that names the document in its result names it by the fixture's URI,
-`luascript-fixture:/<directory name>`. That is the URI the language server
-opens the source under and the `--uri` of the command line. It is an opaque
-name that nothing reads.
+`luascript-fixture:/<directory>`. That is the URI the language server opens
+the source under and the `--uri` of the command line. It is an opaque name that
+nothing reads.
 
 A language server gets the same result when its client announces snippet
 support, Markdown, and parameter label offsets
 (`headless.ClientCapabilities()`), opens the source, and pushes the context with
 `luascript/setDocumentContext`. A `diagnose` fixture expects the `diagnostics`
 array of the last publication for the document.
+
+A `code-actions` fixture expects the `CodeAction` array for a cursor at the
+marker. Every interface names the document `luascript-fixture:/<directory>`:
+the command line takes it as `--uri`, and it is the URI the language server
+client opens. That client asks about the empty range at the marker and sends
+every diagnostic of the source in `context.diagnostics`, which is what the
+`diagnose` query prints for it.
 
 Sources are stored byte for byte (`.gitattributes` disables line-ending
 conversion here); two fixtures use CRLF on purpose.
@@ -96,6 +104,13 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `emoji-before-cursor-crlf-hover` | hover | The same with CRLF line endings |
 | `emoji-before-diagnostic-crlf` | diagnose | A diagnostic range after an emoji with CRLF line endings |
 | `entry-snippets-at-end-of-file` | complete | `function npc.▮` at the end of the source offers the entry snippets |
+| `code-action-symbol-typo` | code-actions | On `items.pelte`, one quick fix replaces `pelte` with `pelt` |
+| `code-action-emoji-before-typo-crlf` | code-actions | A method typo after non-BMP characters with CRLF: the edit covers only `tkae` |
+| `code-action-typo-without-suggestion` | code-actions | An unknown symbol with no close name: an empty array |
+| `code-action-cursor-off-the-typo` | code-actions | A cursor elsewhere on the line of a typo: an empty array |
+| `code-action-missing-entry` | code-actions | Every entry required: the missing hook is inserted before `return npc` with its parameters |
+| `code-action-missing-entries-after-emoji-crlf` | code-actions | Every entry required: one fix per missing entry, CRLF and the indentation of the return kept |
+| `code-action-missing-entry-two-returns` | code-actions | Every entry required: two returns leave no single insertion point, so an empty array |
 | `default-profile-string-members` | complete | The default profile and empty context: `string.▮` |
 | `default-profile-unknown-global` | diagnose | The default profile and empty context: `unknown-global` |
 

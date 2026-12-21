@@ -31,6 +31,7 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 			"completionProvider": {"triggerCharacters": [".", ":"]},
 			"hoverProvider": true,
 			"signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+			"codeActionProvider": true,
 			"semanticTokensProvider": {
 				"legend": {
 					"tokenTypes": ["comment", "keyword", "string", "number", "operator", "variable", "parameter",

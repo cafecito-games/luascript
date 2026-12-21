@@ -47,7 +47,8 @@ type positionQuery struct {
 	session *session
 	client  clientSettings
 	uri     string
-	// version is the version of the text the view was built from.
+	// version is the text version of the snapshot the query is answered
+	// from.
 	version int
 	view    *analysis.SemanticView
 	// offset is the position as a byte offset into the view's source.
@@ -131,6 +132,9 @@ func completionFeature() feature {
 // is over the result limit is asked for again with fewer items, which the
 // analysis marks incomplete.
 func completion(query positionQuery) (any, error) {
+	if query.session.server.contributes(func(contributor Contributor) bool { return contributor.Completion != nil }) {
+		return completionWithContributors(query)
+	}
 	options := query.client.completion
 	for {
 		list, err := query.view.Completion(query.offset, options)
@@ -152,6 +156,9 @@ func hoverFeature() feature {
 	return feature{
 		advertise: func(capabilities map[string]any) { capabilities["hoverProvider"] = true },
 		requests: map[string]prepareFunc{"textDocument/hover": atPosition(func(query positionQuery) (any, error) {
+			if query.session.server.contributes(func(contributor Contributor) bool { return contributor.Hover != nil }) {
+				return hoverWithContributors(query)
+			}
 			return query.view.Hover(query.offset, query.client.hover)
 		})},
 	}
