@@ -20,7 +20,14 @@ type codeActionProvider struct {
 	// contributor names the contributor behind the provider. It is empty
 	// for a provider of the server itself.
 	contributor string
-	actions     func(ctx context.Context, request CodeActionRequest) ([]CodeAction, error)
+	actions     func(ctx context.Context, server *Server, request CodeActionRequest, snippets bool) ([]offeredCodeAction, error)
+}
+
+// offeredCodeAction carries a snippet only for a built-in missing-entry fix.
+// Contributors return the public, plain-text CodeAction.
+type offeredCodeAction struct {
+	CodeAction
+	entrySnippet string
 }
 
 // builtinCodeActionProviders returns the providers of the server itself.
@@ -35,22 +42,25 @@ func builtinCodeActionProviders() []codeActionProvider {
 // request that the snapshot still reports: a suggested name for a typo and
 // a definition for a missing entry. A diagnostic the client holds from
 // older text or another context matches nothing and gets no action.
-func quickFixes(_ context.Context, request CodeActionRequest) ([]CodeAction, error) {
+func quickFixes(_ context.Context, _ *Server, request CodeActionRequest, snippets bool) ([]offeredCodeAction, error) {
 	only := make([]analysis.CodeActionKind, len(request.Only))
 	for index, kind := range request.Only {
 		only[index] = analysis.CodeActionKind(kind)
 	}
-	fixes, err := request.Document.View.CodeActions(analysis.CodeActionOptions{
+	fixes, err := request.Document.View.CodeActionsWithEntrySnippets(analysis.CodeActionOptions{
 		URI: request.Document.URI, Span: request.Span, Diagnostics: request.Diagnostics, Only: only,
-	})
+	}, snippets)
 	if err != nil {
 		return nil, err
 	}
-	actions := make([]CodeAction, len(fixes))
+	actions := make([]offeredCodeAction, len(fixes))
 	for index, fix := range fixes {
-		actions[index] = CodeAction{
-			Title: fix.Title, Kind: CodeActionKind(fix.Kind), Diagnostics: fix.Diagnostics,
-			IsPreferred: fix.IsPreferred, Edits: fix.Edits,
+		actions[index] = offeredCodeAction{
+			CodeAction: CodeAction{
+				Title: fix.Title, Kind: CodeActionKind(fix.Kind), Diagnostics: fix.Diagnostics,
+				IsPreferred: fix.IsPreferred, Edits: fix.Edits,
+			},
+			entrySnippet: fix.EntrySnippet,
 		}
 	}
 	return actions, nil
@@ -62,7 +72,22 @@ func codeActionProviders(contributors []Contributor) []codeActionProvider {
 	providers := builtinCodeActionProviders()
 	for _, contributor := range contributors {
 		if contributor.CodeActions != nil {
-			providers = append(providers, codeActionProvider{contributor: contributor.Name, actions: contributor.CodeActions})
+			providers = append(providers, codeActionProvider{
+				contributor: contributor.Name,
+				actions: func(ctx context.Context, server *Server, request CodeActionRequest, _ bool) ([]offeredCodeAction, error) {
+					actions, err := invoke(ctx, server, contributor.Name, "code actions", func() ([]CodeAction, error) {
+						return contributor.CodeActions(ctx, request)
+					})
+					if err != nil {
+						return nil, err
+					}
+					offered := make([]offeredCodeAction, len(actions))
+					for index, action := range actions {
+						offered[index] = offeredCodeAction{CodeAction: action}
+					}
+					return offered, nil
+				},
+			})
 		}
 	}
 	return providers
@@ -220,12 +245,32 @@ type protocolCommand struct {
 }
 
 type protocolCodeAction struct {
-	Title       string                  `json:"title"`
-	Kind        CodeActionKind          `json:"kind,omitempty"`
-	Diagnostics []analysis.Diagnostic   `json:"diagnostics,omitempty"`
-	IsPreferred bool                    `json:"isPreferred,omitempty"`
-	Edit        *analysis.WorkspaceEdit `json:"edit,omitempty"`
-	Command     *protocolCommand        `json:"command,omitempty"`
+	Title       string                `json:"title"`
+	Kind        CodeActionKind        `json:"kind,omitempty"`
+	Diagnostics []analysis.Diagnostic `json:"diagnostics,omitempty"`
+	IsPreferred bool                  `json:"isPreferred,omitempty"`
+	// Edit is an *analysis.WorkspaceEdit or a protocolSnippetWorkspaceEdit.
+	Edit    any              `json:"edit,omitempty"`
+	Command *protocolCommand `json:"command,omitempty"`
+}
+
+type protocolSnippetWorkspaceEdit struct {
+	DocumentChanges []protocolSnippetDocumentEdit `json:"documentChanges"`
+}
+
+type protocolSnippetDocumentEdit struct {
+	TextDocument analysis.VersionedTextDocumentIdentifier `json:"textDocument"`
+	Edits        []protocolSnippetTextEdit                `json:"edits"`
+}
+
+type protocolSnippetTextEdit struct {
+	Range   analysis.Range  `json:"range"`
+	Snippet protocolSnippet `json:"snippet"`
+}
+
+type protocolSnippet struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
 }
 
 // codeActions asks every provider in order and returns their validated
@@ -235,7 +280,8 @@ type protocolCodeAction struct {
 func (session *session) codeActions(ctx context.Context, request CodeActionRequest) ([]protocolCodeAction, error) {
 	server := session.server
 	sourceMap := request.Document.View.Syntax().SourceMap()
-	versionedEdits := session.clientSettings().versionedEdits
+	settings := session.clientSettings()
+	snippets := settings.versionedEdits && settings.snippetEdits
 	offered := []protocolCodeAction{}
 	for _, provider := range server.codeActionProviders {
 		// Each provider gets its own copies, so none sees what another did
@@ -248,20 +294,12 @@ func (session *session) codeActions(ctx context.Context, request CodeActionReque
 			}
 		}
 		scoped.Only = slices.Clone(request.Only)
-		var actions []CodeAction
-		var err error
-		if provider.contributor == "" {
-			actions, err = provider.actions(ctx, scoped)
-		} else {
-			actions, err = invoke(ctx, server, provider.contributor, "code actions", func() ([]CodeAction, error) {
-				return provider.actions(ctx, scoped)
-			})
-		}
+		actions, err := provider.actions(ctx, server, scoped, snippets)
 		if err != nil {
 			return nil, err
 		}
 		for index, action := range actions {
-			encoded, err := encodeCodeAction(request.Document, sourceMap, versionedEdits, action)
+			encoded, err := encodeCodeAction(request.Document, sourceMap, settings.versionedEdits, action)
 			if err != nil {
 				err = fmt.Errorf("action %d %w", index, err)
 				if provider.contributor != "" {
@@ -288,7 +326,7 @@ func wantsKind(only []CodeActionKind, kind CodeActionKind) bool {
 
 // encodeCodeAction validates one action and returns its protocol form,
 // whose edit names the captured document and, if supported, its version.
-func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versionedEdits bool, action CodeAction) (protocolCodeAction, error) {
+func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versionedEdits bool, action offeredCodeAction) (protocolCodeAction, error) {
 	encoded := protocolCodeAction{Title: action.Title, Kind: action.Kind, IsPreferred: action.IsPreferred}
 	switch {
 	case action.Title == "":
@@ -324,11 +362,23 @@ func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versione
 				return encoded, errors.New("has edits that overlap")
 			}
 		}
-		var version *int
-		if versionedEdits {
-			version = &document.Version
+		if versionedEdits && action.entrySnippet != "" {
+			if len(action.Edits) != 1 {
+				return encoded, errors.New("has a missing-entry snippet with more than one edit")
+			}
+			encoded.Edit = protocolSnippetWorkspaceEdit{DocumentChanges: []protocolSnippetDocumentEdit{{
+				TextDocument: analysis.VersionedTextDocumentIdentifier{URI: document.URI, Version: document.Version},
+				Edits: []protocolSnippetTextEdit{{
+					Range: action.Edits[0].Range, Snippet: protocolSnippet{Kind: "snippet", Value: action.entrySnippet},
+				}},
+			}}}
+		} else {
+			var version *int
+			if versionedEdits {
+				version = &document.Version
+			}
+			encoded.Edit = analysis.NewWorkspaceEdit(document.URI, slices.Clone(action.Edits), version)
 		}
-		encoded.Edit = analysis.NewWorkspaceEdit(document.URI, slices.Clone(action.Edits), version)
 	}
 	if command := action.Command; command != nil {
 		if command.Title == "" || command.Command == "" {

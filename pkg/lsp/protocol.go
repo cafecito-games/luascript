@@ -81,7 +81,8 @@ type clientCapabilities struct {
 			RefreshSupport bool `json:"refreshSupport"`
 		} `json:"inlayHint"`
 		WorkspaceEdit struct {
-			DocumentChanges bool `json:"documentChanges"`
+			DocumentChanges    bool `json:"documentChanges"`
+			SnippetEditSupport bool `json:"snippetEditSupport"`
 		} `json:"workspaceEdit"`
 	} `json:"workspace"`
 }
@@ -108,6 +109,8 @@ type clientSettings struct {
 	// a workspace edit, which name the document version they were computed
 	// from.
 	versionedEdits bool
+	// snippetEdits reports that the client supports LSP 3.18 SnippetTextEdit.
+	snippetEdits bool
 }
 
 func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
@@ -129,6 +132,7 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		hierarchicalSymbols: document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
 		prepareRename:       document.Rename.PrepareSupport,
 		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
+		snippetEdits:        capabilities.Workspace.WorkspaceEdit.SnippetEditSupport,
 	}
 }
 
