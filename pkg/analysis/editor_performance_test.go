@@ -51,6 +51,22 @@ func BenchmarkEditorQueries(b *testing.B) {
 	})
 }
 
+func BenchmarkInlayHintsMixed(b *testing.B) {
+	source := optionHook(strings.Repeat("do local stored = ctx.player.bag; stored:take(items.pelt, 1) end\n", 230))
+	view, _ := analyzeSource(b, exampleContext(b), source)
+	span, options := Span{End: len(source)}, InlayHintOptions{TypeHints: true}
+	hints, err := view.InlayHintsWithOptions(span, options)
+	if err != nil || len(hints) != 230*3 {
+		b.Fatalf("got %d mixed hints: %v", len(hints), err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := view.InlayHintsWithOptions(span, options); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkNestedSelections(b *testing.B) {
 	source := "--[[" + strings.Repeat("🎵", 3600) + "]] return " + strings.Repeat("x+", 120) + "x"
 	snapshot := mustParseSyntax(b, source)

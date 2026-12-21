@@ -28,7 +28,7 @@ layout; in short:
 | `symbol-references` | none | yes | `set` and `name` (strings, required) |
 | `folding-ranges` | none | no | none |
 | `selection-ranges` | one or more places | no | none |
-| `inlay-hints` | none, the start, or the start and end of the range | no | none |
+| `inlay-hints` | none, the start, or the start and end of the range | no | `inlayTypeHints` (optional boolean, passed to the server at initialization) |
 | `format` | none | no | `insertSpaces` (boolean) and `tabSize` (integer), both optional |
 | `format-range` | none, the start, or the start and end of the range | no | as `format` |
 | `format-on-type` | one | no | `ch` (string, optional, default `"\n"`), and as `format` |
@@ -194,6 +194,7 @@ text.
 | `selection-ranges-after-emoji-crlf` | selection-ranges | A comment and a string after non-BMP characters with CRLF line endings |
 | `inlay-hints-host-and-local-calls` | inlay-hints | Host, local and builtin calls skip receivers and arguments named like their parameter. Only the first named vararg gets a hint |
 | `inlay-hints-in-range-after-emoji-crlf` | inlay-hints | Two markers bound the range to one line, after a non-BMP character with CRLF |
+| `inlay-hints-mixed-host-types-and-parameters` | inlay-hints | Mixed kinds in a range over CRLF, with optional and multiple results, a shadowed binding and a named vararg |
 | `format-indents-with-tabs` | format | Indentation, continuation lines, operators, tables and comments with the default tab |
 | `format-two-spaces-crlf-keeps-strings-and-comments` | format | Two spaces a level over CRLF; strings, long strings, comments and their inner whitespace untouched |
 | `format-already-formatted` | format | Formatted text: `[]` |

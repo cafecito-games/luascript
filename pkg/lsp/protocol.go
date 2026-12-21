@@ -39,6 +39,7 @@ type initializeParams struct {
 	Capabilities          clientCapabilities `json:"capabilities"`
 	InitializationOptions *struct {
 		DefaultContext json.RawMessage `json:"defaultContext"`
+		InlayTypeHints json.RawMessage `json:"inlayTypeHints"`
 	} `json:"initializationOptions"`
 }
 
@@ -82,6 +83,7 @@ type clientSettings struct {
 	completion    analysis.CompletionOptions
 	hover         analysis.HoverOptions
 	signatureHelp analysis.SignatureHelpOptions
+	inlayHints    analysis.InlayHintOptions
 	// noActiveParameter reports that the client reads a null
 	// activeParameter as no parameter being active.
 	noActiveParameter bool
@@ -164,14 +166,24 @@ func (session *session) initialize(params json.RawMessage) (*initializeResult, *
 	if server.profileError != nil {
 		return nil, contractError("profile", server.profileError)
 	}
+	settings := session.negotiate(decoded.Capabilities)
+	options := decoded.InitializationOptions
+	if options != nil {
+		switch string(options.InlayTypeHints) {
+		case "", "false":
+		case "true":
+			settings.inlayHints.TypeHints = true
+		default:
+			return nil, invalidParams("initializationOptions.inlayTypeHints must be a boolean")
+		}
+	}
 	defaultContext, err := server.profile.ValidateContext(analysis.EmptyDocumentContext())
-	if options := decoded.InitializationOptions; err == nil && options != nil && options.DefaultContext != nil && string(options.DefaultContext) != string(nullJSON) {
+	if err == nil && options != nil && options.DefaultContext != nil && string(options.DefaultContext) != string(nullJSON) {
 		defaultContext, err = server.profile.LoadContext(options.DefaultContext)
 	}
 	if err != nil {
 		return nil, contractError("context", fmt.Errorf("initializationOptions.defaultContext: %w", err))
 	}
-	settings := session.negotiate(decoded.Capabilities)
 	session.mutex.Lock()
 	session.defaultContext = defaultContext
 	session.client = settings

@@ -163,6 +163,20 @@ is closed by `until` and gets no insertion.
   parameter's own name gets no hint, and neither does an argument of a call
   whose callee the analysis cannot resolve. A named variadic parameter
   such as `...extras` labels only its first argument. A bare `...` gets no hint.
+- **Type hints** add labels such as `: Bag` or `: optional(Bag)` after local
+  names whose declaration values have named host object types. This covers
+  member reads, aliased objects and typed call results, including separate
+  results in a multi-name declaration. The query skips reassigned locals,
+  missing names, parameters, primitives, unions and unresolved values.
+  Both kinds of hint are returned in source order. The half-open range
+  applies to the insertion point of each hint.
+
+Inlay queries show parameter names by default. To add type hints, use
+`SemanticView.InlayHintsWithOptions` with `InlayHintOptions{TypeHints: true}`,
+pass `inlayTypeHints: true` in the headless query arguments, or run
+`luascript inlay-hints --type-hints`. A language server client can set
+`"inlayTypeHints": true` in `initialize.initializationOptions` for its
+session. The setting is a boolean and defaults to false.
 
 A document over the active source limit is never analyzed. The server answers
 `null` to all six requests for it, and the command line reports the limit.

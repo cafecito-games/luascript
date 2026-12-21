@@ -1,0 +1,92 @@
+[
+  {
+    "position": {
+      "line": 4,
+      "character": 31
+    },
+    "label": ": Bag",
+    "kind": 1,
+    "paddingRight": false
+  },
+  {
+    "position": {
+      "line": 5,
+      "character": 13
+    },
+    "label": ": optional(Quest)",
+    "kind": 1,
+    "paddingRight": false
+  },
+  {
+    "position": {
+      "line": 5,
+      "character": 20
+    },
+    "label": ": Bag",
+    "kind": 1,
+    "paddingRight": false
+  },
+  {
+    "position": {
+      "line": 5,
+      "character": 40
+    },
+    "label": "q:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 8,
+      "character": 15
+    },
+    "label": ": Bag",
+    "kind": 1,
+    "paddingRight": false
+  },
+  {
+    "position": {
+      "line": 9,
+      "character": 15
+    },
+    "label": "item:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 9,
+      "character": 27
+    },
+    "label": "count:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 10,
+      "character": 10
+    },
+    "label": "level:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 10,
+      "character": 13
+    },
+    "label": "values:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 12,
+      "character": 11
+    },
+    "label": "item:",
+    "kind": 2,
+    "paddingRight": true
+  }
+]

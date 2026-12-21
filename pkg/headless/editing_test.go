@@ -39,6 +39,11 @@ func TestEditingAnswersEncodeTheValuesOfTheAnalysis(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hints, 2)
 	assert.Equal(t, encode(t, hints), answer("inlay-hints", 0, nil), "without a range the whole source is asked about")
+	assert.Equal(t, encode(t, hints), answer("inlay-hints", 0, headless.Arguments{headless.InlayTypeHintsArgument: false}))
+	mixed, err := view.InlayHintsWithOptions(analysis.Span{End: len(unformatted)}, analysis.InlayHintOptions{TypeHints: true})
+	require.NoError(t, err)
+	require.Len(t, mixed, 3)
+	assert.Equal(t, encode(t, mixed), answer("inlay-hints", 0, headless.Arguments{headless.InlayTypeHintsArgument: true}))
 	hints, err = view.InlayHints(analysis.Span{Start: pelt + 1, End: len(unformatted)})
 	require.NoError(t, err)
 	require.Len(t, hints, 1)
@@ -202,4 +207,12 @@ func TestDecodeArgumentsLeavesPlacesToTheSource(t *testing.T) {
 	assert.Equal(t, 7, headless.Arguments{}.Offset("start", 7))
 	assert.Equal(t, 0, headless.Arguments{"start": 0}.Offset("start", 7))
 	assert.Nil(t, headless.Arguments{}.Offsets("positions"))
+}
+
+func TestInlayTypeHintArgumentsRequireBooleanValues(t *testing.T) {
+	for _, raw := range []string{`null`, `"true"`, `1`, `[]`, `{}`} {
+		_, err := query(t, "inlay-hints").DecodeArguments([]byte(`{"inlayTypeHints":` + raw + `}`))
+		require.ErrorIs(t, err, headless.ErrInvalidInput, raw)
+		require.ErrorContains(t, err, `argument "inlayTypeHints" must be a boolean`, raw)
+	}
 }

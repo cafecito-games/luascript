@@ -463,6 +463,7 @@ Quote inline source with the shell's usual quoting rules.
 | `--set <set>`, `--name <name>` | `symbol-references` | The symbol set and the symbol to find |
 | `--offsets <a,b,...>` | `selection-ranges` | Zero-based UTF-8 byte offsets to select around, separated by commas |
 | `--start <bytes>`, `--end <bytes>` | `inlay-hints`, `format-range` | Byte offsets of the range (default: the whole source) |
+| `--type-hints` | `inlay-hints` | Add inferred host object types after stable local names |
 | `--insert-spaces`, `--tab-size <n>` | `format`, `format-range`, `format-on-type` | Indent with `n` spaces (1 to 16) a level instead of one tab |
 | `--ch <text>` | `format-on-type` | The typed text (default: a line feed, the only one with an effect) |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
@@ -960,7 +961,7 @@ luascript rename --profile p.json --context c.json --offset 42 --uri script:/hoo
 luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
 luascript folding-ranges hook.lua
 luascript selection-ranges --offsets 42,97 hook.lua
-luascript inlay-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
+luascript inlay-hints --type-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
 luascript format --insert-spaces --tab-size 2 hook.lua
 luascript format-range --start 40 --end 120 hook.lua
 luascript format-on-type --offset 42 hook.lua

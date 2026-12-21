@@ -271,7 +271,8 @@
 // [SyntaxSnapshot.FoldingRanges] and [SyntaxSnapshot.SelectionRanges] read
 // the shape of the syntax tree, and [SemanticView.InlayHints] names the
 // parameter each call argument binds, leaving out the implicit receiver of
-// a method call.
+// a method call. [SemanticView.InlayHintsWithOptions] can also hint the
+// inferred host object types of stable locals at their declarations.
 //
 // [SyntaxSnapshot.Format] and [SyntaxSnapshot.FormatRange] lay the document
 // out in one fixed style, whose only option is the indentation unit of

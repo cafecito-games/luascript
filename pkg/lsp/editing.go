@@ -116,7 +116,7 @@ func inlayHintFeature() feature {
 				if failure != nil {
 					return nil, failure
 				}
-				return query.view.InlayHints(span)
+				return query.view.InlayHintsWithOptions(span, query.client.inlayHints)
 			})},
 	}
 }
