@@ -1,0 +1,74 @@
+[
+  {
+    "position": {
+      "line": 3,
+      "character": 18
+    },
+    "label": "item:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 3,
+      "character": 30
+    },
+    "label": "count:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 12,
+      "character": 25
+    },
+    "label": "amount:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 13,
+      "character": 12
+    },
+    "label": "name:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 13,
+      "character": 20
+    },
+    "label": "mood:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 14,
+      "character": 17
+    },
+    "label": "name:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 14,
+      "character": 25
+    },
+    "label": "mood:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
+      "line": 15,
+      "character": 28
+    },
+    "label": "s:",
+    "kind": 2,
+    "paddingRight": true
+  }
+]

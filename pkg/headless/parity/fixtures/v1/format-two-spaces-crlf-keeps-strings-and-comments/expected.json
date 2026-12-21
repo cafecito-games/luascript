@@ -1,0 +1,158 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 10
+      },
+      "end": {
+        "line": 1,
+        "character": 13
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 14
+      },
+      "end": {
+        "line": 1,
+        "character": 17
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 10
+      },
+      "end": {
+        "line": 2,
+        "character": 10
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 11
+      },
+      "end": {
+        "line": 2,
+        "character": 11
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 0
+      },
+      "end": {
+        "line": 8,
+        "character": 3
+      }
+    },
+    "newText": "  "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 21
+      },
+      "end": {
+        "line": 8,
+        "character": 21
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 23
+      },
+      "end": {
+        "line": 8,
+        "character": 23
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 30
+      },
+      "end": {
+        "line": 8,
+        "character": 30
+      }
+    },
+    "newText": " "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 0
+      },
+      "end": {
+        "line": 9,
+        "character": 6
+      }
+    },
+    "newText": "  "
+  },
+  {
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 18
+      },
+      "end": {
+        "line": 9,
+        "character": 19
+      }
+    },
+    "newText": ""
+  },
+  {
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 27
+      },
+      "end": {
+        "line": 9,
+        "character": 28
+      }
+    },
+    "newText": ""
+  },
+  {
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 39
+      },
+      "end": {
+        "line": 9,
+        "character": 39
+      }
+    },
+    "newText": " "
+  }
+]

@@ -114,6 +114,64 @@ func TestLoadReadsTheArgumentsAQueryDeclares(t *testing.T) {
 	}
 }
 
+// A place in the source that a query takes as an argument is a marker like
+// the cursor. The markers are given out in source order: to the cursor,
+// then to each offset argument as declared, and the rest to a list.
+func TestLoadGivesMarkersToTheArgumentsThatArePlaces(t *testing.T) {
+	load := func(query, arguments, source string) *parity.Case {
+		t.Helper()
+		files := fixtureFiles()
+		replace("case/case.json", `{"schema_version":1,"query":"`+query+`"`+arguments+`,"expected":"expected.json"}`)(files)
+		replace("case/source.lua", source)(files)
+		fixture, err := parity.Load(files, "case")
+		require.NoError(t, err)
+		return fixture
+	}
+	commandLine := func(fixture *parity.Case) []string {
+		t.Helper()
+		var seen []string
+		_, err := parity.CommandLine(func(arguments []string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			seen = arguments
+			_, _ = io.WriteString(stdout, "[]\n")
+			return 0, nil
+		}).Answer(fixture)
+		require.NoError(t, err)
+		return seen[6:]
+	}
+
+	// Offsets count the bytes of the source without any marker.
+	selection := load("selection-ranges", "", "local wolf = \"🐺\"\r\nret▮urn wo▮lf▮")
+	assert.Equal(t, "local wolf = \"🐺\"\r\nreturn wolf", string(selection.Source))
+	assert.Equal(t, headless.Arguments{"positions": []int{24, 30, 32}}, selection.Arguments)
+	assert.Zero(t, selection.Offset)
+	assert.Equal(t, []string{"--offsets=24,30,32", "-"}, commandLine(selection))
+
+	whole := load("inlay-hints", "", "return 1")
+	assert.Empty(t, whole.Arguments)
+	assert.Equal(t, []string{"-"}, commandLine(whole))
+	from := load("inlay-hints", "", "return ▮1")
+	assert.Equal(t, headless.Arguments{"start": 7}, from.Arguments)
+	between := load("format-range", `,"arguments":{"tabSize":2,"insertSpaces":true}`, "▮return ▮1")
+	assert.Equal(t, headless.Arguments{"start": 0, "end": 7, "tabSize": 2, "insertSpaces": true}, between.Arguments)
+	assert.Equal(t, []string{"--start=0", "--end=7", "--insert-spaces=true", "--tab-size=2", "-"}, commandLine(between))
+
+	typed := load("format-on-type", `,"arguments":{"ch":"\n"}`, "do\n▮")
+	assert.Equal(t, 3, typed.Offset)
+	assert.Equal(t, analysis.Position{Line: 1, Character: 0}, typed.Position)
+	assert.Equal(t, headless.Arguments{"ch": "\n"}, typed.Arguments)
+	assert.Equal(t, []string{"--offset", "3", "--ch=\n", "-"}, commandLine(typed))
+
+	// Every interface is asked about the same places.
+	for _, fixture := range []*parity.Case{selection, from, between, typed} {
+		answer, err := parity.Go().Answer(fixture)
+		require.NoError(t, err, fixture.Query.Name)
+		served, err := parity.Server(lsp.Options{}).Answer(fixture)
+		require.NoError(t, err, fixture.Query.Name)
+		assert.Equal(t, string(answer), string(served), fixture.Query.Name)
+		assert.NotEqual(t, "null", string(answer), fixture.Query.Name)
+	}
+}
+
 func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -159,6 +217,36 @@ func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 		{"a marker in a diagnose fixture", func(files fstest.MapFS) {
 			replace("case/case.json", `{"schema_version":1,"query":"diagnose","expected":"expected.json"}`)(files)
 		}, "takes no ▮ marker, found 1"},
+		{"a marker in a format fixture", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"format","expected":"expected.json"}`)(files)
+		}, "the format fixture takes no ▮ marker, found 1"},
+		{"no marker for a list of places", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"selection-ranges","expected":"expected.json"}`)(files)
+			replace("case/source.lua", "return 1")(files)
+		}, `source.lua: invalid input: selection-ranges needs the argument "positions"`},
+		{"more markers than a range has ends", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"inlay-hints","expected":"expected.json"}`)(files)
+			replace("case/source.lua", "▮return▮ ▮1")(files)
+		}, "the inlay-hints fixture takes 0 to 2 ▮ markers, found 3"},
+		{"a second marker after the cursor", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"format-on-type","expected":"expected.json"}`)(files)
+			replace("case/source.lua", "do\n▮\n▮")(files)
+		}, "the format-on-type fixture needs exactly one ▮ marker, found 2"},
+		{"no cursor for an on-type format", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"format-on-type","expected":"expected.json"}`)(files)
+			replace("case/source.lua", "do\n")(files)
+		}, "the format-on-type fixture needs exactly one ▮ marker, found 0"},
+		{"a place given as JSON", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"inlay-hints","arguments":{"start":3},"expected":"expected.json"}`)(files)
+			replace("case/source.lua", "return 1")(files)
+		}, `argument "start" is a place in the source`},
+		{"places given as JSON", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"selection-ranges","arguments":{"positions":[1]},"expected":"expected.json"}`)(files)
+		}, `argument "positions" is a place in the source`},
+		{"format options of the wrong type", func(files fstest.MapFS) {
+			replace("case/case.json", `{"schema_version":1,"query":"format","arguments":{"tabSize":"2"},"expected":"expected.json"}`)(files)
+			replace("case/source.lua", "return 1")(files)
+		}, `argument "tabSize" must be an integer`},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

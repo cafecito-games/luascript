@@ -30,7 +30,22 @@
 // the position a language server takes. A query whose result names the
 // document, such as code-actions, names it [Case.URI] through every
 // interface. The source of any other query
-// holds no marker. The expected file holds one JSON value, the raw result
+// holds no marker, unless the query declares arguments that are places in
+// the source.
+//
+// Such an argument, of kind headless.ArgumentOffset or
+// headless.ArgumentOffsets, is not a member of "arguments": like the
+// cursor it is a marker in the source. The markers are given out in the
+// order they stand in the source: the first to the cursor when the query
+// has one, then one to each offset argument in the order the query
+// declares them, and all that remain to an argument that takes several
+// offsets. A source with fewer markers leaves the last arguments absent,
+// which is an error for a required one, and a marker no argument takes is
+// an error. Every marker is removed before analysis, and an offset counts
+// the bytes of the source without markers. This too is an addition to
+// schema version 1 that changes no fixture written before it.
+//
+// The expected file holds one JSON value, the raw result
 // of the query: the result of the language server request, or the
 // diagnostics array. Results are compared as JSON values, so whitespace and
 // the order of object members do not matter and the order of every array
@@ -112,9 +127,10 @@ type Case struct {
 	// query without a cursor.
 	Offset   int
 	Position analysis.Position
-	// Arguments are the values of the arguments the query declares, from
-	// the "arguments" member of case.json. It is empty for a case without
-	// that member.
+	// Arguments are the values of the arguments the query declares: those
+	// of the "arguments" member of case.json, and the byte offsets of the
+	// markers that stand for the places the query takes as arguments. It
+	// is empty for a case with neither.
 	Arguments headless.Arguments
 	// Expected is the expected result as the fixture holds it.
 	Expected json.RawMessage
@@ -206,18 +222,18 @@ func load(fileSystem fs.FS, directory string) (*Case, error) {
 	if !utf8.Valid(marked) {
 		return nil, fmt.Errorf("%s: %w", sourceFile, analysis.ErrSourceNotUTF8)
 	}
-	markers := bytes.Count(marked, []byte(CursorMarker))
-	switch {
-	case query.Cursor && markers != 1:
-		return nil, fmt.Errorf("%s: a %s fixture needs exactly one %s marker, found %d", sourceFile, query.Name, CursorMarker, markers)
-	case !query.Cursor && markers != 0:
-		return nil, fmt.Errorf("%s: a %s fixture takes no %s marker, found %d", sourceFile, query.Name, CursorMarker, markers)
+	source, offsets := splitMarkers(marked)
+	loaded.Source = source
+	if offsets, err = loaded.placeMarkers(offsets); err != nil {
+		return nil, fmt.Errorf("%s: %w", sourceFile, err)
 	}
-	loaded.Source = marked
+	if len(offsets) > 0 {
+		return nil, fmt.Errorf("%s: the %s fixture %s, found %d", sourceFile, query.Name, markerAllowance(query), bytes.Count(marked, []byte(CursorMarker)))
+	}
+	if err := query.CheckArguments(loaded.Arguments); err != nil {
+		return nil, fmt.Errorf("%s: %w", sourceFile, err)
+	}
 	if query.Cursor {
-		before, after, _ := bytes.Cut(marked, []byte(CursorMarker))
-		loaded.Source = append(append([]byte(nil), before...), after...)
-		loaded.Offset = len(before)
 		sourceMap, err := analysis.NewSourceMap(loaded.Source)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", sourceFile, err)
@@ -233,6 +249,80 @@ func load(fileSystem fs.FS, directory string) (*Case, error) {
 		return nil, fmt.Errorf("%s: %w", expectedName, err)
 	}
 	return loaded, nil
+}
+
+// splitMarkers removes every marker from a source and returns what is left
+// with the byte offset in it that each marker stood at, in source order.
+func splitMarkers(marked []byte) ([]byte, []int) {
+	parts := bytes.Split(marked, []byte(CursorMarker))
+	source := make([]byte, 0, len(marked))
+	offsets := make([]int, 0, len(parts)-1)
+	for index, part := range parts {
+		source = append(source, part...)
+		if index < len(parts)-1 {
+			offsets = append(offsets, len(source))
+		}
+	}
+	return source, offsets
+}
+
+// placeMarkers gives the marker offsets out, in order, to the cursor and
+// to the arguments of the query that are places in the source. It returns
+// the offsets nothing took.
+func (fixture *Case) placeMarkers(offsets []int) ([]int, error) {
+	if fixture.Query.Cursor {
+		if len(offsets) == 0 {
+			return nil, fmt.Errorf("the %s fixture %s, found 0", fixture.Query.Name, markerAllowance(fixture.Query))
+		}
+		fixture.Offset, offsets = offsets[0], offsets[1:]
+	}
+	for _, declared := range fixture.Query.Arguments {
+		if len(offsets) == 0 {
+			break
+		}
+		switch declared.Kind {
+		case headless.ArgumentOffset:
+			fixture.Arguments[declared.Name], offsets = offsets[0], offsets[1:]
+		case headless.ArgumentOffsets:
+			fixture.Arguments[declared.Name], offsets = offsets, nil
+		}
+	}
+	return offsets, nil
+}
+
+// markerAllowance says how many markers the source of a query's fixture
+// holds.
+func markerAllowance(query headless.Query) string {
+	least, most, unbounded := 0, 0, false
+	if query.Cursor {
+		least, most = 1, 1
+	}
+	for _, declared := range query.Arguments {
+		switch declared.Kind {
+		case headless.ArgumentOffset:
+			most++
+			if declared.Required {
+				least = most
+			}
+		case headless.ArgumentOffsets:
+			most++
+			unbounded = true
+			if declared.Required {
+				least = most
+			}
+		}
+	}
+	switch {
+	case unbounded:
+		return fmt.Sprintf("needs at least %d %s markers", least, CursorMarker)
+	case most == 0:
+		return fmt.Sprintf("takes no %s marker", CursorMarker)
+	case least == 1 && most == 1:
+		return fmt.Sprintf("needs exactly one %s marker", CursorMarker)
+	case least == most:
+		return fmt.Sprintf("needs exactly %d %s markers", least, CursorMarker)
+	}
+	return fmt.Sprintf("takes %d to %d %s markers", least, most, CursorMarker)
 }
 
 // caseDescription is the content of case.json. A nil member was absent.

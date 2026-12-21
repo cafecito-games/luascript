@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "compile": {"reserved_global": false, "max_source_bytes": 16384},
+  "sandbox": {"exclude": ["coroutine", "math.random", "math.randomseed"]},
+  "symbol_sets": {
+    "items": {}, "quests": {}, "options": {},
+    "pages": {"constants": [{"name": "end_conversation"}]}
+  },
+  "globals": {
+    "items": {"type": {"set": "items"}},
+    "quests": {"type": {"set": "quests"}},
+    "options": {"type": {"set": "options"}},
+    "pages": {"type": {"set": "pages"}}
+  },
+  "types": {
+    "Context": {"fields": {"player": {"type": "Player"}, "params": {"type": "Params"}}},
+    "Params": {},
+    "Player": {
+      "fields": {"bag": {"type": "Bag"}},
+      "methods": {
+        "quest": {"params": [{"name": "q", "type": {"symbol": "quests"}}], "returns": ["Quest"]}
+      }
+    },
+    "Bag": {"methods": {
+      "take": {
+        "params": [{"name": "item", "type": {"symbol": "items"}}, {"name": "count", "type": "integer"}],
+        "returns": [], "summary": "Remove items from the bag.",
+        "signature": "bag:take(item, count)", "effects": ["mutates-player"]
+      }
+    }},
+    "Quest": {"methods": {
+      "advance": {"params": [], "returns": [], "when": {"level": {"min": 3}}}
+    }}
+  },
+  "chunk": {
+    "returns": "module",
+    "entries": {
+      "on_option_chosen": {
+        "when": {"kind": {"in": ["npc"]}},
+        "params": [{"name": "ctx", "type": "Context"}, {"name": "option", "type": {"symbol": "options"}}],
+        "returns": [{"symbol": "pages"}]
+      },
+      "on_notice": {
+        "params": [{"name": "ctx", "type": "Context"}],
+        "returns": [], "forbid_effects": ["mutates-player"]
+      }
+    }
+  }
+}

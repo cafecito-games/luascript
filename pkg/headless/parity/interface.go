@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/headless"
 	"github.com/cafecito-games/luascript/pkg/lsp"
 	"github.com/cafecito-games/luascript/pkg/lsp/lsptest"
@@ -77,7 +79,8 @@ func Binary(path string, leading ...string) Launch {
 // CommandLine answers by running the headless subcommand of the fixture's
 // query: the profile and context as files, the offset as --offset, the
 // fixture's URI as --uri when the query names the document, each argument
-// as the flag its declaration names, and the source on standard input.
+// as the flag its declaration names, with several offsets separated by
+// commas, and the source on standard input.
 func CommandLine(launch Launch) Interface {
 	return Interface{name: "command line", answer: func(fixture *Case) (json.RawMessage, error) {
 		files, err := writeInputs(fixture, true)
@@ -96,7 +99,7 @@ func CommandLine(launch Launch) Interface {
 			if value, given := fixture.Arguments[declared.Name]; given {
 				// The joined form keeps a value that starts with a dash from
 				// being read as a flag.
-				arguments = append(arguments, fmt.Sprintf("--%s=%v", declared.Flag, value))
+				arguments = append(arguments, fmt.Sprintf("--%s=%s", declared.Flag, flagValue(value)))
 			}
 		}
 		arguments = append(arguments, "-")
@@ -112,12 +115,25 @@ func CommandLine(launch Launch) Interface {
 	}}
 }
 
+// flagValue writes the value of an argument as its flag takes it.
+func flagValue(value any) string {
+	offsets, several := value.([]int)
+	if !several {
+		return fmt.Sprint(value)
+	}
+	written := make([]string, len(offsets))
+	for index, offset := range offsets {
+		written[index] = strconv.Itoa(offset)
+	}
+	return strings.Join(written, ",")
+}
+
 // StdioServer answers by running `lsp --profile <file>` over one complete
 // session on its standard streams: a client that announces
 // headless.ClientCapabilities opens the source under an opaque URI, pushes
 // the fixture's context with luascript/setDocumentContext, sends the
 // query's request with the params headless.Query.RequestParams builds from
-// the marker's position and the fixture's arguments, shuts down and exits.
+// the fixture's markers and arguments, shuts down and exits.
 // A code action request asks about the empty range at that position and
 // sends every diagnostic of the source in its context, which is what a
 // client holds once the server has published them.
@@ -197,7 +213,11 @@ const (
 func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error) (json.RawMessage, error) {
 	uri := fixture.URI()
 	publishes := fixture.Query.Method == headless.MethodPublishDiagnostics
-	params, err := fixture.Query.RequestParams(uri, fixture.Position, fixture.Arguments)
+	sourceMap, err := analysis.NewSourceMap(fixture.Source)
+	if err != nil {
+		return nil, err
+	}
+	params, err := fixture.Query.RequestParams(uri, sourceMap, fixture.Offset, fixture.Arguments)
 	if err != nil {
 		return nil, err
 	}

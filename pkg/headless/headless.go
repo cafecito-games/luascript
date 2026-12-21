@@ -30,13 +30,24 @@
 //     URI the document is open under in a language server. A fixture's URI
 //     follows from its name. The URI is echoed and never read.
 //   - [Query.Arguments]: named values, [Input.Arguments]. Each [Argument]
-//     is one flag of the command line and one member of the "arguments"
-//     object of a fixture's case.json, and [Query.RequestParams] places it
-//     in the params of the request.
+//     is one flag of the command line, and [Query.RequestParams] places it
+//     in the params of the request. A fixture gives a string, a boolean or
+//     an integer as a member of the "arguments" object of its case.json,
+//     and a place in the source ([ArgumentOffset], [ArgumentOffsets]) as a
+//     marker in the source, like the cursor.
 //
 // A query with further inputs declares arguments for them in [Queries];
 // nothing else needs to change for the command line and the fixtures to
 // carry them.
+//
+// # Formatting
+//
+// The format, format-range and format-on-type queries answer with the text
+// edits of analysis.SyntaxSnapshot.Format, FormatRange and FormatOnType,
+// which document the one fixed style. Like a language server they change
+// nothing themselves: the answer is the edit list, [] when there is
+// nothing to change and when the source is not complete enough to lay out
+// safely.
 package headless
 
 import (
@@ -78,7 +89,21 @@ const (
 	ArgumentBoolean
 	// ArgumentInteger is a Go int and a JSON number without a fraction.
 	ArgumentInteger
+	// ArgumentOffset is a place in the source: a Go int holding a
+	// zero-based UTF-8 byte offset, with the end of the source a valid
+	// one. A language server receives it as a position. It is not a JSON
+	// value: a fixture marks the place in its source.
+	ArgumentOffset
+	// ArgumentOffsets is one or more places in the source, a Go []int of
+	// byte offsets in the order they are asked about.
+	ArgumentOffsets
 )
+
+// IsPlace reports whether a value of the kind is a place in the source, or
+// several, rather than a value of its own.
+func (kind ArgumentKind) IsPlace() bool {
+	return kind == ArgumentOffset || kind == ArgumentOffsets
+}
 
 func (kind ArgumentKind) String() string {
 	switch kind {
@@ -88,15 +113,20 @@ func (kind ArgumentKind) String() string {
 		return "boolean"
 	case ArgumentInteger:
 		return "integer"
+	case ArgumentOffset:
+		return "offset"
+	case ArgumentOffsets:
+		return "offsets"
 	}
 	return fmt.Sprintf("ArgumentKind(%d)", int(kind))
 }
 
 // Argument declares one named input of a query.
 type Argument struct {
-	// Name is the key of the argument in Arguments and in the "arguments"
-	// object of a fixture's case.json. It is spelled as the language server
-	// request spells the parameter, such as "newName".
+	// Name is the key of the argument in Arguments and, unless it is a
+	// place in the source, in the "arguments" object of a fixture's
+	// case.json. It is spelled as the language server request spells the
+	// parameter, such as "newName".
 	Name string
 	// Flag is the command line flag without its dashes, such as "new-name".
 	Flag string
@@ -109,7 +139,7 @@ type Argument struct {
 }
 
 // Arguments holds the values of a query's arguments by Argument.Name: a
-// string, a bool or an int, as the argument's kind says.
+// string, a bool, an int or a []int, as the argument's kind says.
 type Arguments map[string]any
 
 // String returns a string argument, or "" when it is absent.
@@ -127,6 +157,20 @@ func (arguments Arguments) Boolean(name string) bool {
 // Integer returns an integer argument, or 0 when it is absent.
 func (arguments Arguments) Integer(name string) int {
 	value, _ := arguments[name].(int)
+	return value
+}
+
+// Offset returns an offset argument, or fallback when it is absent.
+func (arguments Arguments) Offset(name string, fallback int) int {
+	if value, given := arguments[name].(int); given {
+		return value
+	}
+	return fallback
+}
+
+// Offsets returns an offsets argument, or nil when it is absent.
+func (arguments Arguments) Offsets(name string) []int {
+	value, _ := arguments[name].([]int)
 	return value
 }
 
@@ -157,8 +201,87 @@ type Query struct {
 	// document and the position. With whole set it returns the complete
 	// params instead, for a request that does not name its document as
 	// textDocument.
-	params func(uri string, arguments Arguments) map[string]any
+	params func(request request) map[string]any
 	whole  bool
+}
+
+// request is what the params of a language server request are built from.
+// Its arguments have been checked, and its offsets lie in the source.
+type request struct {
+	uri       string
+	arguments Arguments
+	sourceMap *analysis.SourceMap
+}
+
+// position returns the protocol position of a byte offset.
+func (asked request) position(offset int) analysis.Position {
+	position, err := asked.sourceMap.OffsetToPosition(offset)
+	if err != nil {
+		panic("headless: an offset that was checked is outside its source: " + err.Error())
+	}
+	return position
+}
+
+// formatOptions is the options member of the three format requests.
+func (asked request) formatOptions() map[string]any {
+	return map[string]any{
+		"tabSize":      asked.arguments.Integer("tabSize"),
+		"insertSpaces": asked.arguments.Boolean("insertSpaces"),
+	}
+}
+
+// requestRange is the range member of a request about the span between
+// the start and end arguments.
+func (asked request) requestRange() map[string]any {
+	span := spanOf(asked.arguments, asked.sourceMap.Len())
+	return map[string]any{"start": asked.position(span.Start), "end": asked.position(span.End)}
+}
+
+// spanOf returns the span between the start and end arguments, which
+// default to the two ends of a source of length bytes.
+func spanOf(arguments Arguments, length int) analysis.Span {
+	return analysis.Span{Start: arguments.Offset("start", 0), End: arguments.Offset("end", length)}
+}
+
+// typedOf returns the text a format-on-type query is about: the ch
+// argument, or the line feed that triggers the query without one.
+func typedOf(arguments Arguments) string {
+	if typed, given := arguments["ch"].(string); given {
+		return typed
+	}
+	return analysis.OnTypeFormatTrigger
+}
+
+func formatOptionsOf(arguments Arguments) analysis.FormatOptions {
+	return analysis.FormatOptions{TabSize: arguments.Integer("tabSize"), InsertSpaces: arguments.Boolean("insertSpaces")}
+}
+
+// The arguments several queries share.
+var (
+	formatArguments = []Argument{
+		{Name: "insertSpaces", Flag: "insert-spaces", Kind: ArgumentBoolean, Summary: "Indent with spaces instead of one tab a level"},
+		{Name: "tabSize", Flag: "tab-size", Kind: ArgumentInteger, Summary: "The number of spaces of one level, from 1 to 16, with --insert-spaces"},
+	}
+	rangeArguments = []Argument{
+		{Name: "start", Flag: "start", Kind: ArgumentOffset, Summary: "Zero-based UTF-8 byte offset the range starts at; the start of the source without it"},
+		{Name: "end", Flag: "end", Kind: ArgumentOffset, Summary: "Zero-based UTF-8 byte offset the range ends before; the end of the source without it"},
+	}
+)
+
+// formatAnswer maps what a format query cannot do to invalid input:
+// options the style cannot honor, a range that ends before it starts, and
+// text that would grow over the active source limit.
+func formatAnswer(edits []analysis.TextEdit, err error) (any, error) {
+	var tooLarge *analysis.SourceTooLargeError
+	switch {
+	case errors.Is(err, analysis.ErrInvalidQueryOptions), errors.Is(err, analysis.ErrInvalidSpan):
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	case errors.As(err, &tooLarge):
+		return nil, fmt.Errorf("%w: the formatted %w", ErrInvalidInput, err)
+	case err != nil:
+		return nil, err
+	}
+	return edits, nil
 }
 
 // The options every headless query is answered with. They are what a
@@ -263,8 +386,8 @@ var queries = []Query{
 				URI: input.URI, IncludeDeclaration: input.Arguments.Boolean("includeDeclaration"),
 			})
 		},
-		params: func(_ string, arguments Arguments) map[string]any {
-			return map[string]any{"context": map[string]any{"includeDeclaration": arguments.Boolean("includeDeclaration")}}
+		params: func(asked request) map[string]any {
+			return map[string]any{"context": map[string]any{"includeDeclaration": asked.arguments.Boolean("includeDeclaration")}}
 		},
 	},
 	{
@@ -293,8 +416,8 @@ var queries = []Query{
 			}
 			return edit, err
 		},
-		params: func(_ string, arguments Arguments) map[string]any {
-			return map[string]any{"newName": arguments.String("newName")}
+		params: func(asked request) map[string]any {
+			return map[string]any{"newName": asked.arguments.String("newName")}
 		},
 	},
 	{
@@ -313,10 +436,99 @@ var queries = []Query{
 			}
 			return locations, err
 		},
-		params: func(uri string, arguments Arguments) map[string]any {
-			return map[string]any{"uri": uri, "set": arguments.String("set"), "name": arguments.String("name")}
+		params: func(asked request) map[string]any {
+			return map[string]any{"uri": asked.uri, "set": asked.arguments.String("set"), "name": asked.arguments.String("name")}
 		},
 		whole: true,
+	},
+	{
+		Name:    "folding-ranges",
+		Summary: "Print the ranges of lines that fold: blocks, tables, argument lists, long strings and comments.",
+		Method:  "textDocument/foldingRange",
+		answer: func(diagnosis *analysis.Diagnosis, _ Input) (any, error) {
+			return diagnosis.Syntax.FoldingRanges(), nil
+		},
+	},
+	{
+		Name:    "selection-ranges",
+		Summary: "Print, for each byte offset, the nested ranges of the syntax around it.",
+		Method:  "textDocument/selectionRange",
+		Arguments: []Argument{{
+			Name: "positions", Flag: "offsets", Kind: ArgumentOffsets, Required: true,
+			Summary: "Zero-based UTF-8 byte offsets to select around, separated by commas",
+		}},
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			ranges, err := diagnosis.Syntax.SelectionRanges(input.Arguments.Offsets("positions"))
+			var tooDeep *analysis.SelectionTooDeepError
+			if errors.Is(err, analysis.ErrInvalidQueryOptions) || errors.As(err, &tooDeep) {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
+			return ranges, err
+		},
+		params: func(asked request) map[string]any {
+			positions := []analysis.Position{}
+			for _, offset := range asked.arguments.Offsets("positions") {
+				positions = append(positions, asked.position(offset))
+			}
+			return map[string]any{"positions": positions}
+		},
+	},
+	{
+		Name:      "inlay-hints",
+		Summary:   "Print the parameter name hints of the call arguments in a range, or in the whole source.",
+		Method:    "textDocument/inlayHint",
+		Arguments: rangeArguments,
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			hints, err := diagnosis.View.InlayHints(spanOf(input.Arguments, len(input.Source)))
+			if errors.Is(err, analysis.ErrInvalidSpan) {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
+			return hints, err
+		},
+		params: func(asked request) map[string]any {
+			return map[string]any{"range": asked.requestRange()}
+		},
+	},
+	{
+		Name:      "format",
+		Summary:   "Print the text edits that put the source in the one fixed style, or [] for incomplete source.",
+		Method:    "textDocument/formatting",
+		Arguments: formatArguments,
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return formatAnswer(diagnosis.Syntax.Format(formatOptionsOf(input.Arguments)))
+		},
+		params: func(asked request) map[string]any {
+			return map[string]any{"options": asked.formatOptions()}
+		},
+	},
+	{
+		Name:      "format-range",
+		Summary:   "Print the text edits of format on the lines a range touches.",
+		Method:    "textDocument/rangeFormatting",
+		Arguments: slices.Concat(rangeArguments, formatArguments),
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			span := spanOf(input.Arguments, len(input.Source))
+			return formatAnswer(diagnosis.Syntax.FormatRange(span, formatOptionsOf(input.Arguments)))
+		},
+		params: func(asked request) map[string]any {
+			return map[string]any{"range": asked.requestRange(), "options": asked.formatOptions()}
+		},
+	},
+	{
+		Name:    "format-on-type",
+		Summary: "Print the text edits that follow a typed line break: the indentation of the new line and a missing end.",
+		Method:  "textDocument/onTypeFormatting",
+		Cursor:  true,
+		Arguments: slices.Concat([]Argument{{
+			Name: "ch", Flag: "ch", Kind: ArgumentString,
+			Summary: "The text that was typed before the cursor; a line feed without it, the only one with an effect",
+		}}, formatArguments),
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return formatAnswer(diagnosis.Syntax.FormatOnType(input.Offset, typedOf(input.Arguments), formatOptionsOf(input.Arguments)))
+		},
+		params: func(asked request) map[string]any {
+			return map[string]any{"ch": typedOf(asked.arguments), "options": asked.formatOptions()}
+		},
 	},
 }
 
@@ -356,8 +568,23 @@ func (query Query) argument(name string) (Argument, bool) {
 
 // CheckArguments reports whether arguments are what the query declares:
 // every required argument present, none undeclared, and each value of its
-// declared kind. A failure wraps ErrInvalidInput.
+// declared kind, with at least one offset in a list of them. Whether an
+// offset lies in a source is for Answer and RequestParams to say. A
+// failure wraps ErrInvalidInput.
 func (query Query) CheckArguments(arguments Arguments) error {
+	if err := query.checkGiven(arguments); err != nil {
+		return err
+	}
+	for _, declared := range query.Arguments {
+		if _, given := arguments[declared.Name]; declared.Required && !given {
+			return fmt.Errorf("%w: %s needs the argument %q", ErrInvalidInput, query.Name, declared.Name)
+		}
+	}
+	return nil
+}
+
+// checkGiven checks the arguments that are present.
+func (query Query) checkGiven(arguments Arguments) error {
 	for _, name := range slices.Sorted(maps.Keys(arguments)) {
 		declared, known := query.argument(name)
 		if !known {
@@ -369,32 +596,61 @@ func (query Query) CheckArguments(arguments Arguments) error {
 			_, matches = arguments[name].(string)
 		case ArgumentBoolean:
 			_, matches = arguments[name].(bool)
-		case ArgumentInteger:
+		case ArgumentInteger, ArgumentOffset:
 			_, matches = arguments[name].(int)
+		case ArgumentOffsets:
+			var offsets []int
+			offsets, matches = arguments[name].([]int)
+			matches = matches && len(offsets) > 0
 		}
 		if !matches {
 			return fmt.Errorf("%w: argument %q must be %s", ErrInvalidInput, name, article(declared.Kind))
-		}
-	}
-	for _, declared := range query.Arguments {
-		if _, given := arguments[declared.Name]; declared.Required && !given {
-			return fmt.Errorf("%w: %s needs the argument %q", ErrInvalidInput, query.Name, declared.Name)
 		}
 	}
 	return nil
 }
 
 func article(kind ArgumentKind) string {
-	if kind == ArgumentInteger {
+	switch kind {
+	case ArgumentInteger, ArgumentOffset:
 		return "an " + kind.String()
+	case ArgumentOffsets:
+		return "one or more offsets"
 	}
 	return "a " + kind.String()
+}
+
+// checkPlaces reports whether every place among the arguments is a usable
+// offset into the source of sourceMap.
+func (query Query) checkPlaces(sourceMap *analysis.SourceMap, arguments Arguments) error {
+	for _, declared := range query.Arguments {
+		var offsets []int
+		switch declared.Kind {
+		case ArgumentOffset:
+			if offset, given := arguments[declared.Name].(int); given {
+				offsets = []int{offset}
+			}
+		case ArgumentOffsets:
+			offsets = arguments.Offsets(declared.Name)
+		}
+		for _, offset := range offsets {
+			if err := sourceMap.CheckOffset(offset); err != nil {
+				return fmt.Errorf("%w: argument %q: %w", ErrInvalidInput, declared.Name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // DecodeArguments reads the arguments of the query from a JSON object, the
 // "arguments" member of a fixture's case.json. It rejects anything but one
 // object, a member named twice and whatever CheckArguments rejects. Empty
 // data stands for no arguments.
+//
+// A place in the source has no JSON form, so naming one is rejected, and a
+// required one is not missed here: the caller adds the places it has, as a
+// fixture does from the markers in its source, and checks the whole with
+// CheckArguments.
 func (query Query) DecodeArguments(data []byte) (Arguments, error) {
 	arguments := Arguments{}
 	if len(bytes.TrimSpace(data)) > 0 {
@@ -413,6 +669,9 @@ func (query Query) DecodeArguments(data []byte) (Arguments, error) {
 			name, _ := token.(string)
 			if _, seen := arguments[name]; seen {
 				return nil, fmt.Errorf("%w: argument %q is given twice", ErrInvalidInput, name)
+			}
+			if declared, known := query.argument(name); known && declared.Kind.IsPlace() {
+				return nil, fmt.Errorf("%w: argument %q is a place in the source, which is marked there and not given as JSON", ErrInvalidInput, name)
 			}
 			var value any
 			if err := decoder.Decode(&value); err != nil {
@@ -434,33 +693,51 @@ func (query Query) DecodeArguments(data []byte) (Arguments, error) {
 			return nil, fmt.Errorf("%w: content follows the arguments", ErrInvalidInput)
 		}
 	}
-	if err := query.CheckArguments(arguments); err != nil {
+	if err := query.checkGiven(arguments); err != nil {
 		return nil, err
+	}
+	for _, declared := range query.Arguments {
+		if _, given := arguments[declared.Name]; declared.Required && !given && !declared.Kind.IsPlace() {
+			return nil, fmt.Errorf("%w: %s needs the argument %q", ErrInvalidInput, query.Name, declared.Name)
+		}
 	}
 	return arguments, nil
 }
 
 // RequestParams returns the params of the language server request that asks
 // the query about the document open under uri: the document, the position
-// when the query has a cursor, and the arguments where the request takes
-// them. It fails as CheckArguments does. A query answered by publication
-// has no request and gets nil.
-func (query Query) RequestParams(uri string, position analysis.Position, arguments Arguments) (map[string]any, error) {
+// of the byte offset when the query has a cursor, and the arguments where
+// the request takes them. sourceMap is the source map of the document's
+// text, which turns the offset and every place among the arguments into a
+// protocol position. It fails as CheckArguments does, and for an offset or
+// a place outside the source or inside a UTF-8 sequence. A query answered
+// by publication has no request and gets nil.
+func (query Query) RequestParams(uri string, sourceMap *analysis.SourceMap, offset int, arguments Arguments) (map[string]any, error) {
 	if err := query.CheckArguments(arguments); err != nil {
 		return nil, err
 	}
 	if query.Method == MethodPublishDiagnostics {
 		return nil, nil
 	}
+	if sourceMap == nil {
+		return nil, fmt.Errorf("%w: the request params need the source map of the document", ErrInvalidInput)
+	}
+	if err := query.checkPlaces(sourceMap, arguments); err != nil {
+		return nil, err
+	}
+	asked := request{uri: uri, arguments: arguments, sourceMap: sourceMap}
 	if query.whole {
-		return query.params(uri, arguments), nil
+		return query.params(asked), nil
 	}
 	params := map[string]any{"textDocument": map[string]any{"uri": uri}}
 	if query.Cursor {
-		params["position"] = map[string]any{"line": position.Line, "character": position.Character}
+		if err := sourceMap.CheckOffset(offset); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+		params["position"] = asked.position(offset)
 	}
 	if query.params != nil {
-		maps.Copy(params, query.params(uri, arguments))
+		maps.Copy(params, query.params(asked))
 	}
 	return params, nil
 }
@@ -525,8 +802,10 @@ type Input struct {
 //
 // A failure that wraps ErrInvalidInput is the caller's to fix: arguments
 // the query does not declare or of the wrong kind, a place no cursor can
-// be at, or a request the analysis rejects, such as a rename
-// of something that is not a local.
+// be at, or a request the analysis rejects, such as a rename of something
+// that is not a local, format options the one style cannot honor, a
+// format that would grow the source over the active byte limit or a
+// selection that nests deeper than analysis.MaxSelectionRangeDepth.
 //
 // The answer depends only on the query and the input.
 func (query Query) Answer(input Input) (json.RawMessage, error) {
@@ -549,6 +828,11 @@ func (query Query) Answer(input Input) (json.RawMessage, error) {
 	if query.Cursor {
 		if err := diagnosis.Syntax.SourceMap().CheckOffset(input.Offset); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+	}
+	if diagnosis.Syntax != nil {
+		if err := query.checkPlaces(diagnosis.Syntax.SourceMap(), input.Arguments); err != nil {
+			return nil, err
 		}
 	}
 	if input.URI == "" {

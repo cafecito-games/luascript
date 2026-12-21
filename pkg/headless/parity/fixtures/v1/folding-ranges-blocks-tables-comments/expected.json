@@ -1,0 +1,36 @@
+[
+  {
+    "startLine": 0,
+    "endLine": 1,
+    "kind": "comment"
+  },
+  {
+    "startLine": 4,
+    "endLine": 6
+  },
+  {
+    "startLine": 9,
+    "endLine": 10,
+    "kind": "comment"
+  },
+  {
+    "startLine": 11,
+    "endLine": 22
+  },
+  {
+    "startLine": 12,
+    "endLine": 16
+  },
+  {
+    "startLine": 13,
+    "endLine": 15
+  },
+  {
+    "startLine": 17,
+    "endLine": 20
+  },
+  {
+    "startLine": 18,
+    "endLine": 20
+  }
+]

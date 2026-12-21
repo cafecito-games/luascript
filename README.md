@@ -427,8 +427,10 @@ and `--default-profile` prints the profile analysis uses when a host supplies
 none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
 `signature-help`, `diagnose`, `code-actions`, `semantic-tokens`,
-`document-symbols`, `definition`, `references`, `highlight`, `rename`, and
-`symbol-references` are the [headless queries](#headless-queries), which print
+`document-symbols`, `definition`, `references`, `highlight`, `rename`,
+`symbol-references`, `folding-ranges`, `selection-ranges`, `inlay-hints`,
+`format`, `format-range`, and `format-on-type` are the
+[headless queries](#headless-queries), which print
 what the language server would answer for one source text. A script file with
 one of those names runs with `luascript run <name>`.
 
@@ -454,11 +456,15 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `rename` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `rename`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
 | `--uri <uri>` | `code-actions`, `definition`, `references`, `rename`, `symbol-references` | Name of the document in the printed edits and locations (default `luascript-headless:/source`); never resolved or read |
 | `--include-declaration` | `references` | Include the declaration of the local |
 | `--new-name <name>` | `rename` | The name to give the local |
 | `--set <set>`, `--name <name>` | `symbol-references` | The symbol set and the symbol to find |
+| `--offsets <a,b,...>` | `selection-ranges` | Zero-based UTF-8 byte offsets to select around, separated by commas |
+| `--start <bytes>`, `--end <bytes>` | `inlay-hints`, `format-range` | Byte offsets of the range (default: the whole source) |
+| `--insert-spaces`, `--tab-size <n>` | `format`, `format-range`, `format-on-type` | Indent with `n` spaces (1 to 16) a level instead of one tab |
+| `--ch <text>` | `format-on-type` | The typed text (default: a line feed, the only one with an effect) |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -827,6 +833,16 @@ of a document is whatever the client last sent. Logs go to stderr.
   `luascript/symbolReferences` request takes `{uri, set, name}` and returns the
   locations in that one open document, and
   `capabilities.experimental.luascript.symbolReferencesProvider` advertises it.
+- **Structure and formatting.** The server answers
+  `textDocument/foldingRange`, `textDocument/selectionRange`,
+  `textDocument/inlayHint` (parameter names, never for the implicit receiver
+  of a method call), `textDocument/formatting`,
+  `textDocument/rangeFormatting`, and `textDocument/onTypeFormatting` after a
+  line break, which indents the new line and inserts a missing `end` after
+  `then`, `do`, and a function's parameter list. Formatting uses one fixed
+  style that only changes spaces and tabs between tokens, and returns no edits
+  for incomplete source. [docs/formatting.md](docs/formatting.md) documents
+  the style and every rule.
 - **Requests** are answered from the text and context their document had when
   the request arrived. `$/cancelRequest` answers a waiting or running request
   with `RequestCancelled`. Each request gets exactly one response.
@@ -942,6 +958,12 @@ luascript references --profile p.json --context c.json --offset 42 --uri script:
 luascript highlight --profile p.json --context c.json --offset 42 hook.lua
 luascript rename --profile p.json --context c.json --offset 42 --uri script:/hook --new-name total hook.lua
 luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
+luascript folding-ranges hook.lua
+luascript selection-ranges --offsets 42,97 hook.lua
+luascript inlay-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
+luascript format --insert-spaces --tab-size 2 hook.lua
+luascript format-range --start 40 --end 120 hook.lua
+luascript format-on-type --offset 42 hook.lua
 ```
 
 Standard output is the raw result on one line and nothing else: the LSP
@@ -963,6 +985,10 @@ set the profile does not declare, and a missing required flag are invalid input.
 cursor at the offset: the [quick fixes](#quick-fixes) for the diagnostics the
 source has there now. Their edits name the document by `--uri`, which is only a
 name. Nothing is written: applying an edit is the caller's job.
+
+The `format` queries print a `TextEdit` array in the one
+[fixed style](docs/formatting.md), `[]` when nothing changes or the source is
+incomplete. They never rewrite the file.
 
 `--profile` and `--context` are optional and name files; without them the
 default profile and the empty context apply. The source is a path or `-` for

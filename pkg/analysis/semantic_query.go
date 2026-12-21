@@ -226,17 +226,7 @@ func (view *SemanticView) expectedComparison(comparison, other *Node) (Expectati
 
 // tokenOwner returns the innermost node that covers the token at index.
 func (view *SemanticView) tokenOwner(index int) *Node {
-	current := view.snapshot.root
-	for {
-		children := current.children
-		next := sort.Search(len(children), func(candidate int) bool {
-			return children[candidate].endToken > index
-		})
-		if next == len(children) || children[next].firstToken > index {
-			return current
-		}
-		current = children[next]
-	}
+	return view.snapshot.tokenOwner(index)
 }
 
 // tokenBefore returns the index of the last token that ends at or before

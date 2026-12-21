@@ -98,6 +98,15 @@ func TestPublishedFixturesAgreeAcrossGoCommandLineAndStdioServer(t *testing.T) {
 		"code-action-symbol-typo", "code-action-emoji-before-typo-crlf", "code-action-typo-without-suggestion",
 		"code-action-cursor-off-the-typo", "code-action-missing-entry",
 		"code-action-missing-entries-after-emoji-crlf", "code-action-missing-entry-two-returns",
+		"folding-ranges-blocks-tables-comments", "folding-ranges-missing-end",
+		"selection-ranges-nested", "selection-ranges-after-emoji-crlf",
+		"inlay-hints-host-and-local-calls", "inlay-hints-in-range-after-emoji-crlf",
+		"format-indents-with-tabs", "format-two-spaces-crlf-keeps-strings-and-comments",
+		"format-already-formatted", "format-missing-end-no-edits",
+		"format-range-two-lines", "format-range-from-marker-to-end",
+		"format-on-type-inserts-end-after-function", "format-on-type-end-already-there",
+		"format-on-type-nested-then-spaces-crlf", "format-on-type-inside-long-comment",
+		"format-on-type-inside-long-string", "format-on-type-malformed-source", "format-on-type-other-character",
 	} {
 		assert.True(t, rows[name], "fixture %s is not published", name)
 	}
@@ -472,6 +481,19 @@ func TestQueriesRejectInvalidUsage(t *testing.T) {
 		{"no symbol name", []string{"symbol-references", "--set", "items", "-"}, "--name is required"},
 		{"a boolean that is none", []string{"references", "--offset", "0", "--include-declaration=maybe", "-"}, "invalid boolean value"},
 		{"an offset for a whole-document query", []string{"semantic-tokens", "--offset", "0", "-"}, "flag provided but not defined: -offset"},
+		{"no offsets to select around", []string{"selection-ranges", "-"}, "--offsets is required"},
+		{"offsets that are no numbers", []string{"selection-ranges", "--offsets", "1,two", "-"}, `"two" is not a byte offset; give integers separated by commas`},
+		{"an empty offset in a list", []string{"selection-ranges", "--offsets", "1,,2", "-"}, `"" is not a byte offset`},
+		{"an empty list of offsets", []string{"selection-ranges", "--offsets=", "-"}, `"" is not a byte offset`},
+		{"an offset past the end in a list", []string{"selection-ranges", "--offsets", "0,99", "-"}, `argument "positions": byte offset is outside the source`},
+		{"a range start that is no number", []string{"inlay-hints", "--start", "first", "-"}, "invalid value"},
+		{"a range past the end", []string{"inlay-hints", "--end", "99", "-"}, `argument "end": byte offset is outside the source`},
+		{"a range that ends first", []string{"format-range", "--start", "5", "--end", "2", "-"}, "span ends before it starts"},
+		{"an offset for a format", []string{"format", "--offset", "0", "-"}, "flag provided but not defined: -offset"},
+		{"spaces without a size", []string{"format", "--insert-spaces", "-"}, "a tab size of 0; it must be from 1 to 16"},
+		{"too many spaces", []string{"format", "--insert-spaces", "--tab-size", "17", "-"}, "a tab size of 17; it must be from 1 to 16"},
+		{"a tab size that is no number", []string{"format", "--tab-size", "wide", "-"}, "invalid value"},
+		{"an on-type format without an offset", []string{"format-on-type", "-"}, "--offset is required"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -735,4 +757,72 @@ func TestNavigationQueriesTakeTheirArgumentsAsFlags(t *testing.T) {
 		assert.Contains(t, result.stderr, testCase.message, name)
 		assert.Equal(t, 1, strings.Count(result.stderr, "\n"), result.stderr)
 	}
+}
+
+// The editing queries take places as byte offsets and the style's two
+// options as flags, and print edits without applying them.
+func TestEditingQueriesTakePlacesAndOptionsAsFlags(t *testing.T) {
+	source := "local npc = {}\nfunction npc.on_option_chosen(ctx, option)\nif option then\nctx.player.bag:take(items.pelt,1)\nend\nend\nreturn npc\n"
+	shared := []string{"--profile", exampleProfilePath, "--context", filepath.Join(filepath.Dir(exampleProfilePath), "context.json"), "-"}
+	run := func(arguments ...string) string {
+		t.Helper()
+		result := invokeCLI(source, append(arguments, shared...)...)
+		require.Zero(t, result.code, result.stderr)
+		assert.Empty(t, result.stderr)
+		return strings.TrimSpace(result.stdout)
+	}
+	take := strings.Index(source, "ctx.player.bag")
+	pelt := strings.Index(source, "pelt")
+
+	assert.JSONEq(t, `[{"startLine":1,"endLine":4},{"startLine":2,"endLine":3}]`, run("folding-ranges"))
+
+	var selected []analysis.SelectionRange
+	require.NoError(t, json.Unmarshal([]byte(run("selection-ranges", "--offsets", strconv.Itoa(pelt)+", 0")), &selected))
+	require.Len(t, selected, 2)
+	assert.Equal(t, analysis.Range{Start: analysis.Position{Line: 3, Character: 26}, End: analysis.Position{Line: 3, Character: 30}}, selected[0].Range)
+	require.NotNil(t, selected[0].Parent)
+
+	hints := run("inlay-hints")
+	assert.JSONEq(t, `[
+		{"position":{"line":3,"character":20},"label":"item:","kind":2,"paddingRight":true},
+		{"position":{"line":3,"character":31},"label":"count:","kind":2,"paddingRight":true}
+	]`, hints)
+	assert.Equal(t, hints, run("inlay-hints", "--start", strconv.Itoa(take), "--end", strconv.Itoa(len(source))))
+	assert.Equal(t, "[]", run("inlay-hints", "--end", strconv.Itoa(take)))
+	assert.JSONEq(t, `[{"position":{"line":3,"character":31},"label":"count:","kind":2,"paddingRight":true}]`, run("inlay-hints", "--start", strconv.Itoa(pelt)))
+
+	tabs := `[
+		{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":0}},"newText":"\t"},
+		{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"\t\t"},
+		{"range":{"start":{"line":3,"character":31},"end":{"line":3,"character":31}},"newText":" "},
+		{"range":{"start":{"line":4,"character":0},"end":{"line":4,"character":0}},"newText":"\t"}
+	]`
+	assert.JSONEq(t, tabs, run("format"))
+	assert.JSONEq(t, tabs, run("format", "--tab-size", "8"), "a tab is one tab whatever its width")
+	assert.JSONEq(t, strings.NewReplacer(`\t\t`, "      ", `\t`, "   ").Replace(tabs), run("format", "--insert-spaces", "--tab-size=3"))
+	assert.JSONEq(t, tabs, run("format-range"), "without a range the whole source is formatted")
+	assert.JSONEq(t, `[
+		{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"\t\t"},
+		{"range":{"start":{"line":3,"character":31},"end":{"line":3,"character":31}},"newText":" "}
+	]`, run("format-range", "--start", strconv.Itoa(take), "--end", strconv.Itoa(take+3)))
+
+	typing := "local npc = {}\nfunction npc.on_notice(ctx)\n\nreturn npc\n"
+	typed := invokeCLI(typing, append([]string{"format-on-type", "--offset", strconv.Itoa(strings.Index(typing, "\nreturn")), "--insert-spaces", "--tab-size", "2"}, shared...)...)
+	require.Zero(t, typed.code, typed.stderr)
+	assert.JSONEq(t, `[
+		{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":0}},"newText":"  "},
+		{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"end\n"}
+	]`, typed.stdout)
+	other := invokeCLI(typing, append([]string{"format-on-type", "--offset", strconv.Itoa(strings.Index(typing, "\nreturn")), "--ch", "d"}, shared...)...)
+	require.Zero(t, other.code, other.stderr)
+	assert.Equal(t, "[]\n", other.stdout)
+
+	// Source that is not complete is given no edits rather than a guess.
+	incomplete := invokeCLI("do\nlocal a=1\n", "format", "-")
+	require.Zero(t, incomplete.code, incomplete.stderr)
+	assert.Equal(t, "[]\n", incomplete.stdout)
+
+	usage := invokeCLI("", "format-range", "--help").stdout
+	assert.Contains(t, usage, "[--start <offset>] [--end <offset>] [--insert-spaces] [--tab-size <integer>] <script.lua | ->")
+	assert.Contains(t, invokeCLI("", "selection-ranges", "--help").stdout, " --offsets <offsets> <script.lua | ->")
 }

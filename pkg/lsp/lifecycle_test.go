@@ -46,6 +46,12 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 			"referencesProvider": true,
 			"documentHighlightProvider": true,
 			"renameProvider": true,
+			"foldingRangeProvider": true,
+			"selectionRangeProvider": true,
+			"inlayHintProvider": true,
+			"documentFormattingProvider": true,
+			"documentRangeFormattingProvider": true,
+			"documentOnTypeFormattingProvider": {"firstTriggerCharacter": "\n"},
 			"experimental": {"luascript": {
 				"commit": "0123abc", "profileVersions": [1], "contextVersions": [1], "symbolReferencesProvider": true
 			}}

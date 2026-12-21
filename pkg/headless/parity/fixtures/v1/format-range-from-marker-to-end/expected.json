@@ -1,0 +1,15 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 6
+      },
+      "end": {
+        "line": 4,
+        "character": 9
+      }
+    },
+    "newText": " "
+  }
+]
