@@ -154,7 +154,6 @@ type ValidatedContext struct {
 // held before.
 func (validated *ValidatedProfile) ValidateContext(context DocumentContext) (*ValidatedContext, error) {
 	validation := &validator{document: contextDocument, profile: validated.profile}
-	context = cloneDocumentContext(context)
 	if context.SchemaVersion != DocumentContextSchemaVersion {
 		return nil, validation.fail(memberPath(rootPath, "schema_version"), unsupportedVersionReason(DocumentContextSchemaVersion))
 	}
@@ -214,7 +213,9 @@ func (validated *ValidatedProfile) ValidateContext(context DocumentContext) (*Va
 			}
 		}
 	}
-	return &ValidatedContext{profile: validated, context: context, targets: targets}, nil
+	// Copying after validation keeps the copy bounded: every type it walks has
+	// already passed the nesting and size limits.
+	return &ValidatedContext{profile: validated, context: cloneDocumentContext(context), targets: targets}, nil
 }
 
 // LoadContext parses and validates one JSON document context.

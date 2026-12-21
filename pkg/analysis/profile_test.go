@@ -218,6 +218,42 @@ func TestGoDeclarationsFailLikeJSON(t *testing.T) {
 	}
 }
 
+func TestBranchingCyclicTypeIsRejectedWithoutExpanding(t *testing.T) {
+	signature := &Signature{}
+	branching := Type{Function: signature}
+	signature.Returns = []Type{branching, branching}
+
+	validated, err := ValidateProfile(Profile{SchemaVersion: 1, Globals: map[string]Global{"value": {Type: branching}}})
+	assert.Nil(t, validated)
+	var failure *ValidationError
+	require.ErrorAs(t, err, &failure)
+	assert.Contains(t, failure.Reason, "type nesting exceeds 64 levels")
+
+	profile := exampleProfile(t)
+	context, err := profile.ValidateContext(DocumentContext{
+		SchemaVersion: 1,
+		Fields:        map[string]map[string]ContextField{"Context.params": {"value": {Type: branching}}},
+	})
+	assert.Nil(t, context)
+	require.ErrorAs(t, err, &failure)
+	assert.Contains(t, failure.Reason, "type nesting exceeds 64 levels")
+}
+
+func TestSharedTypeValuesCannotExpandWithoutBound(t *testing.T) {
+	// Each level doubles the expressions reachable from the root while adding
+	// only two levels of nesting, so the tree is finite but enormous.
+	shared := NamedType(TypeInteger)
+	for range 25 {
+		shared = UnionType(shared, OptionalType(shared))
+	}
+
+	validated, err := ValidateProfile(Profile{SchemaVersion: 1, Globals: map[string]Global{"value": {Type: shared}}})
+	assert.Nil(t, validated)
+	var failure *ValidationError
+	require.ErrorAs(t, err, &failure)
+	assert.Contains(t, failure.Reason, "declares more than 1048576 type expressions")
+}
+
 func TestFirstDefectDoesNotDependOnMapOrder(t *testing.T) {
 	profile := Profile{SchemaVersion: 1, Types: map[string]TypeDefinition{}}
 	for _, name := range []string{"Zeta", "Alpha", "Mid", "Beta", "Omega", "Gamma", "Delta", "Kappa"} {

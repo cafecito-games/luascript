@@ -248,9 +248,9 @@ func presentTypes(types []Type) []Type {
 }
 
 // cloneType copies a type so the copy shares no memory with the original.
-// Nesting beyond MaxNestingDepth is cut off as an invalid type: validation
-// rejects such a type anyway, and the cut keeps a cyclic Go value from
-// recursing forever.
+// Callers copy only validated types, which are finite. The cut at
+// MaxNestingDepth is a second guard against recursing forever on a cyclic Go
+// value.
 func cloneType(expression Type) Type {
 	return cloneTypeAt(expression, 0)
 }

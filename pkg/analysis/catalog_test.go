@@ -114,6 +114,8 @@ func TestCatalogExclusionIsImmutableAndIdempotent(t *testing.T) {
 	assert.True(t, narrowed.IsExcluded("_G.math.random"))
 	assert.False(t, narrowed.IsExcluded("math.floor"))
 	assert.False(t, narrowed.IsExcluded("math.teleport"), "an unknown name is not an excluded builtin")
+	assert.False(t, narrowed.IsExcluded("coroutine.teleport"), "an unknown member of an excluded library never existed")
+	assert.False(t, narrowed.IsExcluded("teleport"))
 	owner, ok := narrowed.ExcludedBy("coroutine.wrap")
 	require.True(t, ok)
 	assert.Equal(t, "coroutine", owner)
@@ -122,6 +124,19 @@ func TestCatalogExclusionIsImmutableAndIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"coroutine", "math.random", "math.randomseed"}, again.Excluded())
 	assert.Equal(t, []string{"coroutine", "math.random"}, narrowed.Excluded())
+	assert.True(t, again.IsExcluded("coroutine.wrap"), "earlier exclusions survive further narrowing")
+	owner, ok = again.ExcludedBy("math.randomseed")
+	require.True(t, ok)
+	assert.Equal(t, "math.randomseed", owner)
+
+	wholeLibrary, err := narrowed.Exclude("math")
+	require.NoError(t, err)
+	owner, ok = wholeLibrary.ExcludedBy("math.random")
+	require.True(t, ok)
+	assert.Equal(t, "math.random", owner, "the first exclusion to remove a path owns it")
+	owner, ok = wholeLibrary.ExcludedBy("math.floor")
+	require.True(t, ok)
+	assert.Equal(t, "math", owner)
 
 	globals[0] = "mutated"
 	assert.NotEqual(t, "mutated", catalog.Globals()[0])

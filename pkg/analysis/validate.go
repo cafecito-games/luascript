@@ -25,18 +25,21 @@ type ValidatedProfile struct {
 // of the first defect in a deterministic order, and no profile: a rejected
 // profile never falls back to a broader one.
 //
-// The returned value holds a copy, so later changes to profile do not affect it.
+// The returned value holds a copy, so later changes to profile do not affect
+// it. The profile must not be modified while ValidateProfile runs.
 func ValidateProfile(profile Profile) (*ValidatedProfile, error) {
 	return validateProfileAgainst(profile, LiveCatalog())
 }
 
 func validateProfileAgainst(profile Profile, live *Catalog) (*ValidatedProfile, error) {
-	validation := &validator{document: profileDocument, profile: cloneProfile(profile)}
+	// Validation runs on the caller's value and bounds the work it does, so the
+	// copy below only ever walks declarations already known to be finite.
+	validation := &validator{document: profileDocument, profile: profile}
 	sandbox, err := validation.run(live)
 	if err != nil {
 		return nil, err
 	}
-	return &ValidatedProfile{profile: validation.profile, sandbox: sandbox}, nil
+	return &ValidatedProfile{profile: cloneProfile(profile), sandbox: sandbox}, nil
 }
 
 // Profile returns a copy of the validated declarations.
@@ -172,6 +175,8 @@ func resolveFieldPath(types map[string]TypeDefinition, root string, fields []str
 type validator struct {
 	document string
 	profile  Profile
+	// typeExpressions counts the type expressions visited so far.
+	typeExpressions int
 }
 
 func (validation *validator) fail(path, reason string) error {
@@ -396,6 +401,10 @@ func (validation *validator) signature(parameters []Parameter, results []Type, p
 func (validation *validator) typeExpression(expression Type, path string, depth int) error {
 	if depth >= MaxNestingDepth {
 		return validation.fail(path, "type nesting exceeds "+strconv.Itoa(MaxNestingDepth)+" levels")
+	}
+	validation.typeExpressions++
+	if validation.typeExpressions > MaxTypeExpressions {
+		return validation.fail(path, "declares more than "+strconv.Itoa(MaxTypeExpressions)+" type expressions")
 	}
 	switch expression.Kind() {
 	case TypeKindNamed:

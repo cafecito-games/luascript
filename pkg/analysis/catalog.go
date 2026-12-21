@@ -61,6 +61,9 @@ type Catalog struct {
 	members    map[string][]string
 	entries    map[string]CatalogEntry
 	excluded   []string
+	// removed maps every path an exclusion took away to that exclusion, so an
+	// excluded builtin stays distinguishable from a name that never existed.
+	removed map[string]string
 }
 
 // LiveCatalog returns the catalog of the sandbox this build provides,
@@ -186,20 +189,14 @@ func (catalog *Catalog) IsExcluded(path string) bool {
 }
 
 // ExcludedBy returns the exclusion that removed path: the path itself or its
-// library. Leading "_G." segments are ignored.
+// library. Leading "_G." segments are ignored. It returns false for a path the
+// sandbox never provided, including an unknown member of an excluded library.
 func (catalog *Catalog) ExcludedBy(path string) (string, bool) {
 	for strings.HasPrefix(path, "_G.") {
 		path = strings.TrimPrefix(path, "_G.")
 	}
-	if _, found := slices.BinarySearch(catalog.excluded, path); found {
-		return path, true
-	}
-	if library, _, isMember := strings.Cut(path, "."); isMember {
-		if _, found := slices.BinarySearch(catalog.excluded, library); found {
-			return library, true
-		}
-	}
-	return "", false
+	exclusion, removed := catalog.removed[path]
+	return exclusion, removed
 }
 
 // Exclude returns a copy of the catalog without the named globals and library
@@ -224,20 +221,33 @@ func (catalog *Catalog) Exclude(paths ...string) (*Catalog, error) {
 	slices.Sort(narrowed.excluded)
 	narrowed.excluded = slices.Compact(narrowed.excluded)
 
+	narrowed.removed = make(map[string]string, len(catalog.removed)+len(paths))
+	for path, exclusion := range catalog.removed {
+		narrowed.removed[path] = exclusion
+	}
+	isExcluded := func(path string) bool {
+		_, found := slices.BinarySearch(narrowed.excluded, path)
+		return found
+	}
 	for _, name := range catalog.globals {
-		if narrowed.IsExcluded(name) {
+		members, isLibrary := catalog.members[name]
+		if isExcluded(name) {
+			narrowed.removed[name] = name
+			for _, member := range members {
+				narrowed.removed[name+"."+member] = name
+			}
 			continue
 		}
 		narrowed.globals = append(narrowed.globals, name)
 		narrowed.entries[name] = catalog.entries[name]
-		members, isLibrary := catalog.members[name]
 		if !isLibrary {
 			continue
 		}
 		kept := make([]string, 0, len(members))
 		for _, member := range members {
 			path := name + "." + member
-			if narrowed.IsExcluded(path) {
+			if isExcluded(path) {
+				narrowed.removed[path] = path
 				continue
 			}
 			kept = append(kept, member)

@@ -22,6 +22,11 @@ const (
 	// profile or document context, and how deeply type expressions may nest
 	// in Go declarations.
 	MaxNestingDepth = 64
+	// MaxTypeExpressions bounds how many type expressions, counting nested
+	// ones, a single profile or document context may declare. JSON input
+	// within the byte limits cannot reach it; it stops Go declarations that
+	// share or cycle through type values from expanding without bound.
+	MaxTypeExpressions = 1 << 20
 )
 
 type jsonKind int
