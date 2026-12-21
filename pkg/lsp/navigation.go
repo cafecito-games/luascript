@@ -36,7 +36,7 @@ const (
 func navigationFeatures() []feature {
 	return []feature{
 		callHierarchyFeature(),
-		semanticTokensFeature(), documentSymbolFeature(), definitionFeature(), referencesFeature(),
+		semanticTokensFeature(), documentSymbolFeature(), definitionFeature(), apiDocumentFeature(), referencesFeature(),
 		documentHighlightFeature(), renameFeature(), symbolReferencesFeature(), symbolAtPositionFeature(),
 	}
 }
@@ -166,9 +166,7 @@ func documentSymbolFeature() feature {
 func definitionFeature() feature {
 	return feature{
 		advertise: func(capabilities map[string]any) { capabilities["definitionProvider"] = true },
-		requests: map[string]prepareFunc{methodDefinition: atPosition(func(query positionQuery) (any, error) {
-			return query.view.Definition(query.offset, query.uri)
-		})},
+		requests:  map[string]prepareFunc{methodDefinition: atPosition(definition)},
 	}
 }
 

@@ -872,8 +872,9 @@ The server is offline by construction. It reads its input stream and the one
 profile file it is told to read, and writes protocol messages to its output
 stream. It never resolves a URI to disk, discovers configuration, writes a
 file, starts a process, opens a connection, or runs Lua. A URI is an opaque
-name, so `uzirworld-script:/wolf-hunt` works like any `file:` URI, and the text
-of a document is whatever the client last sent. Logs go to stderr.
+name, so `uzirworld-script:/wolf-hunt` works like any `file:` URI. The client
+owns draft text. LuaScript reserves the `luascript-api:` scheme for generated
+declarations. Logs go to stderr.
 
 - **Identity.** The initialize result carries `serverInfo.name` and
   `serverInfo.version`, and `capabilities.experimental.luascript` holds the
@@ -944,6 +945,17 @@ of a document is whatever the client last sent. Logs go to stderr.
   there is no named target. A mismatched or stale item is rejected with
   `InvalidParams`. Prepare again after a change to the text or context or
   after reopening the document.
+- **Generated API definitions.** Clients that announce LSP 3.18
+  `workspace.textDocumentContent`, including an empty capability object,
+  receive `capabilities.workspace.textDocumentContent.schemes` with
+  `luascript-api`. Go to Definition follows resolved sandbox and static host
+  declarations to a read-only Lua document for the active profile. The client
+  fetches it with `workspace/textDocumentContent`, passing `{uri}` and
+  receiving `{text}`. Treat the URI as opaque and use it as returned by
+  the server. A definition in the open draft takes precedence.
+  Oversized content yields no virtual location. A direct request for that
+  content fails with `RequestFailed`, and an unrecognized URI fails with
+  `InvalidParams`.
 - **Structure and formatting.** The server answers
   `textDocument/foldingRange`, `textDocument/selectionRange`,
   `textDocument/inlayHint` (parameter names, never for the implicit receiver

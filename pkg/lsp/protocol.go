@@ -85,6 +85,7 @@ type clientCapabilities struct {
 			DocumentChanges    bool `json:"documentChanges"`
 			SnippetEditSupport bool `json:"snippetEditSupport"`
 		} `json:"workspaceEdit"`
+		TextDocumentContent *struct{} `json:"textDocumentContent"`
 	} `json:"workspace"`
 }
 
@@ -113,6 +114,8 @@ type clientSettings struct {
 	versionedEdits bool
 	// snippetEdits reports that the client supports LSP 3.18 SnippetTextEdit.
 	snippetEdits bool
+	// textDocumentContent reports that the client can fetch generated documents.
+	textDocumentContent bool
 }
 
 func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
@@ -136,6 +139,7 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		prepareRename:       document.Rename.PrepareSupport,
 		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
 		snippetEdits:        capabilities.Workspace.WorkspaceEdit.SnippetEditSupport,
+		textDocumentContent: capabilities.Workspace.TextDocumentContent != nil,
 	}
 }
 
