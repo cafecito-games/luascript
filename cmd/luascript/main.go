@@ -14,6 +14,7 @@ import (
 
 	"github.com/cafecito-games/luascript/internal/code"
 	"github.com/cafecito-games/luascript/pkg/analysis"
+	"github.com/cafecito-games/luascript/pkg/headless"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -40,6 +41,8 @@ type options struct {
 	strict         bool
 	profile        bool
 	profilePath    string
+	contextPath    string
+	offset         int
 	json           bool
 	luarc          bool
 	definitions    bool
@@ -53,12 +56,17 @@ type options struct {
 	outputPath     string
 }
 
-var knownCommands = []string{"run", "check", "compile", "test", "describe", "lsp", "help"}
+// knownCommands lists every subcommand in the order help shows them. The
+// headless queries come from the one list that defines them.
+var knownCommands = slices.Concat([]string{"run", "check", "compile", "test", "describe", "lsp"}, queryNames(), []string{"help"})
 
 func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	command, arguments, legacy := selectCommand(arguments)
 	if command == "lsp" {
 		return runLanguageServer(arguments, input, output, stderr)
+	}
+	if query, found := headless.Lookup(command); found {
+		return runQuery(query, arguments, input, output, stderr)
 	}
 	report := newReport(command)
 	opts := options{limits: luascript.DefaultLimits()}
@@ -193,6 +201,19 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		}
 		return flags
 	}
+	if query, found := headless.Lookup(command); found {
+		flags.BoolVar(&opts.json, "json", false, "Emit the raw JSON result, which is the only output format")
+		flags.StringVar(&opts.profilePath, "profile", "", "Read the host profile from a JSON file")
+		flags.StringVar(&opts.contextPath, "context", "", "Read the document context from a JSON file")
+		if query.Cursor {
+			flags.IntVar(&opts.offset, "offset", 0, "Zero-based UTF-8 byte offset of the cursor; the end of the source is valid")
+		}
+		flags.Usage = func() {
+			fmt.Fprintln(flagOutput, usageText(command, legacy))
+			flags.PrintDefaults()
+		}
+		return flags
+	}
 	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
 	if command == "describe" {
 		flags.BoolVar(&opts.luarc, "luarc", false, "Emit a Lua Language Server (.luarc.json) configuration")
@@ -243,16 +264,14 @@ func executeHelp(opts options, flags *flag.FlagSet, report *commandReport, outpu
 		return renderReport(*report, opts.json, 0, output, stderr)
 	}
 	target := flags.Arg(0)
-	switch target {
-	case "run", "check", "compile", "test", "describe", "lsp", "help":
+	if slices.Contains(knownCommands, target) {
 		report.Command = target
 		report.Help = renderCommandHelp(target, false)
 		return renderReport(*report, opts.json, 0, output, stderr)
-	default:
-		suggestion, _ := suggestCommand(target)
-		report.fail("usage", "", unknownCommandError(target, suggestion))
-		return renderReport(*report, opts.json, 2, output, stderr)
 	}
+	suggestion, _ := suggestCommand(target)
+	report.fail("usage", "", unknownCommandError(target, suggestion))
+	return renderReport(*report, opts.json, 2, output, stderr)
 }
 
 func renderCommandHelp(command string, legacy bool) string {
@@ -264,11 +283,8 @@ func renderCommandHelp(command string, legacy bool) string {
 }
 
 func selectCommand(arguments []string) (command string, remaining []string, legacy bool) {
-	if len(arguments) > 0 {
-		switch arguments[0] {
-		case "run", "check", "compile", "test", "describe", "lsp", "help":
-			return arguments[0], arguments[1:], false
-		}
+	if len(arguments) > 0 && slices.Contains(knownCommands, arguments[0]) {
+		return arguments[0], arguments[1:], false
 	}
 	return "run", arguments, true
 }
@@ -342,7 +358,10 @@ func usageText(command string, legacy bool) string {
 	if legacy {
 		return "Usage: luascript [flags] <script.lua | ->\n" +
 			"       luascript [flags] -e <source>\n" +
-			"       luascript <run | check | compile | test | describe | lsp | help> --help"
+			"       luascript <" + strings.Join(knownCommands, " | ") + "> --help"
+	}
+	if query, found := headless.Lookup(command); found {
+		return queryUsage(query)
 	}
 	switch command {
 	case "describe":

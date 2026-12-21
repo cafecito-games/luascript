@@ -1,0 +1,28 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 7
+      },
+      "end": {
+        "line": 3,
+        "character": 14
+      }
+    },
+    "severity": 1,
+    "code": "unavailable",
+    "source": "luascript",
+    "message": "\"advance\" is unavailable here: level is 2, requires at least 3",
+    "data": {
+      "name": "advance",
+      "failed": [
+        {
+          "condition": "level",
+          "min": 3,
+          "actual": 2
+        }
+      ]
+    }
+  }
+]

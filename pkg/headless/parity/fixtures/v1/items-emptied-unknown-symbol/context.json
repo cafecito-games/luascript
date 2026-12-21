@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "conditions": {"kind": "npc", "level": 3},
+  "symbols": {
+    "items": [],
+    "quests": [{"name": "hunt"}],
+    "options": [{"name": "hand_over"}],
+    "pages": [{"name": "thanks"}]
+  },
+  "fields": {
+    "Context.params": {"pelts": {"type": "integer", "detail": "Range 1…10"}}
+  }
+}

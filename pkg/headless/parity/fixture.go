@@ -1,0 +1,248 @@
+// Package parity replays golden fixtures of the headless queries through
+// every interface that answers them: the Go API, a luascript command line
+// and a language server over stdio. All three sit on pkg/analysis, and the
+// fixtures prove that they return the same payload.
+//
+// # Fixture layout
+//
+// A fixture is a directory of five files:
+//
+//	profile.json   the host profile, schema version 1
+//	context.json   the document context, schema version 1
+//	source.lua     the UTF-8 source
+//	case.json      {"schema_version":1,"query":"complete","expected":"expected.json"}
+//	expected.json  the expected result, named by case.json
+//
+// The query is the Name of a headless.Query. The source of a query with a
+// cursor holds the marker ▮ (U+25AE) exactly once: it is removed before
+// analysis, and its place is both the byte offset a command line takes and
+// the position a language server takes. The source of any other query
+// holds no marker. The expected file holds one JSON value, the raw result
+// of the query: the result of the language server request, or the
+// diagnostics array. Results are compared as JSON values, so whitespace and
+// the order of object members do not matter and the order of every array
+// does.
+//
+// [Published] holds the fixtures of this repository under one directory per
+// layout version. A host keeps fixtures for its own profile in the same
+// layout and loads them with [Load] or [LoadAll].
+//
+// # Replaying
+//
+// [Go], [CommandLine] and [StdioServer] are the three interfaces, and
+// [Server] is a language server of this process. [Verify] asks each of them
+// and compares every answer with the expected result. [Binary] runs a built
+// command line, so the same fixtures check a luascript binary or a host
+// binary that takes the same subcommands.
+package parity
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/cafecito-games/luascript/pkg/analysis"
+	"github.com/cafecito-games/luascript/pkg/headless"
+)
+
+const (
+	// SchemaVersion is the schema_version of case.json that this package
+	// reads.
+	SchemaVersion = 1
+	// CursorMarker stands for the cursor in the source of a fixture.
+	CursorMarker = "▮"
+	// PublishedVersion is the directory of Published that holds the
+	// fixtures of the current layout.
+	PublishedVersion = "v1"
+
+	profileFile = "profile.json"
+	contextFile = "context.json"
+	sourceFile  = "source.lua"
+	caseFile    = "case.json"
+)
+
+//go:embed all:fixtures
+var published embed.FS
+
+// Published returns the fixtures this repository publishes. Its root holds
+// one directory per layout version, and PublishedVersion names the one this
+// package reads: LoadAll(Published(), PublishedVersion).
+func Published() fs.FS {
+	root, err := fs.Sub(published, "fixtures")
+	if err != nil {
+		// The embedded tree always has the directory the embed names.
+		panic(err)
+	}
+	return root
+}
+
+// Case is one loaded fixture.
+type Case struct {
+	// Name is the name of the fixture's directory.
+	Name string
+	// Query is the query the fixture asks.
+	Query headless.Query
+	// Profile and Context are the two JSON documents as they were read.
+	Profile []byte
+	Context []byte
+	// Source is the source without the cursor marker.
+	Source []byte
+	// Offset is the byte offset the marker stood at, and Position the same
+	// place in zero-based lines and UTF-16 code units. Both are zero for a
+	// query without a cursor.
+	Offset   int
+	Position analysis.Position
+	// Expected is the expected result as the fixture holds it.
+	Expected json.RawMessage
+}
+
+// LoadAll loads every fixture directly under root, ordered by name. Files
+// under root are not fixtures and are skipped, which leaves room for a
+// README. It fails on the first directory that is not a valid fixture.
+func LoadAll(fileSystem fs.FS, root string) ([]*Case, error) {
+	entries, err := fs.ReadDir(fileSystem, root)
+	if err != nil {
+		return nil, err
+	}
+	var cases []*Case
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		loaded, err := Load(fileSystem, path.Join(root, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		cases = append(cases, loaded)
+	}
+	return cases, nil
+}
+
+// Load loads the fixture in one directory. It rejects a case.json that is
+// not exactly the three members of the layout, an unsupported schema
+// version, an unknown query, an expected file outside the directory, a
+// missing file, source that is not UTF-8, a marker count the query does not
+// allow, and a profile or context that does not validate.
+func Load(fileSystem fs.FS, directory string) (*Case, error) {
+	loaded, err := load(fileSystem, directory)
+	if err != nil {
+		return nil, fmt.Errorf("fixture %s: %w", directory, err)
+	}
+	return loaded, nil
+}
+
+func load(fileSystem fs.FS, directory string) (*Case, error) {
+	read := func(name string) ([]byte, error) {
+		return fs.ReadFile(fileSystem, path.Join(directory, name))
+	}
+	description, err := read(caseFile)
+	if err != nil {
+		return nil, err
+	}
+	var decoded struct {
+		SchemaVersion *int    `json:"schema_version"`
+		Query         *string `json:"query"`
+		Expected      *string `json:"expected"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(description))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("%s: %w", caseFile, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: content follows the case", caseFile)
+	}
+	switch {
+	case decoded.SchemaVersion == nil || decoded.Query == nil || decoded.Expected == nil:
+		return nil, fmt.Errorf("%s: schema_version, query and expected are all required", caseFile)
+	case *decoded.SchemaVersion != SchemaVersion:
+		return nil, fmt.Errorf("%s: schema_version %d is not supported; this reader supports %d", caseFile, *decoded.SchemaVersion, SchemaVersion)
+	}
+	query, known := headless.Lookup(*decoded.Query)
+	if !known {
+		return nil, fmt.Errorf("%s: unknown query %q", caseFile, *decoded.Query)
+	}
+	expectedName := *decoded.Expected
+	if expectedName == "" || expectedName == "." || expectedName == ".." || strings.ContainsAny(expectedName, `/\`) {
+		return nil, fmt.Errorf("%s: expected %q must name a file in the fixture directory", caseFile, expectedName)
+	}
+
+	loaded := &Case{Name: path.Base(directory), Query: query}
+	if loaded.Profile, err = read(profileFile); err != nil {
+		return nil, err
+	}
+	if loaded.Context, err = read(contextFile); err != nil {
+		return nil, err
+	}
+	if _, err := loaded.ValidatedContext(); err != nil {
+		return nil, err
+	}
+	marked, err := read(sourceFile)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(marked) {
+		return nil, fmt.Errorf("%s: %w", sourceFile, analysis.ErrSourceNotUTF8)
+	}
+	markers := bytes.Count(marked, []byte(CursorMarker))
+	switch {
+	case query.Cursor && markers != 1:
+		return nil, fmt.Errorf("%s: a %s fixture needs exactly one %s marker, found %d", sourceFile, query.Name, CursorMarker, markers)
+	case !query.Cursor && markers != 0:
+		return nil, fmt.Errorf("%s: a %s fixture takes no %s marker, found %d", sourceFile, query.Name, CursorMarker, markers)
+	}
+	loaded.Source = marked
+	if query.Cursor {
+		before, after, _ := bytes.Cut(marked, []byte(CursorMarker))
+		loaded.Source = append(append([]byte(nil), before...), after...)
+		loaded.Offset = len(before)
+		sourceMap, err := analysis.NewSourceMap(loaded.Source)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", sourceFile, err)
+		}
+		if loaded.Position, err = sourceMap.OffsetToPosition(loaded.Offset); err != nil {
+			return nil, fmt.Errorf("%s: %w", sourceFile, err)
+		}
+	}
+	if loaded.Expected, err = read(expectedName); err != nil {
+		return nil, err
+	}
+	if _, err := decodeValue(loaded.Expected); err != nil {
+		return nil, fmt.Errorf("%s: %w", expectedName, err)
+	}
+	return loaded, nil
+}
+
+// ValidatedContext validates the fixture's context against its profile.
+func (fixture *Case) ValidatedContext() (*analysis.ValidatedContext, error) {
+	profile, err := analysis.LoadProfile(fixture.Profile)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", profileFile, err)
+	}
+	documentContext, err := profile.LoadContext(fixture.Context)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", contextFile, err)
+	}
+	return documentContext, nil
+}
+
+// decodeValue decodes exactly one JSON value, keeping numbers as written.
+func decodeValue(data []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("content follows the JSON value")
+	}
+	return value, nil
+}

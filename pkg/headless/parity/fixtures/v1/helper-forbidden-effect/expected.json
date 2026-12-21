@@ -1,0 +1,23 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 6
+      },
+      "end": {
+        "line": 3,
+        "character": 10
+      }
+    },
+    "severity": 1,
+    "code": "forbidden-effect",
+    "source": "luascript",
+    "message": "\"Bag:take\" has the effect \"mutates-player\", which entry \"on_notice\" forbids",
+    "data": {
+      "entry": "on_notice",
+      "effect": "mutates-player",
+      "member": "Bag:take"
+    }
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 17
+      },
+      "end": {
+        "line": 2,
+        "character": 26
+      }
+    },
+    "severity": 1,
+    "code": "unavailable",
+    "source": "luascript",
+    "message": "\"coroutine\" is excluded from the sandbox by this profile",
+    "data": {
+      "name": "coroutine",
+      "excluded": "coroutine",
+      "exclusion": "coroutine"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 20
+      },
+      "end": {
+        "line": 3,
+        "character": 26
+      }
+    },
+    "severity": 1,
+    "code": "unavailable",
+    "source": "luascript",
+    "message": "\"math.random\" is excluded from the sandbox by this profile",
+    "data": {
+      "name": "random",
+      "excluded": "math.random",
+      "exclusion": "math.random"
+    }
+  }
+]

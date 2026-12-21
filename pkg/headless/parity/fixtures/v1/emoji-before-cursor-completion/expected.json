@@ -1,0 +1,28 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "bag",
+      "labelDetails": {
+        "description": "Bag"
+      },
+      "kind": 5,
+      "detail": "Player.bag: Bag",
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 48
+          },
+          "end": {
+            "line": 2,
+            "character": 48
+          }
+        },
+        "newText": "bag"
+      }
+    }
+  ]
+}
