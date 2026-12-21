@@ -76,6 +76,8 @@ type callRecord struct {
 	member          *Member
 	function        *Function
 	signature       *Signature
+	keyType         *Type
+	computedKey     bool
 	parameterOffset int
 	results         results
 }
@@ -1423,10 +1425,54 @@ func (state *inference) escapeAll(list results) {
 	}
 }
 
-func (state *inference) typedResults(declared []Type) results {
+// bindKey examines only the written arguments and the implicit receiver.
+// The key parameter is required, so missing arguments provide no binding.
+// Preserve unset across passes so a later call can supply an exact key.
+func (state *inference) bindKey(record *callRecord, arguments results) Value {
+	if len(state.profile.KeySets) == 0 {
+		return unknownValue
+	}
+	for position, parameter := range record.signature.Params {
+		index := position - record.parameterOffset
+		if index >= len(arguments.values) {
+			if arguments.tail.kind == valueUnset {
+				return unsetValue
+			}
+			break
+		}
+		if parameter.Type.Key == "" {
+			continue
+		}
+		argument := record.receiver
+		if index >= 0 {
+			argument = arguments.values[index]
+		}
+		if argument.kind == valueUnset {
+			return unsetValue
+		}
+		if key, known := argument.StringLiteral(); known {
+			if value, ok := state.view.context.keyType(parameter.Type.Key, key); ok {
+				record.keyType = &value
+			}
+		} else if assignability(argument, NamedType(TypeString)) != verdictMismatch {
+			record.computedKey = true
+		}
+		break
+	}
+	return unknownValue
+}
+
+func (state *inference) typedResults(record *callRecord, arguments results) results {
+	state.escapeAll(arguments)
+	unresolved := state.bindKey(record, arguments)
+	declared := record.signature.Returns
 	list := results{values: make([]Value, len(declared)), tail: nilValue}
 	for index, result := range declared {
-		list.values[index] = state.typedRoot(result)
+		if record.keyType == nil && result.dependsOnKey() {
+			list.values[index] = unresolved
+		} else {
+			list.values[index] = state.typedRoot(result.substituteKey(record.keyType))
+		}
 	}
 	return list
 }
@@ -1464,8 +1510,7 @@ func (state *inference) apply(record *callRecord, arguments results, call *Node)
 		if !record.method {
 			record.parameterOffset = -1
 		}
-		state.escapeAll(arguments)
-		return state.typedResults(callee.member.signature.Returns)
+		return state.typedResults(record, arguments)
 	case ValueTyped:
 		if signature := functionSignature(callee.declared); signature != nil {
 			record.member = callee.member
@@ -1473,8 +1518,7 @@ func (state *inference) apply(record *callRecord, arguments results, call *Node)
 			if record.method {
 				record.parameterOffset = 1
 			}
-			state.escapeAll(arguments)
-			return state.typedResults(signature.Returns)
+			return state.typedResults(record, arguments)
 		}
 	case ValueBuiltin:
 		record.member = callee.member

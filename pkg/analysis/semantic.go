@@ -553,6 +553,7 @@ type Call struct {
 	Function *Function
 	// Signature is a copy of the declared parameters and results, or nil
 	// when the callee declares none. A method's parameters exclude self.
+	// A known key substitutes its type into dependent parameters and results.
 	Signature *Signature
 	// ParameterOffset maps written arguments to Signature.Params: argument
 	// i is parameter i+ParameterOffset. It is -1 when a method is called
@@ -582,6 +583,15 @@ func (view *SemanticView) CallOf(call *Node) (Call, bool) {
 	}
 	if record.signature != nil {
 		signature := cloneSignature(*record.signature)
+		if record.keyType != nil {
+			value := cloneType(*record.keyType)
+			for index, parameter := range signature.Params {
+				signature.Params[index].Type = parameter.Type.substituteKey(&value)
+			}
+			for index, result := range signature.Returns {
+				signature.Returns[index] = result.substituteKey(&value)
+			}
+		}
 		result.Signature = &signature
 	}
 	return result, true

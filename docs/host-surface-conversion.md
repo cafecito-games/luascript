@@ -49,7 +49,7 @@ Write `analysis.Profile` values, or the JSON form, yourself when:
 | `Description` of a field or function | `documentation` of the global, field, or method |
 
 The result has `schema_version` 1, default compile options, the full live
-sandbox, and no symbol sets or entry contract.
+sandbox, and no symbol sets, key sets or entry contract.
 
 ## Rejected forms
 
@@ -58,8 +58,8 @@ type, and nothing is left out of the result.
 
 | Form | Why |
 | --- | --- |
-| An empty `Type` | The LuaLS renderer reads it as `any`. A profile has no `any`. |
-| `any`, `unknown`, `value`, `interface{}` | A profile has no `any`. |
+| An empty `Type` | The LuaLS renderer reads it as `any`. Conversion requires an explicit type. |
+| `any`, `unknown`, `value`, `interface{}` | Declare [dynamic values](design/language-server.md#string-keys-and-dynamic-values) in the profile with `analysis.DynamicType()`. Use `analysis.OptionalType(analysis.DynamicType())` to include `nil`. |
 | `table`, `object`, `record`, `userdata`, `handle`, `thread`, `coroutine` | Not a typed value. Declare a handle and refer to it by name. |
 | `list<T>`, `array<T>`, `[]T`, `T[]` | Conversion does not parse list types. Declare `{"list": T}` directly in the profile. |
 | `map<K, V>`, `table<K, V>`, `map[K]V` | Version 1 has no map type. |

@@ -17,7 +17,7 @@ const (
 	ValueUnknown ValueKind = iota
 	// ValueTyped is a value of a profile type: a primitive, a declared object
 	// type, a symbol set namespace, a symbol, a literal, an optional,
-	// a union, a list or a function signature.
+	// a union, a list, a dynamic value or a function signature.
 	ValueTyped
 	// ValueBuiltin is a sandbox global or library member from the catalog.
 	ValueBuiltin
@@ -195,6 +195,13 @@ func objectTypeName(expression Type) string {
 		return ""
 	}
 	return expression.Name
+}
+
+// dynamicShape reports when a declared value could take any shape,
+// including a function or module table supplied by the host.
+func (expression Type) dynamicShape() bool {
+	return expression.Dynamic || expression.Optional != nil && expression.Optional.dynamicShape() ||
+		slices.ContainsFunc(expression.Union, Type.dynamicShape)
 }
 
 // isStringType includes unions in which every alternative is a string.

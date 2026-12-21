@@ -83,6 +83,17 @@ func (validated *ValidatedProfile) SymbolSet(name string) (SymbolSet, bool) {
 	return cloneSymbolSet(set), true
 }
 
+// KeySetNames returns the declared key set names in sorted order.
+func (validated *ValidatedProfile) KeySetNames() []string {
+	return sortedNames(validated.profile.KeySets)
+}
+
+// KeySet returns the key set's fallback policy.
+func (validated *ValidatedProfile) KeySet(name string) (KeySet, bool) {
+	set, ok := validated.profile.KeySets[name]
+	return set, ok
+}
+
 // GlobalNames returns the declared host global names in sorted order.
 func (validated *ValidatedProfile) GlobalNames() []string {
 	return sortedNames(validated.profile.Globals)
@@ -218,6 +229,10 @@ func (validation *validator) run(live *Catalog) (*Catalog, error) {
 		}
 	}
 
+	if err := validation.keySets(); err != nil {
+		return nil, err
+	}
+
 	typesPath := memberPath(rootPath, "types")
 	for _, name := range sortedNames(profile.Types) {
 		path := memberPath(typesPath, name)
@@ -321,7 +336,7 @@ func (validation *validator) typeDefinition(definition TypeDefinition, path stri
 			return validation.fail(methodPath, "conflicts with the field "+strconv.Quote(name)+" of the same type")
 		}
 		method := definition.Methods[name]
-		if err := validation.signature(method.Params, method.Returns, methodPath, 0); err != nil {
+		if err := validation.signature(method.Params, method.Returns, methodPath, 0, true); err != nil {
 			return err
 		}
 		if err := validation.gate(method.When, method.AnyOf, methodPath); err != nil {
@@ -413,7 +428,7 @@ func (validation *validator) chunk(chunk Chunk, path string) error {
 }
 
 func (validation *validator) entry(entry Entry, path string) error {
-	if err := validation.signature(entry.Params, entry.Returns, path, 0); err != nil {
+	if err := validation.signature(entry.Params, entry.Returns, path, 0, false); err != nil {
 		return err
 	}
 	if err := validation.gate(entry.When, entry.AnyOf, path); err != nil {
@@ -422,10 +437,12 @@ func (validation *validator) entry(entry Entry, path string) error {
 	return validation.tags(entry.ForbidEffects, memberPath(path, "forbid_effects"))
 }
 
-func (validation *validator) signature(parameters []Parameter, results []Type, path string, depth int) error {
+func (validation *validator) signature(parameters []Parameter, results []Type, path string, depth int, allowKey bool) error {
 	parametersPath := memberPath(path, "params")
 	seen := make(map[string]struct{}, len(parameters))
 	optionalSeen := false
+	var key string
+	var boundParameter, boundResult bool
 	for index, parameter := range parameters {
 		parameterPath := elementPath(parametersPath, index)
 		namePath := memberPath(parameterPath, "name")
@@ -445,20 +462,46 @@ func (validation *validator) signature(parameters []Parameter, results []Type, p
 			return validation.fail(parameterPath, "a required parameter must not follow an optional one")
 		}
 		optionalSeen = optionalSeen || parameter.Optional
-		if err := validation.typeExpression(parameter.Type, memberPath(parameterPath, "type"), depth); err != nil {
+		typePath := memberPath(parameterPath, "type")
+		if parameter.Type.Kind() == TypeKindKey {
+			if err := validation.countType(typePath, depth); err != nil {
+				return err
+			}
+			if !allowKey || key != "" || parameter.Optional || parameter.Variadic {
+				return validation.fail(typePath, "only functions and methods may bind one required, non-variadic key parameter")
+			}
+			if _, ok := validation.profile.KeySets[parameter.Type.Key]; !ok {
+				return validation.fail(memberPath(typePath, "key"), "dangling key set reference "+strconv.Quote(parameter.Type.Key))
+			}
+			key = parameter.Name
+			continue
+		}
+		if err := validation.signatureType(parameter.Type, typePath, depth, key); err != nil {
 			return err
+		}
+		if parameter.Type.dependsOnKey() {
+			if boundParameter || parameter.Optional || parameter.Variadic {
+				return validation.fail(typePath, "only one required, non-variadic value parameter may depend on the key")
+			}
+			boundParameter = true
 		}
 	}
 	resultsPath := memberPath(path, "returns")
 	for index, result := range results {
-		if err := validation.typeExpression(result, elementPath(resultsPath, index), depth); err != nil {
+		if err := validation.signatureType(result, elementPath(resultsPath, index), depth, key); err != nil {
 			return err
+		}
+		if result.dependsOnKey() {
+			if boundResult {
+				return validation.fail(elementPath(resultsPath, index), "only one result may depend on the key")
+			}
+			boundResult = true
 		}
 	}
 	return nil
 }
 
-func (validation *validator) typeExpression(expression Type, path string, depth int) error {
+func (validation *validator) countType(path string, depth int) error {
 	if depth >= MaxNestingDepth {
 		return validation.fail(path, "type nesting exceeds "+strconv.Itoa(MaxNestingDepth)+" levels")
 	}
@@ -466,7 +509,41 @@ func (validation *validator) typeExpression(expression Type, path string, depth 
 	if validation.typeExpressions > MaxTypeExpressions {
 		return validation.fail(path, "declares more than "+strconv.Itoa(MaxTypeExpressions)+" type expressions")
 	}
+	return nil
+}
+
+// signatureType permits a direct value_of reference, optionally nullable,
+// only after the named key parameter in this signature.
+func (validation *validator) signatureType(expression Type, path string, depth int, key string) error {
+	if expression.Kind() == TypeKindOptional && expression.Optional.Kind() == TypeKindValueOf {
+		if err := validation.countType(path, depth); err != nil {
+			return err
+		}
+		expression, path, depth = *expression.Optional, memberPath(path, "optional"), depth+1
+	}
+	if expression.Kind() != TypeKindValueOf {
+		return validation.typeExpression(expression, path, depth)
+	}
+	if err := validation.countType(path, depth); err != nil {
+		return err
+	}
+	if expression.ValueOf != key {
+		return validation.fail(memberPath(path, "value_of"), "must name an earlier key parameter in the same signature")
+	}
+	return nil
+}
+
+func (validation *validator) typeExpression(expression Type, path string, depth int) error {
+	if err := validation.countType(path, depth); err != nil {
+		return err
+	}
 	switch expression.Kind() {
+	case TypeKindDynamic:
+		return nil
+	case TypeKindKey:
+		return validation.fail(memberPath(path, "key"), "only a required function or method parameter may select a key")
+	case TypeKindValueOf:
+		return validation.fail(memberPath(path, "value_of"), "only a parameter or result can depend on a key")
 	case TypeKindNamed:
 		if IsPrimitiveType(expression.Name) {
 			return nil
@@ -507,7 +584,7 @@ func (validation *validator) typeExpression(expression Type, path string, depth 
 		}
 		return nil
 	case TypeKindFunction:
-		return validation.signature(expression.Function.Params, expression.Function.Returns, memberPath(path, "function"), depth+1)
+		return validation.signature(expression.Function.Params, expression.Function.Returns, memberPath(path, "function"), depth+1, true)
 	default:
 		return validation.fail(path, invalidTypeFormReason)
 	}

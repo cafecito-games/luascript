@@ -20,6 +20,17 @@
       "propertyNames": {"$ref": "#/$defs/identifier"},
       "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/symbol"}}
     },
+    "keys": {
+      "description": "Non-nil types by exact string key in each set. At most 1024 keys across all sets.",
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {
+        "type": "object",
+        "maxProperties": 1024,
+        "additionalProperties": {"$ref": "#/$defs/type"}
+      }
+    },
     "fields": {
       "description": "Fields added for this document. Each key is a type name followed by a dot path of its fields.",
       "type": "object",
@@ -64,6 +75,9 @@
             "set": {"type": "string", "minLength": 1},
             "symbol": {"type": "string", "minLength": 1},
             "literal": {"type": "string"},
+            "dynamic": {"const": true, "description": "Any non-nil value."},
+            "key": {"$ref": "#/$defs/identifier", "description": "Key set of a required function or method parameter."},
+            "value_of": {"$ref": "#/$defs/identifier", "description": "Earlier key parameter selecting this parameter or result type."},
             "optional": {"$ref": "#/$defs/type"},
             "list": {"$ref": "#/$defs/type"},
             "union": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/type"}},

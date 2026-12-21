@@ -536,7 +536,7 @@ func (request *completionRequest) expectedCandidates(shadowed map[string]bool) [
 	if !ok {
 		return nil
 	}
-	items := literalItems(expectedLiterals(expectation.Type), '"')
+	items := literalItems(view.expectedLiterals(expectation.Type), '"')
 	for _, set := range expectedSets(expectation.Type) {
 		namespace := ""
 		for _, name := range sortedNames(view.members.profile.Globals) {

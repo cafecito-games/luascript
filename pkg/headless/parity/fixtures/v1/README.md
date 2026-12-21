@@ -134,6 +134,10 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `items-declared-no-diagnostics` | diagnose | `items.pelt` with the example context: an empty array |
 | `items-emptied-unknown-symbol` | diagnose | The same source after the context replaces `items` with an empty list: `unknown-symbol` |
 | `symbol-typo-suggestion` | diagnose | `items.pelte` underlines `pelte` and suggests `pelt` |
+| `keyed-calls` | diagnose | A key selects the write type through an alias. Additional dynamic keys and an event payload accept tables |
+| `keyed-completion` | complete | Only private keys appear in an unfinished read |
+| `keyed-correction` | code-actions | The correction for an undeclared private key preserves the quote style |
+| `keyed-hover` | hover | A local holds the nullable result selected by its key |
 | `literal-argument-and-return` | diagnose | A module profile gives `order` and `tick` distinct choices for the same misspelling |
 | `literal-incomplete-argument` | complete | An unfinished argument offers only the allowed strings and leaves the closing parenthesis untouched |
 | `literal-return-correction` | code-actions | A decoded typo after an emoji gets a single-quoted correction inside its parentheses |

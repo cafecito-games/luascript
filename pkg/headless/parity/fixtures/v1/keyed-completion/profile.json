@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "key_sets": {
+    "private": {"fallback": "closed"},
+    "shared": {"fallback": "dynamic"}
+  },
+  "globals": {
+    "ctx": {"type": "Context"},
+    "share": {"type": {"function": {"params": [
+      {"name": "id", "type": {"key": "shared"}},
+      {"name": "data", "type": {"value_of": "id"}}
+    ]}}},
+    "emit": {"type": {"function": {"params": [
+      {"name": "event", "type": "string"},
+      {"name": "payload", "type": {"optional": {"dynamic": true}}}
+    ]}}}
+  },
+  "types": {
+    "Context": {"fields": {"state": {"type": "State"}}},
+    "State": {"fields": {
+      "get": {"type": {"function": {
+        "params": [{"name": "name", "type": {"key": "private"}}],
+        "returns": [{"optional": {"value_of": "name"}}]
+      }}},
+      "set": {"type": {"function": {"params": [
+        {"name": "name", "type": {"key": "private"}},
+        {"name": "value", "type": {"optional": {"value_of": "name"}}}
+      ]}}}
+    }}
+  }
+}

@@ -30,6 +30,9 @@ type DocumentContext struct {
 	// Symbols lists each set's members for this document, in declaration
 	// order. The profile's constants are members as well and are not repeated.
 	Symbols map[string][]Symbol `json:"symbols,omitempty"`
+	// Keys maps each key set to the exact strings and non-nil value types
+	// declared in this document. Keys need not be Lua identifiers.
+	Keys map[string]map[string]Type `json:"keys,omitempty"`
 	// Fields adds dot fields for this document only. Each key is a declared
 	// type name followed by a dot path of its fields, such as "Context.params",
 	// and each value maps the added field names to their declarations.
@@ -86,6 +89,9 @@ func cloneDocumentContext(context DocumentContext) DocumentContext {
 	clone := DocumentContext{SchemaVersion: context.SchemaVersion}
 	clone.Conditions = cloneMap(context.Conditions, Scalar.normalized)
 	clone.Symbols = cloneMap(context.Symbols, slices.Clone[[]Symbol])
+	clone.Keys = cloneMap(context.Keys, func(keys map[string]Type) map[string]Type {
+		return cloneMap(keys, cloneType)
+	})
 	clone.Fields = cloneMap(context.Fields, func(fields map[string]ContextField) map[string]ContextField {
 		return cloneMap(fields, func(field ContextField) ContextField {
 			field.Type = cloneType(field.Type)
@@ -99,7 +105,7 @@ func (reader decoder) documentContext(root *jsonNode) (DocumentContext, error) {
 	if err := reader.schemaVersion(root, DocumentContextSchemaVersion); err != nil {
 		return DocumentContext{}, err
 	}
-	members, err := reader.object(root, rootPath, "schema_version", "conditions", "symbols", "fields")
+	members, err := reader.object(root, rootPath, "schema_version", "conditions", "symbols", "keys", "fields")
 	if err != nil {
 		return DocumentContext{}, err
 	}
@@ -108,6 +114,9 @@ func (reader decoder) documentContext(root *jsonNode) (DocumentContext, error) {
 		return DocumentContext{}, err
 	}
 	if context.Symbols, err = decodeMap(reader, members, rootPath, "symbols", reader.symbols); err != nil {
+		return DocumentContext{}, err
+	}
+	if context.Keys, err = decodeMap(reader, members, rootPath, "keys", reader.keys); err != nil {
 		return DocumentContext{}, err
 	}
 	context.Fields, err = decodeMap(reader, members, rootPath, "fields", func(node *jsonNode, path string) (map[string]ContextField, error) {
@@ -138,6 +147,21 @@ func (reader decoder) documentContext(root *jsonNode) (DocumentContext, error) {
 	return context, nil
 }
 
+func (reader decoder) keys(node *jsonNode, path string) (map[string]Type, error) {
+	if err := reader.expect(node, path, jsonObject); err != nil {
+		return nil, err
+	}
+	keys := make(map[string]Type, len(node.members))
+	for _, member := range node.members {
+		value, err := reader.typeExpression(member.value, memberPath(path, member.key))
+		if err != nil {
+			return nil, err
+		}
+		keys[member.key] = value
+	}
+	return keys, nil
+}
+
 // ValidatedContext is a document context that passed validation against one
 // profile. It is immutable and safe for concurrent use; every accessor returns
 // a copy.
@@ -146,6 +170,8 @@ type ValidatedContext struct {
 	context DocumentContext
 	// targets maps each field path to the object type it resolves to.
 	targets map[string]string
+	// keyNames caches the sorted choices for completion and typo suggestions.
+	keyNames map[string][]string
 }
 
 // ValidateContext checks a document context against the profile. On failure it
@@ -179,6 +205,11 @@ func (validated *ValidatedProfile) ValidateContext(context DocumentContext) (*Va
 		if err := validation.symbols(context.Symbols[name], path, set.Constants); err != nil {
 			return nil, err
 		}
+	}
+
+	keyNames, err := validation.keys(context.Keys)
+	if err != nil {
+		return nil, err
 	}
 
 	targets := make(map[string]string, len(context.Fields))
@@ -215,7 +246,7 @@ func (validated *ValidatedProfile) ValidateContext(context DocumentContext) (*Va
 	}
 	// Copying after validation keeps the copy bounded: every type it walks has
 	// already passed the nesting and size limits.
-	return &ValidatedContext{profile: validated, context: cloneDocumentContext(context), targets: targets}, nil
+	return &ValidatedContext{profile: validated, context: cloneDocumentContext(context), targets: targets, keyNames: keyNames}, nil
 }
 
 // LoadContext parses and validates one JSON document context.
@@ -295,6 +326,13 @@ func (validated *ValidatedContext) SetMembers(set string) ([]Symbol, bool) {
 	members := make([]Symbol, 0, len(declared.Constants)+len(validated.context.Symbols[set]))
 	members = append(members, declared.Constants...)
 	return append(members, validated.context.Symbols[set]...), true
+}
+
+// Keys returns a copy of the explicitly declared key types for set. It
+// returns false when the profile declares no such set.
+func (validated *ValidatedContext) Keys(set string) (map[string]Type, bool) {
+	_, declared := validated.profile.profile.KeySets[set]
+	return cloneMap(validated.context.Keys[set], cloneType), declared
 }
 
 // FieldPaths returns the field paths this document extends, in sorted order.

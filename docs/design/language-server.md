@@ -242,6 +242,95 @@ fixture=pkg/headless/parity/fixtures/v1/literal-argument-and-return
 go run ./cmd/luascript diagnose --json --profile "$fixture/profile.json" "$fixture/source.lua"
 ```
 
+### String keys and dynamic values
+
+Declare a key set in the profile for each independent collection of Lua
+strings. A function or method can take one required `key` parameter.
+Use `value_of` with that parameter's name to select the type of a later
+value parameter, a result, or both. Each signature supports one dependent
+parameter and one dependent result. The key and value parameters must be
+required and non-variadic. The binding is local to the callable signature.
+An entry can receive a keyed function as a parameter.
+
+This v1 profile describes a nullable read and a write that excludes `nil`.
+
+```json
+{
+  "schema_version": 1,
+  "key_sets": {
+    "private": {"fallback": "closed"},
+    "shared": {"fallback": "dynamic"}
+  },
+  "globals": {
+    "get": {"type": {"function": {
+      "params": [{"name": "name", "type": {"key": "private"}}],
+      "returns": [{"optional": {"value_of": "name"}}]
+    }}},
+    "set": {"type": {"function": {"params": [
+      {"name": "name", "type": {"key": "private"}},
+      {"name": "value", "type": {"value_of": "name"}}
+    ]}}}
+  }
+}
+```
+
+The document supplies the exact strings and their non-nil value types.
+The same string can have a different type in another set or document.
+
+```json
+{
+  "schema_version": 1,
+  "keys": {
+    "private": {"steps": "integer"},
+    "shared": {"alert_level": "integer"}
+  }
+}
+```
+
+Here `get("steps")` yields `optional(integer)`. Both `set("steps", nil)`
+and `set("steps", "two")` report an argument type mismatch. To allow
+clearing a value, change the write parameter type to
+`{"optional":{"value_of":"name"}}`. To require a non-nil read, use
+`{"value_of":"name"}` as the result. These choices apply to every key.
+
+- A `closed` set rejects an undeclared exact string. A typo such as
+  `"sptes"` gets a correction when there is a unique closest match.
+- A `dynamic` fallback accepts additional strings, with any non-nil value.
+  Declared keys keep their specific types. Completion offers only the keys
+  declared for the active set, sorted by their UTF-8 bytes.
+- A computed key with no exact value leaves the read type unknown.
+  A write still respects its nil policy. The analysis follows aliases and
+  decoded Lua strings using the same rules as literal types.
+
+Use `{"dynamic":true}` independently for any non-nil Lua value. To allow
+an event payload of any shape including `nil`, declare
+`{"optional":{"dynamic":true}}`. Other parameters such as a string event
+name retain their checks. A missing or unrecognized type is an error.
+
+In Go use `Profile.KeySets` with `KeySet{Fallback: KeyFallbackClosed}` or
+`KeyFallbackDynamic`, and `DocumentContext.Keys` of type
+`map[string]map[string]Type`. Build the types with `KeyType("private")`,
+`ValueOfType("name")`, `OptionalType` and `DynamicType()` in `pkg/analysis`.
+Use schema version 1 for both inputs and check for `key_sets` and `keys`
+in the published profile and context schemas. Older readers reject
+unrecognized fields.
+
+The limits are 128 key sets per profile, 1,024 keys across a document and
+256 UTF-8 bytes per key or set name. Set names are Lua identifiers. Keys can
+include spaces, punctuation or even the empty string. A key value type
+reserves one level of the nesting budget for a nullable parameter or result.
+Analysis looks up each exact key directly in its document's map. The host
+chooses the active context and handles storage and runtime policy.
+
+Run the [keyed calls fixture](../../pkg/headless/parity/fixtures/v1/keyed-calls)
+to see a nullable write, a closed key typo, a shared key mismatch and a
+dynamic payload with a mistyped event name.
+
+```sh
+fixture=pkg/headless/parity/fixtures/v1/keyed-calls
+go run ./cmd/luascript diagnose --json --profile "$fixture/profile.json" --context "$fixture/context.json" "$fixture/source.lua"
+```
+
 ## Document context v1
 
 ```json

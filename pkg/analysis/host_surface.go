@@ -479,7 +479,7 @@ func (conversion *surfaceConversion) unsupportedTypeReason(text string) string {
 	}
 	switch lowered {
 	case "any", "interface{}", "unknown", "value":
-		return "type " + quoted + " accepts every value; a profile has no any type and nothing is widened to one"
+		return "type " + quoted + " accepts every value; declare optional(dynamic()) explicitly in the profile"
 	case "table", "object", "record", "userdata", "handle", "thread", "coroutine":
 		return "type " + quoted + " is not a typed profile value; declare a handle and refer to it by name"
 	}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "keys": {
+    "private": {"steps": "integer"},
+    "shared": {"alert_level": "integer"}
+  }
+}
