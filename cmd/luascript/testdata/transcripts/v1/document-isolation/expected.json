@@ -1,0 +1,348 @@
+{
+  "exit_code": 0,
+  "responses": {
+    "1": {
+      "initialized": true
+    },
+    "10": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "advance",
+            "labelDetails": {
+              "detail": "()"
+            },
+            "kind": 2,
+            "detail": "Quest:advance() -\u003e ()",
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 6
+                },
+                "end": {
+                  "line": 3,
+                  "character": 6
+                }
+              },
+              "newText": "advance"
+            }
+          }
+        ]
+      }
+    },
+    "11": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    },
+    "12": {
+      "error": {
+        "code": -32602,
+        "message": "\"untitled:Untitled-1\" is not open"
+      }
+    },
+    "13": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "advance",
+            "labelDetails": {
+              "detail": "()"
+            },
+            "kind": 2,
+            "detail": "Quest:advance() -\u003e ()",
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 6
+                },
+                "end": {
+                  "line": 3,
+                  "character": 6
+                }
+              },
+              "newText": "advance"
+            }
+          }
+        ]
+      }
+    },
+    "14": {
+      "result": null
+    },
+    "2": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 16
+                },
+                "end": {
+                  "line": 3,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "3": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 0
+      }
+    },
+    "4": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 5
+          },
+          "end": {
+            "line": 3,
+            "character": 9
+          }
+        }
+      }
+    },
+    "5": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    },
+    "6": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 16
+                },
+                "end": {
+                  "line": 3,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "7": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 5
+          },
+          "end": {
+            "line": 3,
+            "character": 9
+          }
+        }
+      }
+    },
+    "8": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 16
+                },
+                "end": {
+                  "line": 3,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "9": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    }
+  },
+  "refusals": [],
+  "shown": [
+    {
+      "type": 1,
+      "message": "luascript/setDocumentContext rejected: the context for \"uzirworld-script:/bear-hunt\" is invalid and the previous one stays in effect: context: $.schema_version: unsupported schema version; this reader supports the integer 1 (supported context versions: [1])"
+    },
+    {
+      "type": 1,
+      "message": "luascript/setDocumentContext rejected: the context for \"uzirworld-script:/bear-hunt\" is invalid and the previous one stays in effect: context: $.symbols.weapons: undeclared symbol set \"weapons\" (supported context versions: [1])"
+    },
+    {
+      "type": 1,
+      "message": "luascript/setDocumentContext rejected: \"uzirworld-script:/never-opened\" is not open"
+    },
+    {
+      "type": 1,
+      "message": "textDocument/didChange rejected: version 1 of \"uzirworld-script:/wolf-hunt\" is not newer than version 1"
+    },
+    {
+      "type": 1,
+      "message": "textDocument/didChange rejected: \"uzirworld-script:/bear-hunt\" needs the full text: the server does not accept ranged changes"
+    },
+    {
+      "type": 1,
+      "message": "textDocument/didChange rejected: \"uzirworld-script:/never-opened\" is not open"
+    }
+  ],
+  "diagnostics": {
+    "untitled:Untitled-1": {
+      "uri": "untitled:Untitled-1",
+      "version": 1,
+      "diagnostics": [
+        {
+          "range": {
+            "start": {
+              "line": 4,
+              "character": 1
+            },
+            "end": {
+              "line": 4,
+              "character": 7
+            }
+          },
+          "severity": 1,
+          "code": "compile-error",
+          "source": "luascript",
+          "message": "expected name near 'return'",
+          "data": {
+            "line": 5,
+            "column": 2
+          }
+        }
+      ]
+    },
+    "uzirworld-script:/bear-hunt": {
+      "uri": "uzirworld-script:/bear-hunt",
+      "version": 1,
+      "diagnostics": []
+    },
+    "uzirworld-script:/wolf-hunt": {
+      "uri": "uzirworld-script:/wolf-hunt",
+      "version": 1,
+      "diagnostics": [
+        {
+          "range": {
+            "start": {
+              "line": 3,
+              "character": 16
+            },
+            "end": {
+              "line": 3,
+              "character": 20
+            }
+          },
+          "severity": 1,
+          "code": "unknown-symbol",
+          "source": "luascript",
+          "message": "\"pelt\" is not a symbol of set \"items\"",
+          "data": {
+            "set": "items",
+            "name": "pelt"
+          }
+        }
+      ]
+    }
+  }
+}

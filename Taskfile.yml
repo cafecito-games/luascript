@@ -31,6 +31,34 @@ tasks:
     cmds:
       - go test -run '^$' -bench . -benchmem ./...
 
+  bench:latency:
+    desc: Measure language server latency on the 16 KiB corpus, SAMPLES samples each (default 1000)
+    # Each result line carries its sample count, p50, p95 and maximum in
+    # milliseconds and the number of samples that missed the target. Arguments
+    # after -- reach the benchmark, such as -luascript /abs/path/binary to
+    # measure that binary and -enforce-latency to fail on a missed target.
+    cmds:
+      - go test -run '^$' -bench '^BenchmarkServerLatency$' -benchtime {{.SAMPLES | default 1000}}x -count 1 -timeout 60m ./cmd/luascript {{.CLI_ARGS}}
+
+  fuzz:
+    desc: Run every editor fuzz target for FUZZTIME each (default 30s)
+    vars:
+      FUZZTIME: '{{.FUZZTIME | default "30s"}}'
+    cmds:
+      - for: [FuzzSourceMapRoundTrip, FuzzSyntaxSnapshot, FuzzAnalyze, FuzzDiagnose, FuzzCompletionHoverAndSignatureHelp, FuzzLoadProfile, FuzzLoadContext]
+        cmd: go test -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime {{.FUZZTIME}} ./pkg/analysis
+      - for: [FuzzServe, FuzzSessionStorm]
+        cmd: go test -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime {{.FUZZTIME}} ./pkg/lsp
+
+  verify:release:
+    desc: Cross-build the release targets without cgo, inspect their linkage, and smoke test and replay the native binary
+    # Arguments after -- reach the tests: -dist /abs/path/dist verifies the
+    # binaries GoReleaser built instead of fresh builds, and -luascript
+    # /abs/path/binary smoke tests and replays that binary.
+    cmds:
+      - go test -count=1 -v -run '^(TestReleaseConfigurationBuildsTheVerifiedTargets|TestReleaseBinariesAreSelfContained|TestNativeBinaryReportsOneBuildIdentity)$' ./cmd/luascript {{.CLI_ARGS}}
+      - go test -count=1 -run '^(TestBuiltBinaryReplaysThePublishedFixtures|TestRecordedTranscriptsReplayToTheirRecordedOutcome)$' ./cmd/luascript {{.CLI_ARGS}}
+
   conformance:
     desc: Run the official Lua 5.5.0 test suite and check the conformance ratchet
     dir: conformance
