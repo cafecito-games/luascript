@@ -1,0 +1,13 @@
+{
+  "uri": "luascript-fixture:/definition-shadowed-local",
+  "range": {
+    "start": {
+      "line": 7,
+      "character": 8
+    },
+    "end": {
+      "line": 7,
+      "character": 13
+    }
+  }
+}

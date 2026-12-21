@@ -7,10 +7,10 @@
 //
 // The stock binary runs this as "luascript lsp" and a host binary runs it
 // with its own profile. Both answer with the values of package analysis,
-// encoded as they are: a completion, hover or signature help response is
-// byte for byte the JSON encoding of what the matching SemanticView query
-// returns for the same text, context and negotiated options, and each
-// published diagnostic is the encoding of an analysis.Diagnostic.
+// encoded as they are: a response is byte for byte the JSON encoding of
+// what the matching SemanticView query returns for the same text, context
+// and negotiated options, and each published diagnostic is the encoding of
+// an analysis.Diagnostic.
 //
 // # Offline by construction
 //
@@ -32,7 +32,10 @@
 // in capabilities.experimental.luascript an [ExperimentalCapabilities]: the
 // build's commit and the profile and context schema versions the server
 // reads. It advertises UTF-16 positions, full text synchronization,
-// completion, hover and signature help.
+// completion, hover, signature help, full-document semantic tokens with
+// the legend of analysis.SemanticTokenLegend, document symbols, definition,
+// references, document highlight and rename, and in the experimental
+// object symbolReferencesProvider for [MethodSymbolReferences].
 //
 // A profile is fixed for the server. When the host could not obtain one it
 // passes [Options.ProfileError] instead, and initialize fails with
@@ -139,6 +142,27 @@
 // follows its default would highlight the first one. A client that
 // announces signatureInformation.noActiveParameterSupport, defined by the
 // next protocol version, gets a null activeParameter instead.
+//
+// A document's outline is sent as nested DocumentSymbol values to a client
+// that announces documentSymbol.hierarchicalDocumentSymbolSupport, and
+// otherwise as the flat SymbolInformation list of the same functions, each
+// located by the URI of the request.
+//
+// Definition, references, highlight and rename follow locals and upvalues
+// of the one document. A rename the analysis rejects, such as one of a host
+// member, to an invalid name or one that would capture another name, fails
+// with [CodeRequestFailed] and the reason, and leaves nothing changed. Its
+// edit is a WorkspaceEdit with changes keyed by the request's URI. A client
+// that announces workspace.workspaceEdit.documentChanges gets
+// documentChanges instead, which name the document version the edit was
+// computed from, so the client can refuse an edit that an intervening
+// change has made stale.
+//
+// [MethodSymbolReferences] takes {uri, set, name} and returns a Location
+// array in source order for that one open document: every place it reads
+// name from the symbol set, whether or not the context declares the name.
+// A set the profile does not declare, an empty name and a document that is
+// not open are rejected with [CodeInvalidParams].
 //
 // Package lsptest drives a server from a test.
 package lsp

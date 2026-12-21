@@ -426,8 +426,11 @@ version 1 [host profiles and document contexts](#host-profiles-and-document-cont
 and `--default-profile` prints the profile analysis uses when a host supplies
 none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
-`signature-help`, and `diagnose` are the [headless queries](#headless-queries),
-which print what the language server would answer for one source text.
+`signature-help`, `diagnose`, `semantic-tokens`, `document-symbols`,
+`definition`, `references`, `highlight`, `rename`, and `symbol-references` are
+the [headless queries](#headless-queries), which print what the language server
+would answer for one source text. A script file with one of those names runs
+with `luascript run <name>`.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -451,7 +454,11 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `definition`, `references`, `highlight`, `rename` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--uri <uri>` | `definition`, `references`, `rename`, `symbol-references` | The URI the result names the document by. It is echoed and never read. |
+| `--include-declaration` | `references` | Include the declaration of the local |
+| `--new-name <name>` | `rename` | The name to give the local |
+| `--set <set>`, `--name <name>` | `symbol-references` | The symbol set and the symbol to find |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -719,6 +726,50 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
 entry text on their own, and `view.MissingEntries()` lists the entries a script
 can still define.
 
+### Semantic tokens, outlines, and navigation
+
+The same view colors a document, outlines it, and follows its names. A result
+that names the document takes the URI to name it by, which is copied into the
+result and never read.
+
+```go
+tokens := view.SemanticTokens()
+outline := view.DocumentSymbols()
+location, err := view.Definition(offset, uri)
+references, err := view.References(offset, analysis.ReferenceOptions{URI: uri, IncludeDeclaration: true})
+highlights, err := view.DocumentHighlights(offset)
+edit, err := view.Rename(offset, analysis.RenameOptions{URI: uri, NewName: "total"})
+uses, err := view.SymbolReferences(uri, "items", "pelt")
+```
+
+- **Semantic tokens** use the legend `analysis.SemanticTokenLegend()` returns.
+  Its entries keep their index, and later versions only append. The token types
+  are the standard `comment`, `keyword`, `string`, `number`, `operator`,
+  `variable`, `parameter`, `function`, `method`, `property`, and `namespace`,
+  then `entryFunction` for a function bound to a profile entry, `hostMember`
+  for a host global or a member of a host type, `symbolSet` for a symbol set
+  such as `items`, `symbol` for a declared label read from one, and
+  `unknownSymbol` for a label the context does not declare. The modifiers are
+  `declaration`, `readonly`, and `defaultLibrary`. Lengths and columns count
+  UTF-16 code units, and a string or comment that spans lines is sent once per
+  line. A name the analysis cannot resolve gets no token instead of a guess.
+- **Document symbols** list every function defined under a name, nested as the
+  source nests them. An entry function says so in its `detail`, such as
+  `entry on_notice (ctx)`. Incomplete source keeps the functions the parser
+  recovered.
+- **Definition, references, and highlights** follow one local or upvalue: its
+  declaration and the names bound to it, not a shadowing local, a field, a
+  string, or a comment with the same spelling. Results are in source order. The
+  definition of a host declaration is `null`, because the client owns it.
+- **Rename** edits one local or upvalue and returns a `WorkspaceEdit`. It fails
+  with `analysis.ErrRenameRejected` for anything else, for a new name that is
+  not one identifier, and when the renamed text would bind any name
+  differently, such as a new name that an inner local or a global already uses.
+- **Symbol references** return the sorted locations where the document reads
+  one name from one symbol set, as `items.pelt`, `items["pelt"]`, or through a
+  local alias of the set. The same label in another set is another symbol.
+  References and highlights at a cursor on a symbol return the same places.
+
 ## Language server
 
 `pkg/lsp` serves those queries and the diagnostics over LSP 3.17 on two
@@ -765,6 +816,17 @@ of a document is whatever the client last sent. Logs go to stderr.
   change, from the newest text at that moment, and cleared on close. A burst of
   edits is diagnosed once. A pass that finishes
   after an edit, a context replacement, a close, or a reopen is discarded.
+- **Coloring and navigation.** The server answers
+  `textDocument/semanticTokens/full` with the published legend,
+  `textDocument/documentSymbol` (nested, or flat for a client without
+  `hierarchicalDocumentSymbolSupport`), `textDocument/definition`,
+  `textDocument/references`, `textDocument/documentHighlight`, and
+  `textDocument/rename`. A rejected rename fails with `RequestFailed` and the
+  reason. A client that announces `workspace.workspaceEdit.documentChanges`
+  gets the edit with the document version it was computed from. The
+  `luascript/symbolReferences` request takes `{uri, set, name}` and returns the
+  locations in that one open document, and
+  `capabilities.experimental.luascript.symbolReferencesProvider` advertises it.
 - **Requests** are answered from the text and context their document had when
   the request arrived. `$/cancelRequest` answers a waiting or running request
   with `RequestCancelled`. Each request gets exactly one response.
@@ -808,14 +870,29 @@ luascript complete --json --profile p.json --context c.json --offset 42 hook.lua
 luascript hover --json --profile p.json --context c.json --offset 42 hook.lua
 luascript signature-help --json --profile p.json --context c.json --offset 42 hook.lua
 luascript diagnose --json --profile p.json --context c.json hook.lua
+luascript semantic-tokens --profile p.json --context c.json hook.lua
+luascript document-symbols --profile p.json --context c.json hook.lua
+luascript definition --profile p.json --context c.json --offset 42 --uri script:/hook hook.lua
+luascript references --profile p.json --context c.json --offset 42 --uri script:/hook --include-declaration hook.lua
+luascript highlight --profile p.json --context c.json --offset 42 hook.lua
+luascript rename --profile p.json --context c.json --offset 42 --uri script:/hook --new-name total hook.lua
+luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
 ```
 
 Standard output is the raw result on one line and nothing else: the LSP
 `CompletionList`, `Hover`, or `SignatureHelp` (`null` when there is none), or the
 ordered diagnostics array (`[]` when there are none). It is byte for byte the
 `result` or `diagnostics` that `luascript lsp` sends a client that supports
-snippets, Markdown, and parameter label offsets and does not ask for related
-diagnostic information. JSON is the only output, so `--json` is optional.
+snippets, Markdown, parameter label offsets, and nested document symbols, and
+does not ask for related diagnostic information or versioned document changes.
+JSON is the only output, so `--json` is optional.
+
+The other queries print `SemanticTokens`, a `DocumentSymbol` array, a
+`Location` or `null`, a `Location` array, a `DocumentHighlight` array, and a
+`WorkspaceEdit` with `changes`, or `null` when the new name is the current one.
+A query whose result names the document requires `--uri`, an opaque name that is
+copied into the result and never read. A rename the analysis rejects, a symbol
+set the profile does not declare, and a missing required flag are invalid input.
 
 `--profile` and `--context` are optional and name files; without them the
 default profile and the empty context apply. The source is a path or `-` for
@@ -835,9 +912,12 @@ server answers `null` next to that published diagnostic. The server's transport
 limits on diagnostics per document and on result bytes do not apply here.
 
 In Go, `pkg/headless` is the same thing: `headless.Queries()` lists the
-queries, and `query.Answer(headless.Input{Source, Offset, Context})` returns the
-JSON. Each query only encodes the value `pkg/analysis` returns, and the command
-line derives its subcommands from that list.
+queries, and `query.Answer(headless.Input{Source, Offset, Context, URI, Arguments})`
+returns the JSON. Each query only encodes the value `pkg/analysis` returns, and
+the command line derives its subcommands from that list. A query declares what
+it needs beyond the source in `Query.Cursor`, `Query.URI`, and
+`Query.Arguments`, and each declared argument is one flag of the subcommand and
+one member of a fixture's `arguments`.
 
 ### Golden fixtures
 
@@ -850,6 +930,7 @@ profile.json   host profile v1
 context.json   document context v1
 source.lua     UTF-8 source; a query at a cursor marks it with one ▮ (U+25AE)
 case.json      {"schema_version":1,"query":"complete","expected":"expected.json"}
+               plus "arguments":{"newName":"total"} for a query that declares arguments
 expected.json  the expected raw result
 ```
 

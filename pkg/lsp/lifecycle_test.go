@@ -31,7 +31,23 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 			"completionProvider": {"triggerCharacters": [".", ":"]},
 			"hoverProvider": true,
 			"signatureHelpProvider": {"triggerCharacters": ["(", ","]},
-			"experimental": {"luascript": {"commit": "0123abc", "profileVersions": [1], "contextVersions": [1]}}
+			"semanticTokensProvider": {
+				"legend": {
+					"tokenTypes": ["comment", "keyword", "string", "number", "operator", "variable", "parameter",
+						"function", "method", "property", "namespace",
+						"entryFunction", "hostMember", "symbolSet", "symbol", "unknownSymbol"],
+					"tokenModifiers": ["declaration", "readonly", "defaultLibrary"]
+				},
+				"full": true
+			},
+			"documentSymbolProvider": true,
+			"definitionProvider": true,
+			"referencesProvider": true,
+			"documentHighlightProvider": true,
+			"renameProvider": true,
+			"experimental": {"luascript": {
+				"commit": "0123abc", "profileVersions": [1], "contextVersions": [1], "symbolReferencesProvider": true
+			}}
 		},
 		"serverInfo": {"name": "scriptsim", "version": "1.4.0"}
 	}`, string(result))
@@ -55,6 +71,8 @@ func TestInitializeDefaultsTheServerName(t *testing.T) {
 	assert.Equal(t, lsp.ExperimentalCapabilities{
 		ProfileVersions: analysis.SupportedProfileVersions(),
 		ContextVersions: analysis.SupportedDocumentContextVersions(),
+
+		SymbolReferencesProvider: true,
 	}, decoded.Capabilities.Experimental.LuaScript)
 }
 

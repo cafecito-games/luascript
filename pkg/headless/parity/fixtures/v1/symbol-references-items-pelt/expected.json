@@ -1,0 +1,41 @@
+[
+  {
+    "uri": "luascript-fixture:/symbol-references-items-pelt",
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 28
+      },
+      "end": {
+        "line": 4,
+        "character": 32
+      }
+    }
+  },
+  {
+    "uri": "luascript-fixture:/symbol-references-items-pelt",
+    "range": {
+      "start": {
+        "line": 5,
+        "character": 28
+      },
+      "end": {
+        "line": 5,
+        "character": 32
+      }
+    }
+  },
+  {
+    "uri": "luascript-fixture:/symbol-references-items-pelt",
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 16
+      },
+      "end": {
+        "line": 9,
+        "character": 20
+      }
+    }
+  }
+]

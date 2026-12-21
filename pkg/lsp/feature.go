@@ -27,7 +27,7 @@ type feature struct {
 type prepareFunc func(session *session, params json.RawMessage) (task, error)
 
 func builtinFeatures() []feature {
-	return []feature{completionFeature(), hoverFeature(), signatureHelpFeature()}
+	return append([]feature{completionFeature(), hoverFeature(), signatureHelpFeature()}, navigationFeatures()...)
 }
 
 type positionParams struct {
@@ -47,6 +47,8 @@ type positionQuery struct {
 	session *session
 	client  clientSettings
 	uri     string
+	// version is the version of the text the view was built from.
+	version int
 	view    *analysis.SemanticView
 	// offset is the position as a byte offset into the view's source.
 	offset int
@@ -85,7 +87,7 @@ func atPosition(answer func(query positionQuery) (any, error)) prepareFunc {
 			if err != nil {
 				return nil, invalidParams("invalid position: %v", err)
 			}
-			return answer(positionQuery{context: ctx, session: session, client: client, uri: uri, view: diagnosis.View, offset: offset})
+			return answer(positionQuery{context: ctx, session: session, client: client, uri: uri, version: captured.key.version, view: diagnosis.View, offset: offset})
 		}, nil
 	}
 }

@@ -103,6 +103,7 @@ func snippetClient(defaultContext json.RawMessage) map[string]any {
 					"documentationFormat":  []string{"markdown", "plaintext"},
 					"parameterInformation": map[string]any{"labelOffsetSupport": true},
 				}},
+				"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
 			},
 		},
 	}
