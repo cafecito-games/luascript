@@ -1,0 +1,118 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 6,
+        "character": 32
+      },
+      "end": {
+        "line": 6,
+        "character": 39
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 1 (\"key\") of State.get must be key(\"private\"), got \"sptes\"; did you mean \"steps\"?",
+    "data": {
+      "expected": "key(\"private\")",
+      "actual": "\"sptes\"",
+      "argument": 0,
+      "parameter": "key",
+      "callee": "State.get",
+      "suggestion": "steps"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 7,
+        "character": 27
+      },
+      "end": {
+        "line": 7,
+        "character": 32
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 2 (\"value\") of State.set must be integer, got string",
+    "data": {
+      "expected": "integer",
+      "actual": "string",
+      "argument": 1,
+      "parameter": "value",
+      "callee": "State.set"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 28
+      },
+      "end": {
+        "line": 8,
+        "character": 32
+      }
+    },
+    "severity": 1,
+    "code": "unknown-member",
+    "source": "luascript",
+    "message": "\"reff\" is not a member of Target; did you mean \"ref\"?",
+    "data": {
+      "name": "reff",
+      "receiver": "Target",
+      "suggestion": "ref"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 44
+      },
+      "end": {
+        "line": 8,
+        "character": 52
+      }
+    },
+    "severity": 1,
+    "code": "unknown-member",
+    "source": "luascript",
+    "message": "\"threshol\" is not a member of Args; did you mean \"threshold\"?",
+    "data": {
+      "name": "threshol",
+      "receiver": "Args",
+      "suggestion": "threshold"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 9,
+        "character": 11
+      },
+      "end": {
+        "line": 9,
+        "character": 19
+      }
+    },
+    "severity": 1,
+    "code": "return-type",
+    "source": "luascript",
+    "message": "result 1 of entry \"return\" must be union(\"success\", \"failure\", \"running\"), got \"sucess\"; did you mean \"success\"?",
+    "data": {
+      "entry": "return",
+      "expected": [
+        "union(\"success\", \"failure\", \"running\")"
+      ],
+      "actual": [
+        "\"sucess\""
+      ],
+      "index": 0,
+      "suggestion": "success"
+    }
+  }
+]

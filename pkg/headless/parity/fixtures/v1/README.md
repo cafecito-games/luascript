@@ -158,6 +158,13 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `code-action-missing-entry` | code-actions | Every entry required: the missing hook is inserted before `return npc` with its parameters |
 | `code-action-missing-entries-after-emoji-crlf` | code-actions | Every entry required: one fix per missing entry, CRLF and the indentation of the return kept |
 | `code-action-missing-entry-two-returns` | code-actions | Every entry required: two returns leave no single insertion point, so an empty array |
+| `entry-variants-code-actions` | code-actions | The missing hook fix uses the active variant's parameter list |
+| `entry-variants-diagnose` | diagnose | Shared scripts at level 4 cannot mutate the player or use poses |
+| `returned-function-fields` | complete | The named function returned by the chunk receives the document's argument fields |
+| `returned-function-hover` | hover | An anonymous returned function receives the declared type of `threshold` |
+| `returned-function-diagnostics` | diagnose | Field typos and a wrong result type point to the original Lua source |
+| `typed-state` | diagnose | A directly returned function uses list elements, document keys, argument fields and literal results together |
+| `typed-state-errors` | diagnose | The same profile identifies a bad key, wrong write type, field typos and a misspelled result |
 | `host-list-index-completion` | complete | `visible[1].▮` offers `ref` from the scout profile's `Target` type |
 | `host-list-index-hover` | hover | `nearest.ref` has type `string` through an integer variable index in the scout profile |
 | `host-list-index-typo` | diagnose | The scout profile accepts `nearest.ref` and suggests `ref` at the range of `reff` |

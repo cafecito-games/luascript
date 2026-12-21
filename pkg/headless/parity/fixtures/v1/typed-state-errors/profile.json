@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "key_sets": {"private": {"fallback": "closed"}},
+  "types": {
+    "Context": {"fields": {
+      "visible": {"type": {"function": {"params": [], "returns": [{"list": "Target"}]}}},
+      "distance": {"type": {"function": {
+        "params": [{"name": "ref", "type": "string"}],
+        "returns": ["number"]
+      }}},
+      "state": {"type": "State"}
+    }},
+    "Target": {"fields": {"ref": {"type": "string"}}},
+    "Args": {},
+    "State": {"fields": {
+      "get": {"type": {"function": {
+        "params": [{"name": "key", "type": {"key": "private"}}],
+        "returns": [{"optional": {"value_of": "key"}}]
+      }}},
+      "set": {"type": {"function": {
+        "params": [
+          {"name": "key", "type": {"key": "private"}},
+          {"name": "value", "type": {"value_of": "key"}}
+        ],
+        "returns": []
+      }}}
+    }}
+  },
+  "chunk": {
+    "returns": "function",
+    "entry": {
+      "params": [{"name": "ctx", "type": "Context"}, {"name": "args", "type": "Args"}],
+      "returns": [{"union": [{"literal": "success"}, {"literal": "failure"}, {"literal": "running"}]}]
+    }
+  }
+}
