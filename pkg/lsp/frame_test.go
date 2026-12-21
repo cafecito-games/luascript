@@ -92,6 +92,8 @@ func TestMalformedMessagesAreAnsweredPerJSONRPC(t *testing.T) {
 		{"a boolean id", `{"jsonrpc":"2.0","id":true,"method":"shutdown"}`, "null", lsp.CodeInvalidRequest},
 		{"no method", `{"jsonrpc":"2.0","id":5}`, "5", lsp.CodeInvalidRequest},
 		{"a method that is no string", `{"jsonrpc":"2.0","id":5,"method":7}`, "5", lsp.CodeInvalidRequest},
+		{"a null method", `{"jsonrpc":"2.0","id":5,"method":null}`, "5", lsp.CodeInvalidRequest},
+		{"a null version", `{"jsonrpc":null,"id":5,"method":"shutdown"}`, "5", lsp.CodeInvalidRequest},
 		{"scalar params", `{"jsonrpc":"2.0","id":5,"method":"shutdown","params":7}`, "5", lsp.CodeInvalidRequest},
 		{"a notification without a method", `{"jsonrpc":"2.0"}`, "null", lsp.CodeInvalidRequest},
 		{"an unknown method", `{"jsonrpc":"2.0","id":5,"method":"$/unknown"}`, "5", lsp.CodeMethodNotFound},

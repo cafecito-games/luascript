@@ -342,6 +342,10 @@ func TestStaleAndPartialChangesAreRejected(t *testing.T) {
 	require.NoError(t, session.Notify("textDocument/didChange", map[string]any{
 		"textDocument": map[string]any{"uri": wolfURI}, "contentChanges": []any{map[string]any{"text": "("}},
 	}))
+	require.NoError(t, session.Notify("textDocument/didChange", map[string]any{
+		"textDocument": map[string]any{"uri": wolfURI, "version": 6}, "contentChanges": []any{},
+	}))
+	require.NoError(t, session.Notify("textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": wolfURI, "version": 6}}))
 	require.NoError(t, session.Change(bearURI, 1, "return ("))
 	require.NoError(t, session.Open(wolfURI, 9, "return ("))
 	require.NoError(t, session.CloseDocument(bearURI))
@@ -357,15 +361,17 @@ func TestStaleAndPartialChangesAreRejected(t *testing.T) {
 	assert.Empty(t, publications(t, session.Received(), bearURI))
 
 	rejections := showMessages(t, session.Received())
-	require.Len(t, rejections, 8)
+	require.Len(t, rejections, 10)
 	assert.Contains(t, rejections[0], "version 5 of \""+wolfURI+"\" is not newer than version 5")
 	assert.Contains(t, rejections[1], "version 4")
 	assert.Contains(t, rejections[2], "ranged changes")
 	assert.Contains(t, rejections[3], "has no text")
 	assert.Contains(t, rejections[4], "uri and version")
-	assert.Contains(t, rejections[5], "\""+bearURI+"\" is not open")
-	assert.Contains(t, rejections[6], "is already open")
+	assert.Contains(t, rejections[5], "carries no text")
+	assert.Contains(t, rejections[6], "carries no text")
 	assert.Contains(t, rejections[7], "\""+bearURI+"\" is not open")
+	assert.Contains(t, rejections[8], "is already open")
+	assert.Contains(t, rejections[9], "\""+bearURI+"\" is not open")
 	for _, rejection := range rejections {
 		assert.True(t, strings.HasPrefix(rejection, "textDocument/"), rejection)
 	}

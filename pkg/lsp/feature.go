@@ -31,8 +31,12 @@ func builtinFeatures() []feature {
 }
 
 type positionParams struct {
-	TextDocument textDocumentItem   `json:"textDocument"`
-	Position     *analysis.Position `json:"position"`
+	TextDocument textDocumentItem `json:"textDocument"`
+	// Both coordinates are pointers so that a missing one is told from zero.
+	Position struct {
+		Line      *int `json:"line"`
+		Character *int `json:"character"`
+	} `json:"position"`
 }
 
 // positionQuery is a request about one position of one open document, as a
@@ -59,9 +63,10 @@ func atPosition(answer func(query positionQuery) (any, error)) prepareFunc {
 		if failure := decodeParams(params, &decoded); failure != nil {
 			return nil, failure
 		}
-		if decoded.TextDocument.URI == nil || decoded.Position == nil {
-			return nil, invalidParams("params need textDocument.uri and position")
+		if decoded.TextDocument.URI == nil || decoded.Position.Line == nil || decoded.Position.Character == nil {
+			return nil, invalidParams("params need textDocument.uri, position.line and position.character")
 		}
+		position := analysis.Position{Line: *decoded.Position.Line, Character: *decoded.Position.Character}
 		uri := *decoded.TextDocument.URI
 		captured, open := session.currentSnapshot(uri)
 		if !open {
@@ -76,7 +81,7 @@ func atPosition(answer func(query positionQuery) (any, error)) prepareFunc {
 			if diagnosis.View == nil {
 				return nil, nil
 			}
-			offset, err := positionOffset(diagnosis.Syntax.SourceMap(), *decoded.Position)
+			offset, err := positionOffset(diagnosis.Syntax.SourceMap(), position)
 			if err != nil {
 				return nil, invalidParams("invalid position: %v", err)
 			}

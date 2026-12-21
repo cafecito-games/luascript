@@ -1,11 +1,13 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -39,13 +41,13 @@ func (session *session) enqueue(message *incoming) {
 		fail(&ResponseError{Code: CodeMethodNotFound, Message: fmt.Sprintf("method %q is not supported", boundText(message.Method, 128))})
 		return
 	}
-	key := string(message.ID)
+	key := requestKey(message.ID)
 	session.mutex.Lock()
 	_, duplicate := session.requests[key]
 	queued := len(session.queue)
 	session.mutex.Unlock()
 	if duplicate {
-		fail(invalidRequest("a request with id %s is still in flight", boundText(key, 128)))
+		fail(invalidRequest("a request with id %s is still in flight", boundText(string(message.ID), 128)))
 		return
 	}
 	if queued >= session.limits.MaxQueuedRequests {
@@ -70,6 +72,20 @@ func (session *session) enqueue(message *incoming) {
 	session.queueChanged.Signal()
 }
 
+// requestKey identifies a request by the value of its id rather than by its
+// spelling, so that "job-1" and "job\u002d1", or 7 and 7.0, name the same
+// request. A string and a number never collide.
+func requestKey(id json.RawMessage) string {
+	var text string
+	if len(id) > 0 && id[0] == '"' && json.Unmarshal(id, &text) == nil {
+		return "s" + text
+	}
+	if number, err := strconv.ParseFloat(string(id), 64); err == nil && bytes.ContainsAny(id, ".eE") {
+		return "n" + strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return "n" + string(id)
+}
+
 type cancelParams struct {
 	ID json.RawMessage `json:"id"`
 }
@@ -83,7 +99,7 @@ func (session *session) cancelRequest(params json.RawMessage) error {
 		return nil
 	}
 	session.mutex.Lock()
-	canceled, known := session.requests[string(decoded.ID)]
+	canceled, known := session.requests[requestKey(decoded.ID)]
 	if known {
 		// A waiting request gives its place in the queue back at once.
 		session.queue = slices.DeleteFunc(session.queue, func(queued *request) bool { return queued == canceled })
@@ -102,7 +118,7 @@ func (session *session) respond(answered *request, result json.RawMessage, failu
 	}
 	answered.cancel()
 	session.mutex.Lock()
-	delete(session.requests, string(answered.id))
+	delete(session.requests, requestKey(answered.id))
 	session.mutex.Unlock()
 	if failure != nil {
 		session.outbox.send(outgoing{payload: encodeError(answered.id, failure)})

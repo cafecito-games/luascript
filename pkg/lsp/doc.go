@@ -60,7 +60,7 @@
 //
 // A notification has no response, so one the server does not apply is
 // reported through a window/showMessage error of bounded length, and
-// logged. That covers a stale version, a ranged change, an invalid context,
+// logged. That covers a stale version, a ranged or empty change, an invalid context,
 // a push or a change for a document that is not open, and an open beyond
 // [Limits.MaxOpenDocuments]. The state the document had before stays in
 // effect, and no other document is touched.

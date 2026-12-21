@@ -514,3 +514,60 @@ func TestAnExhaustedAnalysisBudgetIsPublished(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(result), `"isIncomplete":true`)
 }
+
+func TestCancellationMatchesTheValueOfAnID(t *testing.T) {
+	session, blocker := startBlocking(t, lsp.Limits{MaxWorkers: 1})
+	request := func(id string) []byte {
+		return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"method":%q,"params":{}}`, id, blockMethod)
+	}
+	cancel := func(id string) []byte {
+		return fmt.Appendf(nil, `{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":%s}}`, id)
+	}
+	canceled := func(id string) {
+		t.Helper()
+		answer, err := session.AwaitMessage("the cancellation of "+id, func(message lsptest.Message) bool { return message.IsResponse() })
+		require.NoError(t, err)
+		assert.Equal(t, id, string(answer.ID), "the response echoes the id as the request spelled it")
+		require.NotNil(t, answer.Error)
+		assert.Equal(t, int(lsp.CodeRequestCancelled), answer.Error.Code)
+	}
+
+	require.NoError(t, session.WriteMessage(request(`"job-1"`)))
+	<-blocker.started
+	// The same string under another spelling is the same request.
+	require.NoError(t, session.WriteMessage(request(`"job\u002d1"`)))
+	duplicate, err := session.AwaitMessage("the refusal", func(message lsptest.Message) bool { return message.IsResponse() })
+	require.NoError(t, err)
+	assert.Equal(t, int(lsp.CodeInvalidRequest), duplicate.Error.Code)
+	require.NoError(t, session.WriteMessage(cancel(`"job\u002d1"`)))
+	canceled(`"job-1"`)
+
+	// So is the same number, and a number is never a string.
+	require.NoError(t, session.WriteMessage(request(`7`)))
+	<-blocker.started
+	require.NoError(t, session.WriteMessage(cancel(`"7"`)))
+	require.NoError(t, session.WriteMessage(cancel(`7.0`)))
+	canceled(`7`)
+	require.NoError(t, session.WriteMessage(request(`2.5e1`)))
+	<-blocker.started
+	require.NoError(t, session.WriteMessage(cancel(`25`)))
+	require.NoError(t, session.WriteMessage(cancel(`25.0`)))
+	canceled(`2.5e1`)
+	require.NoError(t, session.End())
+	assertOneResponseEach(t, session.Received())
+}
+
+func TestAPublicationThatCannotFitIsNotSent(t *testing.T) {
+	limits := immediate()
+	limits.MaxResultBytes = 16
+	session := start(t, newServer(t, lsp.Options{Limits: limits}))
+	_, err := session.Initialize(nil)
+	require.NoError(t, err)
+	require.NoError(t, session.Open(wolfURI, 1, "return 1"))
+	require.NoError(t, session.End())
+
+	assert.Empty(t, publications(t, session.Received(), wolfURI))
+	shown := showMessages(t, session.Received())
+	require.Len(t, shown, 1)
+	assert.Contains(t, shown[0], "over the limit of 16 bytes")
+}

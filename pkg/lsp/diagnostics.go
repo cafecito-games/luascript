@@ -91,8 +91,12 @@ func (session *session) encodeDiagnostics(due *snapshot, diagnostics []analysis.
 		if err != nil {
 			return nil, err
 		}
-		if len(payload) <= session.limits.MaxResultBytes || kept == 0 {
+		if len(payload) <= session.limits.MaxResultBytes {
 			return payload, nil
+		}
+		if kept == 0 {
+			return nil, fmt.Errorf("the publication is %d bytes without a single finding, over the limit of %d bytes",
+				len(payload), session.limits.MaxResultBytes)
 		}
 		kept /= 2
 		cut = []analysis.Diagnostic{limitDiagnostic(LimitDiagnosticBytes, session.limits.MaxResultBytes)}

@@ -162,7 +162,7 @@ func decodeMessage(body []byte, maxNestingDepth int) (*incoming, json.RawMessage
 	if hasID {
 		message.ID = id
 	}
-	if json.Unmarshal(wire.Method, &message.Method) != nil {
+	if wire.Method[0] != '"' || json.Unmarshal(wire.Method, &message.Method) != nil {
 		return nil, id, invalidRequest("the method must be a string")
 	}
 	if len(wire.Params) > 0 && wire.Params[0] != '{' && wire.Params[0] != '[' && !bytes.Equal(wire.Params, nullJSON) {

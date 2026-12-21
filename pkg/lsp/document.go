@@ -88,7 +88,7 @@ func (session *session) currentSnapshot(uri string) (*snapshot, bool) {
 }
 
 // replaceSnapshot gives a document new text, or with a nil text only a new
-// version or context, and schedules its diagnostics. The caller holds the
+// context, and schedules its diagnostics. The caller holds the
 // session mutex.
 func (session *session) replaceSnapshot(document *document, text *string) {
 	next := &snapshot{
@@ -224,6 +224,9 @@ func (session *session) didChange(params json.RawMessage) error {
 	item := decoded.TextDocument
 	if item.URI == nil || item.Version == nil {
 		return errors.New("textDocument needs uri and version")
+	}
+	if len(decoded.ContentChanges) == 0 {
+		return fmt.Errorf("the change of %q carries no text", *item.URI)
 	}
 	var text *string
 	for _, change := range decoded.ContentChanges {
