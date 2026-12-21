@@ -248,3 +248,46 @@ func TestRenameIsDeterministic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, one, three)
 }
+
+// A global is read through the _ENV in scope, which no name in the source
+// shows, so a local cannot become or stop being the environment.
+func TestRenameRejectsChangingTheEnvironment(t *testing.T) {
+	for _, testCase := range []struct{ marked, newName string }{
+		{"local e▮nv = {math = {pi = 0}}\nreturn math.pi", "_ENV"},
+		{"local _E▮NV = {math = {pi = 0}}\nreturn math.pi", "env"},
+		{"local function scoped(_ENV)\n  return math.pi, _E▮NV\nend\nreturn scoped", "environment"},
+	} {
+		view, offset := analyzeSource(t, exampleContext(t), testCase.marked)
+		edit, err := view.Rename(offset, RenameOptions{URI: "script:/a", NewName: testCase.newName})
+		require.ErrorIs(t, err, ErrRenameRejected, testCase.marked)
+		require.ErrorContains(t, err, "would change the environment globals are read from")
+		assert.Nil(t, edit)
+	}
+}
+
+// A rename never produces a document over the limit its own was analyzed
+// under, and never parses one to find out.
+func TestRenameRejectsADocumentOverTheSourceLimit(t *testing.T) {
+	source := "local x=1;return x"
+	analyze := func(limit int) *SemanticView {
+		snapshot, err := ParseSyntax([]byte(source), SyntaxOptions{MaxSourceBytes: limit})
+		require.NoError(t, err)
+		view, err := Analyze(snapshot, exampleContext(t), SemanticOptions{})
+		require.NoError(t, err)
+		return view
+	}
+	offset := strings.Index(source, "x")
+
+	edit, err := analyze(20).Rename(offset, RenameOptions{URI: "script:/a", NewName: "total"})
+	require.ErrorIs(t, err, ErrRenameRejected)
+	require.ErrorContains(t, err, "the renamed document would be 26 bytes, over the limit of 20 bytes")
+	assert.Nil(t, edit)
+
+	// Exactly at the limit still fits, and a shorter name always does.
+	edit, err = analyze(20).Rename(offset, RenameOptions{URI: "script:/a", NewName: "xy"})
+	require.NoError(t, err)
+	assert.Len(t, edit.Changes["script:/a"], 2)
+	edit, err = analyze(26).Rename(offset, RenameOptions{URI: "script:/a", NewName: "total"})
+	require.NoError(t, err)
+	assert.Len(t, edit.Changes["script:/a"], 2)
+}

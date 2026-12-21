@@ -67,6 +67,10 @@ func rejectRename(format string, arguments ...any) error {
 //     includes globals, host and sandbox members, symbols, fields and an
 //     implicit self,
 //   - NewName is not a single identifier or is a reserved word,
+//   - the old or the new name is _ENV, the name every global is read
+//     through, so the rename would change what the globals refer to,
+//   - the renamed document would be over the source byte limit the view
+//     was analyzed under,
 //   - the renamed document would bind any name differently, which is how
 //     capture shows: a reference of the renamed local would reach another
 //     declaration of the new name, or a reference of another name would
@@ -104,6 +108,12 @@ func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceE
 	if options.NewName == binding.name {
 		return nil, nil
 	}
+	if options.NewName == environmentName || binding.name == environmentName {
+		// A global is read through whatever _ENV is in scope, which no
+		// name in the source shows, so comparing the names cannot prove
+		// that the globals keep their meaning.
+		return nil, rejectRename("renaming %q to %q would change the environment globals are read from", binding.name, options.NewName)
+	}
 	if view.snapshot.depthLimitHit {
 		// Past the limit the parser reads the rest of a construct as loose
 		// statements, so names there are resolved in the wrong scope.
@@ -115,6 +125,11 @@ func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceE
 	}
 
 	occurrences := bindingOccurrences(binding)
+	limit := view.snapshot.options.MaxSourceBytes
+	renamedBytes := len(view.snapshot.source) + len(occurrences)*(len(options.NewName)-len(binding.name))
+	if renamedBytes > limit {
+		return nil, rejectRename("the renamed document would be %d bytes, over the limit of %d bytes", renamedBytes, limit)
+	}
 	if err := view.checkBindingsSurvive(occurrences, options.NewName); err != nil {
 		return nil, err
 	}
@@ -252,12 +267,7 @@ func (view *SemanticView) checkBindingsSurvive(occurrences []occurrence, newName
 	}
 	renamed.WriteString(snapshot.source[copied:])
 
-	// The limit applied when the view's own source was parsed, and a longer
-	// name must not turn a document at that limit into one over it here:
-	// whether the renamed text still fits is for the next analysis to say.
-	options := snapshot.options
-	options.MaxSourceBytes = max(options.MaxSourceBytes, renamed.Len())
-	after, err := ParseSyntax([]byte(renamed.String()), options)
+	after, err := ParseSyntax([]byte(renamed.String()), snapshot.options)
 	if err != nil {
 		return rejectRename("the renamed document cannot be analyzed: %v", err)
 	}
