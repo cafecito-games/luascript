@@ -177,6 +177,14 @@ func (table *Table) settled(field *tableField) bool {
 	return !table.dynamic && !table.escaped && !table.untrusted && len(field.definitions) == 1 && !field.conditional
 }
 
+// definedAt tests when the sole definition of a settled field takes effect.
+func (field *tableField) definedAt(function *Function, offset int) bool {
+	if field.definers[0] == function {
+		return offset >= field.effective[0]
+	}
+	return !field.early
+}
+
 // inference computes values. It walks every function body once per pass in
 // source order, reading and raising three kinds of summary that persist
 // across passes: the value each parameter receives from its callers, the
@@ -872,11 +880,7 @@ func (state *inference) readField(table *Table, name string, reader *Node) Value
 	// In the function that defines the field, a read ahead of the
 	// definition runs before it. Any other function is known to read the
 	// definition only while no call can reach it sooner.
-	if field.definers[0] == state.function {
-		if reader.span.Start < field.effective[0] {
-			return unknownValue
-		}
-	} else if field.early {
+	if !field.definedAt(state.function, reader.span.Start) {
 		return unknownValue
 	}
 	return field.values[0]

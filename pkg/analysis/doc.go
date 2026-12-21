@@ -249,12 +249,14 @@
 //
 // [SemanticView.Definition], [SemanticView.References],
 // [SemanticView.DocumentHighlights] and [SemanticView.Rename] follow one
-// local or upvalue: the declaration and the name expressions bound to it,
-// never a shadowing local of the same spelling, a field, a string or a
-// comment. References and highlights also follow a symbol read from a
-// symbol set when the cursor touches its identifier or the name in a plain
-// quoted key. [SemanticView.SymbolReferences] finds it by set and name
-// without a cursor. A symbol is identified by the set its receiver is
+// local or upvalue: the declaration and the name expressions bound to it.
+// Definition also follows a unique definition of a document table field or
+// method, including through stable aliases and plain quoted keys. Its range
+// covers the name alone, and unproven definitions return nil. References
+// and highlights also follow a symbol read from a symbol set when the
+// cursor touches its identifier or the name in a plain quoted key.
+// [SemanticView.SymbolReferences] finds it by set and name without a
+// cursor. A symbol is identified by the set its receiver is
 // declared as and the name as written, so the same label in another set is
 // a different symbol, and a label the context no longer declares is still
 // found. Its declaration belongs to the client, so it has no definition

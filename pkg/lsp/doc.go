@@ -211,7 +211,10 @@
 // located by the URI of the request.
 //
 // Definition, references, highlight and rename follow locals and upvalues
-// of the one document. A client that announces
+// of the one document. Definition also follows unique definitions of
+// document table fields and methods.
+//
+// A client that announces
 // textDocument.rename.prepareSupport gets renameProvider with prepareProvider
 // set to true. Other clients get the boolean renameProvider. The
 // textDocument/prepareRename request returns a {range, placeholder} pair for
