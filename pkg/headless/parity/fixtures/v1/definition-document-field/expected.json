@@ -1,0 +1,13 @@
+{
+  "uri": "luascript-fixture:/definition-document-field",
+  "range": {
+    "start": {
+      "line": 0,
+      "character": 16
+    },
+    "end": {
+      "line": 0,
+      "character": 21
+    }
+  }
+}

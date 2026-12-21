@@ -164,6 +164,10 @@ that declares the label `pelt` in all four symbol sets.
 | `document-symbols-unnamed-method` | document-symbols | `function npc:` without its method name is not a function named `npc`: `[]` |
 | `definition-shadowed-local` | definition | The inner of two locals of one spelling, without its `<const>` attribute |
 | `definition-upvalue` | definition | A local read from a nested function |
+| `definition-document-method` | definition | A colon call jumps to the method name on the declaration |
+| `definition-document-field` | definition | A dot read jumps to the constructor field name |
+| `definition-document-field-alias` | definition | A quoted key read through an alias jumps to the assignment name after emoji and CRLF |
+| `definition-ambiguous-field-null` | definition | A constructor field and a second write through an alias return `null` |
 | `definition-host-global-null` | definition | The client owns host declarations: `null` |
 | `definition-declared-global-null` | definition | A name read under `global x` is the global, not the outer local of that spelling: `null` |
 | `references-outer-local` | references | The outer local only, not the parameter, the inner local, the field, the string or the comment of the same spelling |

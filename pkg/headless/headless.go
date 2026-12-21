@@ -366,7 +366,7 @@ var queries = []Query{
 	},
 	{
 		Name:    "definition",
-		Summary: "Print the location that declares the local at a byte offset, or null.",
+		Summary: "Print the definition of the local or document table member at a byte offset, or null.",
 		Method:  "textDocument/definition",
 		Cursor:  true,
 		URI:     true,

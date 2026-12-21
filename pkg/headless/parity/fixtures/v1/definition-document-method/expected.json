@@ -1,0 +1,13 @@
+{
+  "uri": "luascript-fixture:/definition-document-method",
+  "range": {
+    "start": {
+      "line": 1,
+      "character": 11
+    },
+    "end": {
+      "line": 1,
+      "character": 18
+    }
+  }
+}

@@ -811,10 +811,13 @@ uses, err := view.SymbolReferences(uri, "items", "pelt")
   source nests them. An entry function says so in its `detail`, such as
   `entry on_notice (ctx)`. Incomplete source keeps the functions the parser
   recovered.
-- **Definition, references, and highlights** follow one local or upvalue: its
-  declaration and the names bound to it, not a shadowing local, a field, a
-  string, or a comment with the same spelling. Results are in source order. The
-  definition of a host declaration is `null`, because the client owns it.
+- **Definition** jumps to the declaring name of a local or upvalue, or to
+  a unique definition of a table field or method in the same document. It
+  follows stable aliases and plain quoted keys in constructors and assignments.
+  Returned ranges cover the name alone. Unproven definitions, including
+  conflicting writes, escaped tables, and host declarations, return `null`.
+- **References and highlights** follow the declaration and uses of one local or
+  upvalue in source order. They distinguish bindings that share a spelling.
 - **Prepare rename** returns the UTF-16 range and current spelling
   (`placeholder`) of the eligible local or upvalue at the cursor. It returns
   `null` for an ineligible target and an error for an invalid byte offset.

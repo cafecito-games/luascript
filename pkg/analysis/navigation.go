@@ -207,15 +207,14 @@ func (view *SemanticView) occurrencesAt(offset int) []occurrence {
 	return nil
 }
 
-// Definition returns where the local or upvalue at a cursor is declared:
-// the declaring name of a local, a parameter, a loop variable or a local
-// function. The cursor touches an identifier as it does for Hover.
+// Definition returns the declaring name of a local or upvalue, or the name
+// of the unique definition that reaches a document table field or method.
+// The cursor can touch an identifier or either edge of the name in a plain
+// quoted key. The returned range covers the name alone.
 //
-// It returns nil, which encodes as null, for anything the document does
-// not declare as a local: a global, a host or sandbox member, a symbol,
-// whose declaration the client owns, a field, an implicit self, a keyword,
-// a literal or a comment. uri is the URI the location names the document
-// by.
+// It returns nil, which encodes as null, when the document cannot prove a
+// definition. This includes host declarations and fields of escaped tables.
+// uri is the URI the location names the document by.
 //
 // It fails for an offset outside the source or inside a UTF-8 sequence. The
 // result depends only on the view and the arguments.
@@ -223,15 +222,61 @@ func (view *SemanticView) Definition(offset int, uri string) (*Location, error) 
 	if err := view.checkCursor(offset); err != nil {
 		return nil, err
 	}
-	name, found := view.identifierAt(offset)
+	name, found := view.nameAt(offset, true)
 	if !found {
 		return nil, nil
 	}
-	binding := view.bindingOfName(name)
-	if binding == nil || binding.declaration == nil {
-		return nil, nil
+	if binding := view.bindingOfName(name); binding != nil && binding.declaration != nil {
+		return &Location{URI: uri, Range: view.rangeOf(identifierSpan(binding.declaration))}, nil
 	}
-	return &Location{URI: uri, Range: view.rangeOf(identifierSpan(binding.declaration))}, nil
+	if span, ok := view.fieldDefinitionSpan(name, offset); ok {
+		return &Location{URI: uri, Range: view.rangeOf(span)}, nil
+	}
+	return nil, nil
+}
+
+func (view *SemanticView) fieldDefinitionSpan(name *Node, offset int) (Span, bool) {
+	access := name.parent
+	record, ok := view.accesses[access]
+	if !ok || record.nameNode != name || record.receiver.kind != ValueTable {
+		return Span{}, false
+	}
+	span := fieldNameSpan(name)
+	if offset < span.Start || offset > span.End {
+		return Span{}, false
+	}
+
+	table := record.receiver.table
+	field := table.fields[record.name]
+	if field == nil || !table.settled(field) {
+		return Span{}, false
+	}
+	definition := field.definitions[0]
+	target := definitionNameNode(definition)
+	if target == nil {
+		target = presentChild(definition, RoleKey)
+		if target == nil {
+			return Span{}, false
+		}
+		if _, ok := stringKeyName(target); !ok {
+			return Span{}, false
+		}
+	}
+
+	// For a read, the definition must already have taken effect. A write
+	// can identify its own name as soon as the cursor touches it.
+	if target != name && !field.definedAt(view.scopeAt(access.span.Start).function, access.span.Start) {
+		return Span{}, false
+	}
+	return fieldNameSpan(target), true
+}
+
+// fieldNameSpan covers the name alone, excluding a plain key's quotes.
+func fieldNameSpan(name *Node) Span {
+	if name.kind == NodeName {
+		return identifierSpan(name)
+	}
+	return Span{Start: name.span.Start + 1, End: name.span.End - 1}
 }
 
 // References returns every place the document uses the local, upvalue or

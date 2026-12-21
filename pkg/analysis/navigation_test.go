@@ -96,7 +96,6 @@ func TestDefinitionIsNullForWhatTheDocumentDoesNotDeclare(t *testing.T) {
 		"a builtin":        optionHook("return ma▮th.pi"),
 		"a script global":  "counter = 1\nreturn cou▮nter",
 		"an unknown name":  "return mys▮tery",
-		"a table field":    "local npc = { size = 1 }\nreturn npc.si▮ze",
 		"an implicit self": "local npc = {}\nfunction npc:tick() return se▮lf end",
 		"a keyword":        "ret▮urn 1",
 		"a string":         "local count = 1\nreturn \"cou▮nt\"",
@@ -110,6 +109,93 @@ func TestDefinitionIsNullForWhatTheDocumentDoesNotDeclare(t *testing.T) {
 		encoded, err := json.Marshal(location)
 		require.NoError(t, err)
 		assert.Equal(t, "null", string(encoded), name)
+	}
+}
+
+func TestDefinitionFindsUniqueDocumentFieldsAndMethods(t *testing.T) {
+	for _, example := range []struct {
+		name, source, expected string
+	}{
+		{"colon declaration", "local t = {}\nfunction t:restock() end\nt:re▮stock()", "1:11-18 restock"},
+		{"dot declaration", "local t = {}\nfunction t.restock() end\nt.restock▮()", "1:11-18 restock"},
+		{"constructor field", "local t = { size = 1 }\nreturn t.▮size", "0:12-16 size"},
+		{"assignment with unknown value", "local t = {}\nt.size = mystery\nreturn t.si▮ze", "1:2-6 size"},
+		{"assignment at its defining name", "local t = {}\nt.si▮ze = 1", "1:2-6 size"},
+		{"quoted constructor key", "local t = { ['stock level'] = 1 }\nreturn t[\"stock level▮\"]", "0:14-25 stock level"},
+		{"quoted assignment after emoji and CRLF", "local t = {}\r\nlocal tag = \"📦\"; t['stock📦'] = 1\r\nreturn t[\"▮stock📦\"]", "1:21-28 stock📦"},
+		{"stable alias", "local t = { size = 1 }\nlocal alias = t\nreturn alias.si▮ze", "0:12-16 size"},
+		{"write through an alias", "local t = {}\nlocal alias = t\nalias.size = 1\nreturn t['si▮ze']", "2:6-10 size"},
+		{"shadowed receiver", "local t = { size = 1 }\ndo\n  local t = {size = 2}\n  return t.si▮ze\nend", "2:13-17 size"},
+		{"nested receiver", "local t = { nested = { size = 1 } }\nreturn t.nested.si▮ze", "0:23-27 size"},
+		{"conditional read", "local t = {}; t.size = 1\nif ready then return t.si▮ze end", "0:16-20 size"},
+		{"read inside a later-called closure", "local t = {}\nlocal function get() return t.si▮ze end\nt.size = 1\nreturn get()", "2:2-6 size"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			view, offset := analyzeSource(t, mustDefaultContext(t), example.source)
+			location, err := view.Definition(offset, scriptURI)
+			require.NoError(t, err)
+			require.NotNil(t, location)
+			assert.Equal(t, []string{example.expected}, locationTexts(t, view, []Location{*location}))
+		})
+	}
+}
+
+func TestDefinitionIsNullForUnprovenDocumentFields(t *testing.T) {
+	for name, marked := range map[string]string{
+		"ordinary string":          `local t = { size = 1 }; return "t.si▮ze"`,
+		"comment":                  "local t = { size = 1 }; return 1 -- t.si▮ze",
+		"unresolved receiver":      "local t = mystery; return t.si▮ze",
+		"missing field":            "local t = {}; return t.si▮ze",
+		"unrelated field":          "local t = { size = 1 }; local u = {}; return u.si▮ze",
+		"conditional assignment":   "local t = {}; if ready then t.size = 1 end; return t.si▮ze",
+		"conflicting assignment":   "local t = { size = 1 }; t['size'] = 2; return t.si▮ze",
+		"computed assignment":      "local t = { size = 1 }; t[key] = 2; return t.si▮ze",
+		"passed to unknown code":   "local t = { size = 1 }; local alias = t; mystery(alias); return t.si▮ze",
+		"stored globally":          "local t = { size = 1 }; global_table = t; return t.si▮ze",
+		"computed read":            "local t = { size = 1 }; return t['si▮' .. 'ze']",
+		"escaped key":              `local t = { size = 1 }; return t["si▮\x7ae"]`,
+		"long string key":          "local t = { size = 1 }; return t[ [[si▮ze]] ]",
+		"read before assignment":   "local t = {}; local size = t.si▮ze; t.size = 1; return size",
+		"read in an early closure": "local t = {}; local function get() return t.si▮ze end; get(); t.size = 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			view, offset := analyzeSource(t, mustDefaultContext(t), marked)
+			location, err := view.Definition(offset, scriptURI)
+			require.NoError(t, err)
+			assert.Nil(t, location)
+		})
+	}
+}
+
+func TestDefinitionOfQuotedFieldUsesTheNameEdges(t *testing.T) {
+	const source = "local t = { size = 1 }\nreturn t [ 'size' ]"
+	view, _ := analyzeSource(t, mustDefaultContext(t), source)
+	key := strings.Index(source, "'size'")
+	for _, offset := range []int{key - 2, key, key + 6, key + 7} {
+		location, err := view.Definition(offset, scriptURI)
+		require.NoError(t, err)
+		assert.Nil(t, location, "offset %d", offset)
+	}
+
+	object := strings.Index(source, "return t") + len("return ")
+	location, err := view.Definition(object, scriptURI)
+	require.NoError(t, err)
+	require.NotNil(t, location)
+	assert.Equal(t, []string{"0:6-7 t"}, locationTexts(t, view, []Location{*location}))
+}
+
+func TestDefinitionIsNullForAnUntrustedDocumentTable(t *testing.T) {
+	context := mustDefaultContext(t)
+	const source = "local t = { size = 1 }; return t.size"
+	for _, options := range []SemanticOptions{{MaxPasses: 1}, {MaxSteps: 1}} {
+		snapshot, err := ParseSyntax([]byte(source), SyntaxOptions{})
+		require.NoError(t, err)
+		view, err := Analyze(snapshot, context, options)
+		require.NoError(t, err)
+		require.NotEmpty(t, view.Limits())
+		location, err := view.Definition(strings.LastIndex(source, "size"), scriptURI)
+		require.NoError(t, err)
+		assert.Nil(t, location)
 	}
 }
 
