@@ -131,22 +131,22 @@ return [[running]]`)
 
 func TestLiteralMismatchReportsTheExpectedSetAtEachUse(t *testing.T) {
 	context := literalContext(t, UnionType(LiteralType("hold"), LiteralType("go")))
-	source := tick(`local wrong = "su\099ess"
-order("sucess")
+	source := tick(`local wrong = "su\099cesz"
+order("succesz")
 order(wrong)
 if 'hld' ~= s then return wrong end
-return "sucess"`)
+return "succesz"`)
 	diagnostics := diagnose(t, context, source)
 	require.Len(t, diagnostics, 5)
 	for i, tc := range []struct {
 		code                         DiagnosticCode
 		underlined, expected, actual string
 	}{
-		{CodeArgumentType, `"sucess"`, `union("hold", "go")`, `"sucess"`},
-		{CodeArgumentType, "wrong", `union("hold", "go")`, `"sucess"`},
+		{CodeArgumentType, `"succesz"`, `union("hold", "go")`, `"succesz"`},
+		{CodeArgumentType, "wrong", `union("hold", "go")`, `"succesz"`},
 		{CodeComparisonType, `'hld'`, `union("hold", "go")`, `"hld"`},
-		{CodeReturnType, "wrong", `union("success", "failure", "running")`, `"sucess"`},
-		{CodeReturnType, `"sucess"`, `union("success", "failure", "running")`, `"sucess"`},
+		{CodeReturnType, "wrong", `union("success", "failure", "running")`, `"succesz"`},
+		{CodeReturnType, `"succesz"`, `union("success", "failure", "running")`, `"succesz"`},
 	} {
 		got := diagnostics[i]
 		assert.Equal(t, tc.code, got.Code)
@@ -265,7 +265,7 @@ func TestLiteralFixesAreUniqueQuotedAndConfinedToTheSourceToken(t *testing.T) {
 		require.Len(t, actions, 1, tc.before)
 		assert.Equal(t, strings.Replace(source, tc.before, tc.after, 1), requireFixed(t, context, source, actions[0]))
 	}
-	for _, body := range []string{`order("thunk") return ready`, `local a = "sucess" return a`} {
+	for _, body := range []string{`order("thunk") return ready`, `local a = "succesz" return a`} {
 		actions, diagnostics := actionsFor(t, context, tick(body))
 		require.Len(t, diagnostics, 1)
 		assert.Empty(t, actions)
