@@ -10,7 +10,8 @@
 // encoded as they are: a completion, hover or signature help response is
 // byte for byte the JSON encoding of what the matching SemanticView query
 // returns for the same text, context and negotiated options, and each
-// published diagnostic is the encoding of an analysis.Diagnostic.
+// published diagnostic is the encoding of an analysis.Diagnostic. A host
+// extends those answers with the contributors it registers, described below.
 //
 // # Offline by construction
 //
@@ -32,7 +33,8 @@
 // in capabilities.experimental.luascript an [ExperimentalCapabilities]: the
 // build's commit and the profile and context schema versions the server
 // reads. It advertises UTF-16 positions, full text synchronization,
-// completion, hover and signature help.
+// completion, hover and signature help, and code actions when a contributor
+// offers them.
 //
 // A profile is fixed for the server. When the host could not obtain one it
 // passes [Options.ProfileError] instead, and initialize fails with
@@ -125,6 +127,41 @@
 // on. A message that is not valid JSON-RPC is answered as the specification
 // defines, and input that cannot be framed ends the session with an error
 // wrapping [ErrMalformedFrame].
+//
+// # Contributors
+//
+// A host adds its own analysis by registering a [Contributor] in
+// [Options.Contributors]: callbacks for diagnostics, completion, hover and
+// code actions, each optional. A callback receives a context and the
+// immutable [Document] it is asked about, whose View gives the public
+// syntax, type, range and context views of package analysis.
+//
+// Contributions are additive. The server computes its own result first and
+// then calls the contributors in registration order. Their diagnostics
+// merge with the built-in ones in the one order analysis.MergeDiagnostics
+// defines; their completion items, hover text and code actions follow the
+// built-in ones in registration order. A server without contributors
+// answers exactly as described above, and one without a CodeActions
+// callback neither advertises codeActionProvider nor answers
+// textDocument/codeAction.
+//
+// What a contributor returns is validated before any of it is sent: ranges
+// must lie inside the document, a diagnostic code must be "<name>.<code>"
+// under the contributor's name, and the combined result is subject to
+// [Limits] like a built-in one. An invalid value, an error and a panic fail
+// only the work at hand: the request is answered with [CodeInternalError],
+// or the diagnostic pass publishes nothing and is reported with a
+// window/showMessage error, so no partial result is ever shown. Text over
+// the active source limit is not analyzed, and no contributor is asked
+// about it.
+//
+// Contributors run in the server's process and are trusted. Cancellation is
+// cooperative: the context of a request ends when the client cancels it,
+// the context of a diagnostic pass ends when its document changes or
+// closes, and both end with the session. A callback is expected to return
+// promptly then, because the server cannot interrupt it and its worker
+// stays occupied until it does. Contributors are bound by the offline rules
+// above. [Contributor] states the contract in full.
 //
 // # Protocol notes
 //
