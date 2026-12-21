@@ -1,0 +1,356 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "byte",
+      "labelDetails": {
+        "detail": "(s, i, j)"
+      },
+      "kind": 3,
+      "detail": "function string.byte(s, i, j)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the internal numeric codes of the characters `s[i]`, `s[i+1]`, ..., `s[j]`."
+      },
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "byte"
+      }
+    },
+    {
+      "label": "char",
+      "labelDetails": {
+        "detail": "(...)"
+      },
+      "kind": 3,
+      "detail": "function string.char(...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Receives zero or more integers and returns a string with length equal to the number of arguments, in which each character has the internal numeric code equal to its corresponding argument."
+      },
+      "sortText": "00001",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "char"
+      }
+    },
+    {
+      "label": "find",
+      "labelDetails": {
+        "detail": "(s, pattern, init, plain)"
+      },
+      "kind": 3,
+      "detail": "function string.find(s, pattern, init, plain)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Looks for the first match of `pattern` in the string `s`."
+      },
+      "sortText": "00002",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "find"
+      }
+    },
+    {
+      "label": "format",
+      "labelDetails": {
+        "detail": "(s, ...)"
+      },
+      "kind": 3,
+      "detail": "function string.format(s, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns a formatted version of its variable number of arguments following the description given in its first argument (`%p` is unsupported in the sandbox)."
+      },
+      "sortText": "00003",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "format"
+      }
+    },
+    {
+      "label": "gmatch",
+      "labelDetails": {
+        "detail": "(s, pattern, init)"
+      },
+      "kind": 3,
+      "detail": "function string.gmatch(s, pattern, init)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns an iterator function that, each time it is called, returns the next captures from `pattern` over the string `s`."
+      },
+      "sortText": "00004",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "gmatch"
+      }
+    },
+    {
+      "label": "gsub",
+      "labelDetails": {
+        "detail": "(s, pattern, repl, n)"
+      },
+      "kind": 3,
+      "detail": "function string.gsub(s, pattern, repl, n)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns a copy of `s` in which all (or the first `n`, if given) occurrences of the `pattern` have been replaced by a replacement string specified by `repl`."
+      },
+      "sortText": "00005",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "gsub"
+      }
+    },
+    {
+      "label": "len",
+      "labelDetails": {
+        "detail": "(s)"
+      },
+      "kind": 3,
+      "detail": "function string.len(s)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Receives a string and returns its length in bytes."
+      },
+      "sortText": "00006",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "len"
+      }
+    },
+    {
+      "label": "lower",
+      "labelDetails": {
+        "detail": "(s)"
+      },
+      "kind": 3,
+      "detail": "function string.lower(s)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Receives a string and returns a copy of this string with all uppercase letters changed to lowercase."
+      },
+      "sortText": "00007",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "lower"
+      }
+    },
+    {
+      "label": "match",
+      "labelDetails": {
+        "detail": "(s, pattern, init)"
+      },
+      "kind": 3,
+      "detail": "function string.match(s, pattern, init)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Looks for the first match of `pattern` in the string `s`."
+      },
+      "sortText": "00008",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "match"
+      }
+    },
+    {
+      "label": "rep",
+      "labelDetails": {
+        "detail": "(s, n, sep)"
+      },
+      "kind": 3,
+      "detail": "function string.rep(s, n, sep)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns a string that is the concatenation of `n` copies of the string `s` separated by the string `sep`."
+      },
+      "sortText": "00009",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "rep"
+      }
+    },
+    {
+      "label": "reverse",
+      "labelDetails": {
+        "detail": "(s)"
+      },
+      "kind": 3,
+      "detail": "function string.reverse(s)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns a string that is the string `s` reversed."
+      },
+      "sortText": "00010",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "reverse"
+      }
+    },
+    {
+      "label": "sub",
+      "labelDetails": {
+        "detail": "(s, i, j)"
+      },
+      "kind": 3,
+      "detail": "function string.sub(s, i, j)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the substring of `s` that starts at `i` and continues until `j`."
+      },
+      "sortText": "00011",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "sub"
+      }
+    },
+    {
+      "label": "upper",
+      "labelDetails": {
+        "detail": "(s)"
+      },
+      "kind": 3,
+      "detail": "function string.upper(s)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Receives a string and returns a copy of this string with all lowercase letters changed to uppercase."
+      },
+      "sortText": "00012",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 14
+          },
+          "end": {
+            "line": 1,
+            "character": 14
+          }
+        },
+        "newText": "upper"
+      }
+    }
+  ]
+}

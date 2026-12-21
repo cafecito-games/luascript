@@ -1,0 +1,21 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 0,
+        "character": 7
+      },
+      "end": {
+        "line": 0,
+        "character": 21
+      }
+    },
+    "severity": 1,
+    "code": "unknown-global",
+    "source": "luascript",
+    "message": "unknown global \"undefined_name\"",
+    "data": {
+      "name": "undefined_name"
+    }
+  }
+]

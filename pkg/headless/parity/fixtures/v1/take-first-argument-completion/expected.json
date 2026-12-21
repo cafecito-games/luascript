@@ -1,0 +1,1237 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "items.pelt",
+      "labelDetails": {
+        "description": "Wolf Pelt"
+      },
+      "kind": 20,
+      "detail": "Wolf Pelt",
+      "documentation": {
+        "kind": "markdown",
+        "value": "A quest item."
+      },
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "items.pelt"
+      }
+    },
+    {
+      "label": "bag",
+      "labelDetails": {
+        "description": "Bag"
+      },
+      "kind": 6,
+      "detail": "local bag: Bag",
+      "sortText": "00001",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "bag"
+      }
+    },
+    {
+      "label": "option",
+      "labelDetails": {
+        "description": "symbol(\"options\")"
+      },
+      "kind": 6,
+      "detail": "parameter option: symbol(\"options\")",
+      "sortText": "00002",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "option"
+      }
+    },
+    {
+      "label": "ctx",
+      "labelDetails": {
+        "description": "Context"
+      },
+      "kind": 6,
+      "detail": "parameter ctx: Context",
+      "sortText": "00003",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "ctx"
+      }
+    },
+    {
+      "label": "npc",
+      "labelDetails": {
+        "description": "table"
+      },
+      "kind": 6,
+      "detail": "local npc: table",
+      "sortText": "00004",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "npc"
+      }
+    },
+    {
+      "label": "items",
+      "labelDetails": {
+        "description": "set(\"items\")"
+      },
+      "kind": 13,
+      "detail": "items: set(\"items\")",
+      "sortText": "00005",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "items"
+      }
+    },
+    {
+      "label": "options",
+      "labelDetails": {
+        "description": "set(\"options\")"
+      },
+      "kind": 13,
+      "detail": "options: set(\"options\")",
+      "sortText": "00006",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "options"
+      }
+    },
+    {
+      "label": "pages",
+      "labelDetails": {
+        "description": "set(\"pages\")"
+      },
+      "kind": 13,
+      "detail": "pages: set(\"pages\")",
+      "sortText": "00007",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "pages"
+      }
+    },
+    {
+      "label": "quests",
+      "labelDetails": {
+        "description": "set(\"quests\")"
+      },
+      "kind": 13,
+      "detail": "quests: set(\"quests\")",
+      "sortText": "00008",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "quests"
+      }
+    },
+    {
+      "label": "_G",
+      "kind": 9,
+      "detail": "_G = {}",
+      "documentation": {
+        "kind": "markdown",
+        "value": "A global variable (not a function) that holds the global environment."
+      },
+      "sortText": "00009",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "_G"
+      }
+    },
+    {
+      "label": "_VERSION",
+      "kind": 21,
+      "detail": "_VERSION = \"Lua 5.5\"",
+      "documentation": {
+        "kind": "markdown",
+        "value": "A global variable (not a function) that holds a string containing the running Lua version."
+      },
+      "sortText": "00010",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "_VERSION"
+      }
+    },
+    {
+      "label": "assert",
+      "labelDetails": {
+        "detail": "(v, message, ...)"
+      },
+      "kind": 3,
+      "detail": "function assert(v, message, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Raises an error if the value of its argument `v` is false (i.e., `nil` or `false`); otherwise, returns all its arguments."
+      },
+      "sortText": "00011",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "assert"
+      }
+    },
+    {
+      "label": "error",
+      "labelDetails": {
+        "detail": "(message, level)"
+      },
+      "kind": 3,
+      "detail": "function error(message, level)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Raises an error with `message` as the error object. This function never returns."
+      },
+      "sortText": "00012",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "error"
+      }
+    },
+    {
+      "label": "getmetatable",
+      "labelDetails": {
+        "detail": "(object)"
+      },
+      "kind": 3,
+      "detail": "function getmetatable(object)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the metatable of `object`, or `nil` if it has no metatable. If the metatable has a `__metatable` field, returns that value."
+      },
+      "sortText": "00013",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "getmetatable"
+      }
+    },
+    {
+      "label": "ipairs",
+      "labelDetails": {
+        "detail": "(t)"
+      },
+      "kind": 3,
+      "detail": "function ipairs(t)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns three values (an iterator function, the table `t`, and `0`) to iterate over integer keys `1, 2, ...` until the first absent index."
+      },
+      "sortText": "00014",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "ipairs"
+      }
+    },
+    {
+      "label": "math",
+      "kind": 9,
+      "detail": "math",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sandboxed, deterministic Lua 5.5 math library."
+      },
+      "sortText": "00015",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "math"
+      }
+    },
+    {
+      "label": "next",
+      "labelDetails": {
+        "detail": "(table, index)"
+      },
+      "kind": 3,
+      "detail": "function next(table, index)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Allows a program to traverse all fields of a table, returning the next index and its associated value."
+      },
+      "sortText": "00016",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "next"
+      }
+    },
+    {
+      "label": "pairs",
+      "labelDetails": {
+        "detail": "(t)"
+      },
+      "kind": 3,
+      "detail": "function pairs(t)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns up to four values (an iterator function, the state `t`, `nil`, and an optional closing value) to iterate over all key-value pairs of `t`, honoring the `__pairs` metamethod if present."
+      },
+      "sortText": "00017",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "pairs"
+      }
+    },
+    {
+      "label": "pcall",
+      "labelDetails": {
+        "detail": "(f, ...)"
+      },
+      "kind": 3,
+      "detail": "function pcall(f, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Calls function `f` with the given arguments in protected mode, catching any runtime error."
+      },
+      "sortText": "00018",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "pcall"
+      }
+    },
+    {
+      "label": "rawequal",
+      "labelDetails": {
+        "detail": "(v1, v2)"
+      },
+      "kind": 3,
+      "detail": "function rawequal(v1, v2)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Checks whether `v1` is equal to `v2`, without invoking the `__eq` metamethod."
+      },
+      "sortText": "00019",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "rawequal"
+      }
+    },
+    {
+      "label": "rawget",
+      "labelDetails": {
+        "detail": "(table, index)"
+      },
+      "kind": 3,
+      "detail": "function rawget(table, index)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Gets the real value of `table[index]`, without invoking the `__index` metamethod."
+      },
+      "sortText": "00020",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "rawget"
+      }
+    },
+    {
+      "label": "rawlen",
+      "labelDetails": {
+        "detail": "(v)"
+      },
+      "kind": 3,
+      "detail": "function rawlen(v)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the length of the object `v` (a table or a string), without invoking the `__len` metamethod."
+      },
+      "sortText": "00021",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "rawlen"
+      }
+    },
+    {
+      "label": "rawset",
+      "labelDetails": {
+        "detail": "(table, index, value)"
+      },
+      "kind": 3,
+      "detail": "function rawset(table, index, value)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sets the real value of `table[index]` to `value`, without invoking the `__newindex` metamethod."
+      },
+      "sortText": "00022",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "rawset"
+      }
+    },
+    {
+      "label": "select",
+      "labelDetails": {
+        "detail": "(index, ...)"
+      },
+      "kind": 3,
+      "detail": "function select(index, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "If `index` is a number, returns all arguments after argument number `index`; if `\"#\"`, returns the total number of extra arguments."
+      },
+      "sortText": "00023",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "select"
+      }
+    },
+    {
+      "label": "setmetatable",
+      "labelDetails": {
+        "detail": "(table, metatable)"
+      },
+      "kind": 3,
+      "detail": "function setmetatable(table, metatable)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sets the metatable for the given table. Raises an error if the original metatable has a `__metatable` field."
+      },
+      "sortText": "00024",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "setmetatable"
+      }
+    },
+    {
+      "label": "string",
+      "kind": 9,
+      "detail": "string",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sandboxed Lua 5.5 string library (excludes dump, pack, packsize, and unpack)."
+      },
+      "sortText": "00025",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "string"
+      }
+    },
+    {
+      "label": "table",
+      "kind": 9,
+      "detail": "table",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sandboxed Lua 5.5 table library."
+      },
+      "sortText": "00026",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "table"
+      }
+    },
+    {
+      "label": "tonumber",
+      "labelDetails": {
+        "detail": "(e, base)"
+      },
+      "kind": 3,
+      "detail": "function tonumber(e, base)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Tries to convert its argument `e` to a number, optionally interpreting a string in the given `base` (2..36)."
+      },
+      "sortText": "00027",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "tonumber"
+      }
+    },
+    {
+      "label": "tostring",
+      "labelDetails": {
+        "detail": "(v)"
+      },
+      "kind": 3,
+      "detail": "function tostring(v)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Receives a value of any type and converts it to a string in a deterministic human-readable format."
+      },
+      "sortText": "00028",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "tostring"
+      }
+    },
+    {
+      "label": "type",
+      "labelDetails": {
+        "detail": "(v)"
+      },
+      "kind": 3,
+      "detail": "function type(v)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Returns the type of its only argument, coded as a string."
+      },
+      "sortText": "00029",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "type"
+      }
+    },
+    {
+      "label": "utf8",
+      "kind": 9,
+      "detail": "utf8",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Sandboxed Lua 5.5 UTF-8 library."
+      },
+      "sortText": "00030",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "utf8"
+      }
+    },
+    {
+      "label": "xpcall",
+      "labelDetails": {
+        "detail": "(f, msgh, ...)"
+      },
+      "kind": 3,
+      "detail": "function xpcall(f, msgh, ...)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Calls function `f` in protected mode with a message handler `msgh` invoked on error."
+      },
+      "sortText": "00031",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "xpcall"
+      }
+    },
+    {
+      "label": "and",
+      "kind": 14,
+      "sortText": "00032",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "and"
+      }
+    },
+    {
+      "label": "break",
+      "kind": 14,
+      "sortText": "00033",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "break"
+      }
+    },
+    {
+      "label": "do",
+      "kind": 14,
+      "sortText": "00034",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "do"
+      }
+    },
+    {
+      "label": "else",
+      "kind": 14,
+      "sortText": "00035",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "else"
+      }
+    },
+    {
+      "label": "elseif",
+      "kind": 14,
+      "sortText": "00036",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "elseif"
+      }
+    },
+    {
+      "label": "end",
+      "kind": 14,
+      "sortText": "00037",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "end"
+      }
+    },
+    {
+      "label": "false",
+      "kind": 14,
+      "sortText": "00038",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "false"
+      }
+    },
+    {
+      "label": "for",
+      "kind": 14,
+      "sortText": "00039",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "for"
+      }
+    },
+    {
+      "label": "function",
+      "kind": 14,
+      "sortText": "00040",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "function"
+      }
+    },
+    {
+      "label": "goto",
+      "kind": 14,
+      "sortText": "00041",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "goto"
+      }
+    },
+    {
+      "label": "if",
+      "kind": 14,
+      "sortText": "00042",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "if"
+      }
+    },
+    {
+      "label": "in",
+      "kind": 14,
+      "sortText": "00043",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "in"
+      }
+    },
+    {
+      "label": "local",
+      "kind": 14,
+      "sortText": "00044",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "local"
+      }
+    },
+    {
+      "label": "nil",
+      "kind": 14,
+      "sortText": "00045",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "nil"
+      }
+    },
+    {
+      "label": "not",
+      "kind": 14,
+      "sortText": "00046",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "not"
+      }
+    },
+    {
+      "label": "or",
+      "kind": 14,
+      "sortText": "00047",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "or"
+      }
+    },
+    {
+      "label": "repeat",
+      "kind": 14,
+      "sortText": "00048",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "repeat"
+      }
+    },
+    {
+      "label": "return",
+      "kind": 14,
+      "sortText": "00049",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "return"
+      }
+    },
+    {
+      "label": "then",
+      "kind": 14,
+      "sortText": "00050",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "then"
+      }
+    },
+    {
+      "label": "true",
+      "kind": 14,
+      "sortText": "00051",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "true"
+      }
+    },
+    {
+      "label": "until",
+      "kind": 14,
+      "sortText": "00052",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "until"
+      }
+    },
+    {
+      "label": "while",
+      "kind": 14,
+      "sortText": "00053",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 11
+          },
+          "end": {
+            "line": 3,
+            "character": 11
+          }
+        },
+        "newText": "while"
+      }
+    }
+  ]
+}

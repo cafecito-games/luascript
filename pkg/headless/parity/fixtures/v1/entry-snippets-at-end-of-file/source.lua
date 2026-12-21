@@ -1,0 +1,2 @@
+local npc = {}
+function npc.▮

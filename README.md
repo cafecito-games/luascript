@@ -402,6 +402,8 @@ luascript describe --profile-schema > profile.v1.schema.json
 luascript describe --context-schema > document-context.v1.schema.json
 luascript describe --default-profile
 luascript lsp --profile profile.json
+luascript complete --json --profile profile.json --context context.json --offset 42 hook.lua
+luascript diagnose --json --profile profile.json --context context.json hook.lua
 luascript -version
 ```
 
@@ -423,7 +425,9 @@ values. `--profile-schema` and `--context-schema` print the JSON Schemas for
 version 1 [host profiles and document contexts](#host-profiles-and-document-contexts),
 and `--default-profile` prints the profile analysis uses when a host supplies
 none. The six `describe` output modes are mutually exclusive. `lsp` runs the
-[language server](#language-server) over stdin and stdout.
+[language server](#language-server) over stdin and stdout. `complete`, `hover`,
+`signature-help`, and `diagnose` are the [headless queries](#headless-queries),
+which print what the language server would answer for one source text.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -445,7 +449,9 @@ Quote inline source with the shell's usual quoting rules.
 | `--profile-schema` | `describe` | Emit the JSON Schema for version 1 host profiles |
 | `--context-schema` | `describe` | Emit the JSON Schema for version 1 document contexts |
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
-| `--profile <file>` | `lsp` | Host profile JSON for the session. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
+| `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
+| `--context <file>` | headless queries | Document context JSON, validated against the profile |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help` | Zero-based UTF-8 byte offset of the cursor in the source |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -834,6 +840,84 @@ built from the public packages alone.
 streams, `Start` for an in-memory session, and `Transcript` with `ReadMessages`
 for one-shot runs of a binary.
 
+## Headless queries
+
+The same queries run without a server, a URI, or an open document:
+
+```sh
+luascript complete --json --profile p.json --context c.json --offset 42 hook.lua
+luascript hover --json --profile p.json --context c.json --offset 42 hook.lua
+luascript signature-help --json --profile p.json --context c.json --offset 42 hook.lua
+luascript diagnose --json --profile p.json --context c.json hook.lua
+```
+
+Standard output is the raw result on one line and nothing else: the LSP
+`CompletionList`, `Hover`, or `SignatureHelp` (`null` when there is none), or the
+ordered diagnostics array (`[]` when there are none). It is byte for byte the
+`result` or `diagnostics` that `luascript lsp` sends a client that supports
+snippets, Markdown, and parameter label offsets and does not ask for related
+diagnostic information. JSON is the only output, so `--json` is optional.
+
+`--profile` and `--context` are optional and name files; without them the
+default profile and the empty context apply. The source is a path or `-` for
+stdin. `--offset` is a zero-based UTF-8 byte offset into the source as given,
+CRLF included, and the end of the source is a valid offset.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The query ran. Findings, `null`, and `[]` are all successful answers, and incomplete or invalid Lua is analyzed like any other text. |
+| 2 | Invalid input: usage, an offset outside the source or inside a UTF-8 sequence, a profile or context that does not validate, source that is not UTF-8, or source over 4 MiB. |
+| 1 | Operational failure, such as a file that cannot be read or a closed output. |
+
+On a failure stdout is empty and stderr holds one line. Source over the active
+source limit is not analyzed or truncated: `diagnose` prints its single
+`source-limit` diagnostic, and a query at an offset exits 2, where the language
+server answers `null` next to that published diagnostic. The server's transport
+limits on diagnostics per document and on result bytes do not apply here.
+
+In Go, `pkg/headless` is the same thing: `headless.Queries()` lists the
+queries, and `query.Answer(headless.Input{Source, Offset, Context})` returns the
+JSON. Each query only encodes the value `pkg/analysis` returns, and the command
+line derives its subcommands from that list.
+
+### Golden fixtures
+
+`pkg/headless/parity` publishes golden fixtures and replays them through the Go
+API, a command line, and a language server over stdio, comparing full JSON
+values with array order intact. A fixture is a directory:
+
+```text
+profile.json   host profile v1
+context.json   document context v1
+source.lua     UTF-8 source; a query at a cursor marks it with one ▮ (U+25AE)
+case.json      {"schema_version":1,"query":"complete","expected":"expected.json"}
+expected.json  the expected raw result
+```
+
+The marker is removed before analysis, and its place gives both the byte offset
+and the LSP position. The published fixtures live in
+[`pkg/headless/parity/fixtures/v1`](pkg/headless/parity/fixtures/v1/README.md),
+which lists them and the commands that reproduce each one, and they are embedded
+as `parity.Published()` so another module can replay them against its own
+binary:
+
+```go
+cases, err := parity.LoadAll(parity.Published(), parity.PublishedVersion)
+launch := parity.Binary("/path/to/luascript")
+for _, fixture := range cases {
+	err := parity.Verify(fixture, parity.Go(), parity.CommandLine(launch), parity.StdioServer(launch))
+}
+```
+
+`parity.LoadAll(os.DirFS(root), ".")` loads a host's own fixtures in the same
+layout.
+
+```sh
+go test -count=1 ./pkg/headless/parity                             # Go API and an in-process server
+go test -count=1 ./pkg/headless/parity -luascript /abs/path/binary # and that binary's subcommands and `lsp`
+go test -count=1 -run Fixtures ./cmd/luascript                     # all three, and a freshly built binary
+```
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
@@ -917,6 +1001,7 @@ examples/lspcontributor/ Host language server with a Go contributor
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 pkg/analysis/       Host profiles, document contexts, the sandbox catalog, syntax snapshots, and the semantic view for editor tooling
 pkg/lsp/            Language server over streams, and its test client in lsptest
+pkg/headless/       The editor queries without a server, and their golden fixtures and parity runner in parity
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
 internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)

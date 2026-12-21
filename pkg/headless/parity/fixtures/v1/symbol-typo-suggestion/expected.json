@@ -1,0 +1,23 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 28
+      },
+      "end": {
+        "line": 2,
+        "character": 33
+      }
+    },
+    "severity": 1,
+    "code": "unknown-symbol",
+    "source": "luascript",
+    "message": "\"pelte\" is not a symbol of set \"items\"; did you mean \"pelt\"?",
+    "data": {
+      "set": "items",
+      "name": "pelte",
+      "suggestion": "pelt"
+    }
+  }
+]

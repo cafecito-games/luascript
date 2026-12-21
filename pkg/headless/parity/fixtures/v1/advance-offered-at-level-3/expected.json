@@ -1,0 +1,28 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "advance",
+      "labelDetails": {
+        "detail": "()"
+      },
+      "kind": 2,
+      "detail": "Quest:advance() -\u003e ()",
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 7
+          },
+          "end": {
+            "line": 3,
+            "character": 7
+          }
+        },
+        "newText": "advance"
+      }
+    }
+  ]
+}

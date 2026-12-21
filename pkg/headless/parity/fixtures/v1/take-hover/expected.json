@@ -1,0 +1,16 @@
+{
+  "contents": {
+    "kind": "markdown",
+    "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+  },
+  "range": {
+    "start": {
+      "line": 2,
+      "character": 17
+    },
+    "end": {
+      "line": 2,
+      "character": 21
+    }
+  }
+}
