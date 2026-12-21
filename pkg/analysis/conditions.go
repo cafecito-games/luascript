@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // ScalarKind identifies the kind of value a Scalar holds.
@@ -242,4 +243,88 @@ func (validation *validator) when(gate When, parent string) error {
 		}
 	}
 	return nil
+}
+
+// FailedCondition is one predicate of a gate that the active conditions do
+// not satisfy, with the active value it was tested against. It is what a
+// diagnostic, a hover and a completion filter report about an unavailable
+// declaration.
+//
+// In JSON it is flat: {"condition":"level","min":3,"actual":2} or
+// {"condition":"kind","in":["npc"],"actual":"item"}. actual is omitted when
+// the document sets no value for the condition.
+type FailedCondition struct {
+	// Condition is the condition name the predicate tests.
+	Condition string `json:"condition"`
+	// In and Min are the predicate, exactly one of which is set.
+	In  []Scalar `json:"in,omitempty"`
+	Min *int64   `json:"min,omitempty"`
+	// Actual is the active value, or nil when the document sets none.
+	Actual *Scalar `json:"actual,omitempty"`
+}
+
+// Predicate returns a copy of the predicate that failed.
+func (failed FailedCondition) Predicate() Predicate {
+	predicate := Predicate{In: slices.Clone(failed.In)}
+	if failed.Min != nil {
+		minimum := *failed.Min
+		predicate.Min = &minimum
+	}
+	return predicate
+}
+
+// String describes the failure for a message, such as
+// `level is 2, requires at least 3`.
+func (failed FailedCondition) String() string {
+	actual := failed.Condition + " is not set"
+	if failed.Actual != nil {
+		actual = failed.Condition + " is " + failed.Actual.String()
+	}
+	if failed.Min != nil {
+		return actual + ", requires at least " + strconv.FormatInt(*failed.Min, 10)
+	}
+	if len(failed.In) == 1 {
+		return actual + ", requires " + failed.In[0].String()
+	}
+	required := make([]string, len(failed.In))
+	for index, member := range failed.In {
+		required[index] = member.String()
+	}
+	return actual + ", requires one of " + strings.Join(required, ", ")
+}
+
+// String renders the scalar as Lua source would write it: a quoted string,
+// true or false, or a decimal integer.
+func (scalar Scalar) String() string {
+	switch scalar.Kind {
+	case ScalarString:
+		return strconv.Quote(scalar.Text)
+	case ScalarBoolean:
+		return strconv.FormatBool(scalar.Boolean)
+	case ScalarInteger:
+		return strconv.FormatInt(scalar.Integer, 10)
+	default:
+		return "<invalid>"
+	}
+}
+
+// Failures returns, in sorted condition order, every predicate conditions do
+// not satisfy together with the active value. It is empty exactly when
+// Matches reports true, and lists the same conditions as Unmet.
+func (gate When) Failures(conditions map[string]Scalar) []FailedCondition {
+	var failures []FailedCondition
+	for _, key := range gate.Unmet(conditions) {
+		predicate := gate[key]
+		failed := FailedCondition{Condition: key, In: slices.Clone(predicate.In)}
+		if predicate.Min != nil {
+			minimum := *predicate.Min
+			failed.Min = &minimum
+		}
+		if active, present := conditions[key]; present {
+			active = active.normalized()
+			failed.Actual = &active
+		}
+		failures = append(failures, failed)
+	}
+	return failures
 }

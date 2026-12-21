@@ -48,16 +48,17 @@ func (span Span) Contains(offset int) bool {
 }
 
 // Position is a protocol position: a zero-based line and a zero-based count
-// of UTF-16 code units from the start of that line.
+// of UTF-16 code units from the start of that line. It encodes as the
+// protocol's {"line":0,"character":0}.
 type Position struct {
-	Line      int
-	Character int
+	Line      int `json:"line"`
+	Character int `json:"character"`
 }
 
 // Range is a half-open range between two protocol positions.
 type Range struct {
-	Start Position
-	End   Position
+	Start Position `json:"start"`
+	End   Position `json:"end"`
 }
 
 // ScannerPosition is a position as the compiler reports it: a one-based line

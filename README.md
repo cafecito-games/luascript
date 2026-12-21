@@ -631,6 +631,44 @@ never guessed: computed indices, union receivers, branches that disagree, and
 locals a closure assigns. Inference is bounded by `SemanticOptions`, and
 `view.Limits()` names any budget that ran out.
 
+### Diagnostics
+
+`analysis.Diagnose` runs the whole diagnostic pass of one document and returns
+the ordered findings together with the snapshot and view behind them.
+
+```go
+diagnosis, err := analysis.Diagnose(source, context, analysis.DiagnoseOptions{})
+for _, diagnostic := range diagnosis.Diagnostics {
+	// diagnostic.Range is zero-based lines and UTF-16 code units.
+	// json.Marshal(diagnostic) is an LSP diagnostic.
+}
+```
+
+Compile errors come from the real compiler under the profile's compile options.
+The other findings check the script against the host contract. Every diagnostic
+has source `luascript`, a stable code, and a data object for tooling:
+
+| Code | Reported for | Data |
+| --- | --- | --- |
+| `compile-error` | the compiler's first error | `line`, `column` when the compiler gave them |
+| `source-limit` | source over the byte limit, as the only diagnostic | `limit`, `actual` |
+| `unknown-global` | a name that is no local, host global, or builtin | `name`, `suggestion` |
+| `unknown-member` | a name a known receiver does not declare | `name`, `receiver`, `suggestion` |
+| `unknown-symbol` | a name that is no member of a symbol set | `set`, `name`, `suggestion` |
+| `unavailable` | a gated declaration whose `when` fails, or an excluded builtin | `name`, then `failed` or `excluded` and `exclusion` |
+| `argument-count`, `argument-type` | a call that does not fit a host signature | `expected`, `actual`, `callee`, plus `argument` and `parameter` |
+| `return-type` | an entry function that returns the wrong values or ends without returning | `entry`, `expected`, `actual`, `index` |
+| `chunk-shape` | a chunk that does not return its module, or an entry that is not a function | `expected`, `actual`, `entry` |
+| `missing-entry` | a required, available entry the module lacks | `entry` |
+| `analysis-limit` | an exhausted analysis budget | `limit`, `maximum` |
+
+Only proven findings are reported. An unknown value or unfinished syntax
+reports nothing, so `items.pelte` is one `unknown-symbol` suggesting `pelt` and
+the call it is passed to stays quiet. `analysis.MergeDiagnostics` defines the
+published order: by range, code, message, and data. `analysis.RankNames` is the
+typo ranking behind every suggestion, and `When.Failures` explains a failed
+gate.
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,

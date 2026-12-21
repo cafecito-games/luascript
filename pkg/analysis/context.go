@@ -263,6 +263,13 @@ func (validated *ValidatedContext) Available(gate When) bool {
 	return gate.Matches(validated.context.Conditions)
 }
 
+// FailedConditions returns the predicates of a gate that the active
+// conditions do not satisfy, in sorted condition order, each with the active
+// value. It is empty exactly when Available reports true.
+func (validated *ValidatedContext) FailedConditions(gate When) []FailedCondition {
+	return gate.Failures(validated.context.Conditions)
+}
+
 // SetMembers returns every member of a symbol set for this document: the
 // profile's constants followed by the document's symbols, each in declaration
 // order. It returns false when the profile declares no such set.
