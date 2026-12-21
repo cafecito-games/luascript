@@ -219,17 +219,13 @@ type protocolCommand struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
-type workspaceEdit struct {
-	Changes map[string][]analysis.TextEdit `json:"changes"`
-}
-
 type protocolCodeAction struct {
-	Title       string                `json:"title"`
-	Kind        CodeActionKind        `json:"kind,omitempty"`
-	Diagnostics []analysis.Diagnostic `json:"diagnostics,omitempty"`
-	IsPreferred bool                  `json:"isPreferred,omitempty"`
-	Edit        *workspaceEdit        `json:"edit,omitempty"`
-	Command     *protocolCommand      `json:"command,omitempty"`
+	Title       string                  `json:"title"`
+	Kind        CodeActionKind          `json:"kind,omitempty"`
+	Diagnostics []analysis.Diagnostic   `json:"diagnostics,omitempty"`
+	IsPreferred bool                    `json:"isPreferred,omitempty"`
+	Edit        *analysis.WorkspaceEdit `json:"edit,omitempty"`
+	Command     *protocolCommand        `json:"command,omitempty"`
 }
 
 // codeActions asks every provider in order and returns their validated
@@ -239,6 +235,7 @@ type protocolCodeAction struct {
 func (session *session) codeActions(ctx context.Context, request CodeActionRequest) ([]protocolCodeAction, error) {
 	server := session.server
 	sourceMap := request.Document.View.Syntax().SourceMap()
+	versionedEdits := session.clientSettings().versionedEdits
 	offered := []protocolCodeAction{}
 	for _, provider := range server.codeActionProviders {
 		// Each provider gets its own copies, so none sees what another did
@@ -264,7 +261,7 @@ func (session *session) codeActions(ctx context.Context, request CodeActionReque
 			return nil, err
 		}
 		for index, action := range actions {
-			encoded, err := encodeCodeAction(request.Document.URI, sourceMap, action)
+			encoded, err := encodeCodeAction(request.Document, sourceMap, versionedEdits, action)
 			if err != nil {
 				err = fmt.Errorf("action %d %w", index, err)
 				if provider.contributor != "" {
@@ -290,8 +287,8 @@ func wantsKind(only []CodeActionKind, kind CodeActionKind) bool {
 }
 
 // encodeCodeAction validates one action and returns its protocol form,
-// whose edit names only the document the action was requested for.
-func encodeCodeAction(uri string, sourceMap *analysis.SourceMap, action CodeAction) (protocolCodeAction, error) {
+// whose edit names the captured document and, if supported, its version.
+func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versionedEdits bool, action CodeAction) (protocolCodeAction, error) {
 	encoded := protocolCodeAction{Title: action.Title, Kind: action.Kind, IsPreferred: action.IsPreferred}
 	switch {
 	case action.Title == "":
@@ -327,7 +324,11 @@ func encodeCodeAction(uri string, sourceMap *analysis.SourceMap, action CodeActi
 				return encoded, errors.New("has edits that overlap")
 			}
 		}
-		encoded.Edit = &workspaceEdit{Changes: map[string][]analysis.TextEdit{uri: slices.Clone(action.Edits)}}
+		var version *int
+		if versionedEdits {
+			version = &document.Version
+		}
+		encoded.Edit = analysis.NewWorkspaceEdit(document.URI, slices.Clone(action.Edits), version)
 	}
 	if command := action.Command; command != nil {
 		if command.Title == "" || command.Command == "" {
