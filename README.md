@@ -669,6 +669,47 @@ published order: by range, code, message, and data. `analysis.RankNames` is the
 typo ranking behind every suggestion, and `When.Failures` explains a failed
 gate.
 
+### Completion, hover, and signature help
+
+A semantic view answers the three cursor queries. Each takes a zero-based UTF-8
+byte offset and the options a client negotiated, and returns a value whose JSON
+encoding is the LSP result. `view.Syntax().SourceMap().PositionToOffset`
+converts a protocol position.
+
+```go
+list, err := view.Completion(offset, analysis.CompletionOptions{
+	SnippetSupport:      true,
+	DocumentationFormat: analysis.MarkupMarkdown,
+})
+hover, err := view.Hover(offset, analysis.HoverOptions{ContentFormat: analysis.MarkupMarkdown})
+help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffsetSupport: true})
+```
+
+- **Completion** lists dot members after `.` and methods after `:`. Elsewhere it
+  lists the symbols the position expects first, such as `items.pelt` inside
+  `bag:take(`, then the bindings in scope from the nearest outward, host
+  globals, sandbox globals, and keywords. Each item replaces the whole
+  identifier under the cursor and carries `sortText`, `kind`, `labelDetails`,
+  and inline documentation. A declaration is left out when its `when` gate
+  fails, the profile excludes it, a local shadows it, or calling it there would
+  be a `forbidden-effect`. After `function npc.` it lists only the available
+  entries the module does not define yet, as a snippet with the name,
+  parameters, a body tab stop, and `end`, or as the same plain text without
+  `SnippetSupport`. `isIncomplete` is set when `MaxItems` cut the list or an
+  analysis budget ran out.
+- **Hover** returns Markdown or plain text with the typed signature, summary,
+  documentation, document detail, and failed conditions of the name under the
+  cursor, plus the range of that identifier. It is `nil`, which encodes as
+  `null`, when the name is unresolved.
+- **Signature help** selects the innermost call and the zero-based active
+  parameter. A colon call lists no `self`, a method called with a dot lists it
+  first, and commas in strings, comments, and nested expressions do not count.
+  It is `nil` outside a call the analysis can name.
+
+`analysis.EntryDefinitionSnippet` and `analysis.EntryFunctionSnippet` build the
+entry text on their own, and `view.MissingEntries()` lists the entries a script
+can still define.
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
