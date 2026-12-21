@@ -217,12 +217,16 @@ func (session *session) didOpen(params json.RawMessage) error {
 	if len(session.documents) >= session.limits.MaxOpenDocuments {
 		return fmt.Errorf("%q was not opened: %d documents are open, which is the limit", *item.URI, len(session.documents))
 	}
+	initial := session.server.documentContexts[*item.URI]
+	if initial == nil {
+		initial = session.defaultContext
+	}
 	session.generations++
 	opened := &document{
 		uri:        *item.URI,
 		generation: session.generations,
 		version:    *item.Version,
-		context:    session.defaultContext,
+		context:    initial,
 	}
 	session.documents[opened.uri] = opened
 	session.replaceSnapshot(opened, item.Text)

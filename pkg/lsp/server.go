@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/luascript"
@@ -37,6 +39,13 @@ type Options struct {
 	// rejected profile is never replaced by a broader one. It cannot be
 	// combined with Profile.
 	ProfileError error
+
+	// DocumentContexts supplies initial contexts by exact, opaque URI.
+	// NewServer validates and snapshots them against Profile. A matching
+	// didOpen uses this context in place of the client's default. A later
+	// setDocumentContext applies until close, and reopening starts from
+	// the host context again. An unmatched URI uses the session default.
+	DocumentContexts map[string]analysis.DocumentContext
 
 	// Contributors are the host's trusted extensions, in registration
 	// order: each adds diagnostics, completion items, hover text or code
@@ -193,13 +202,14 @@ func (limits Limits) withDefaults() (Limits, error) {
 // profile. It is immutable and safe for concurrent use: every Serve call is
 // an independent session that shares nothing with any other.
 type Server struct {
-	name         string
-	version      string
-	commit       string
-	profile      *analysis.ValidatedProfile
-	profileError error
-	apiDocument  virtualAPI
-	limits       Limits
+	name             string
+	version          string
+	commit           string
+	profile          *analysis.ValidatedProfile
+	profileError     error
+	documentContexts map[string]*analysis.ValidatedContext
+	apiDocument      virtualAPI
+	limits           Limits
 	// contributors are in registration order, which is the order they are
 	// called in and the order of what they add.
 	contributors        []Contributor
@@ -260,6 +270,22 @@ func newServer(options Options, features []feature) (*Server, error) {
 		server.profile, err = analysis.ValidateProfile(analysis.DefaultProfile())
 		if err != nil {
 			return nil, fmt.Errorf("lsp: the default profile is invalid: %w", err)
+		}
+	}
+	if len(options.DocumentContexts) != 0 {
+		if server.profileError != nil {
+			return nil, errors.New("lsp: Options.DocumentContexts requires a valid profile")
+		}
+		server.documentContexts = make(map[string]*analysis.ValidatedContext, len(options.DocumentContexts))
+		for _, uri := range slices.Sorted(maps.Keys(options.DocumentContexts)) {
+			if uri == "" || !utf8.ValidString(uri) || len(uri) > limits.MaxURIBytes || isAPIDocumentURI(uri) {
+				return nil, fmt.Errorf("lsp: invalid document context URI %q", uri)
+			}
+			initial, err := server.profile.ValidateContext(options.DocumentContexts[uri])
+			if err != nil {
+				return nil, fmt.Errorf("lsp: document context for %q: %w", uri, err)
+			}
+			server.documentContexts[uri] = initial
 		}
 	}
 	server.apiDocument.profile = server.profile
