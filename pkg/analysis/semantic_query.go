@@ -198,10 +198,9 @@ func (view *SemanticView) expectedReturn(statement *Node, index int) (Expectatio
 	if len(function.entries) == 0 {
 		return Expectation{}, false
 	}
-	entries := view.context.profile.profile.Chunk.Entries
 	var expected Type
-	for position, name := range function.entries {
-		declared := entries[name].Returns
+	for position, binding := range function.entries {
+		declared := binding.Entry.Returns
 		if index >= len(declared) {
 			return Expectation{}, false
 		}

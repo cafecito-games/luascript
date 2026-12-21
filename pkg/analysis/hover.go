@@ -76,7 +76,7 @@ func (view *SemanticView) describeName(name *Node) (description, bool) {
 		reference, _ := view.ReferenceOf(name)
 		switch reference.Kind {
 		case ReferenceLocal, ReferenceUpvalue:
-			return describeBinding(reference.Binding, reference.Value), true
+			return view.describeBinding(reference.Binding, reference.Value), true
 		case ReferenceHostGlobal, ReferenceBuiltin:
 			return view.describeMember(reference.Member), true
 		}
@@ -86,7 +86,7 @@ func (view *SemanticView) describeName(name *Node) (description, bool) {
 		return description{}, false
 	}
 	if binding := view.bindingByNode[name]; binding != nil {
-		return describeBinding(binding, view.BindingValue(binding)), true
+		return view.describeBinding(binding, view.BindingValue(binding)), true
 	}
 	parent := name.parent
 	switch {
@@ -116,7 +116,11 @@ func (view *SemanticView) describeName(name *Node) (description, bool) {
 }
 
 // describeBinding describes a local name holding value.
-func describeBinding(binding *Binding, value Value) description {
+func (view *SemanticView) describeBinding(binding *Binding, value Value) description {
+	if value.kind == ValueFunction && len(value.function.entries) > 0 && view.members.profile.Chunk.Entry != nil {
+		described, _ := view.describeFunction(value.function)
+		return described
+	}
 	described := description{code: []string{bindingHeadline(binding, value)}}
 	if value.kind == ValueTyped && value.member != nil {
 		described.detail = value.member.detail
@@ -125,16 +129,13 @@ func describeBinding(binding *Binding, value Value) description {
 }
 
 // describeFunction describes a function of the document, with the typed
-// signature of every entry the module binds it to.
+// signature of every entry the profile binds it to.
 func (view *SemanticView) describeFunction(function *Function) (description, bool) {
 	if function == nil {
 		return description{}, false
 	}
 	described := description{code: []string{"function " + functionCallable(function).label}}
-	for _, entry := range view.module.Entries {
-		if entry.Function != function {
-			continue
-		}
+	for _, entry := range function.entries {
 		described.code = append(described.code, "entry "+entryCallable(entry.Name, entry.Entry).label)
 		if !entry.Available {
 			for _, failed := range view.context.FailedConditions(entry.Entry.When) {

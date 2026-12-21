@@ -133,6 +133,7 @@ type SemanticView struct {
 	accesses map[*Node]memberRecord
 	calls    map[*Node]*callRecord
 	module   Module
+	entries  []EntryBinding
 	effects  effectPropagation
 	limits   []LimitExceeded
 }
@@ -222,7 +223,7 @@ func (view *SemanticView) infer() {
 		if state.exhausted {
 			break
 		}
-		view.module = state.resolveModule()
+		state.resolveChunk()
 		if state.changed {
 			continue
 		}
@@ -241,7 +242,7 @@ func (view *SemanticView) infer() {
 		clear(state.seeds)
 		state.pass()
 		if !state.exhausted {
-			view.module = state.resolveModule()
+			state.resolveChunk()
 		}
 	}
 	for _, binding := range view.bindings {
@@ -253,6 +254,7 @@ func (view *SemanticView) infer() {
 	if state.exhausted {
 		view.limits = append(view.limits, LimitExceeded{Limit: LimitInferenceSteps, Maximum: view.options.MaxSteps})
 		view.module = Module{}
+		view.entries = nil
 		return
 	}
 	view.values, view.expanded, view.accesses, view.calls = state.values, state.expanded, state.accesses, state.calls
@@ -260,9 +262,10 @@ func (view *SemanticView) infer() {
 	for binding, value := range state.declared {
 		binding.value = value.published()
 	}
-	for _, entry := range view.module.Entries {
+	for index := range view.entries {
+		entry := &view.entries[index]
 		if entry.Function != nil {
-			entry.Function.entries = append(entry.Function.entries, entry.Name)
+			entry.Function.entries = append(entry.Function.entries, entry)
 		}
 	}
 	if !state.interprocedural {

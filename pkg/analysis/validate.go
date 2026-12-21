@@ -116,13 +116,10 @@ func (validated *ValidatedProfile) Chunk() (Chunk, bool) {
 	if validated.profile.Chunk == nil {
 		return Chunk{}, false
 	}
-	return Chunk{
-		Returns: validated.profile.Chunk.Returns,
-		Entries: cloneMap(validated.profile.Chunk.Entries, cloneEntry),
-	}, true
+	return cloneChunk(*validated.profile.Chunk), true
 }
 
-// EntryNames returns the declared entry names in sorted order.
+// EntryNames returns the declared module entry names in sorted order.
 func (validated *ValidatedProfile) EntryNames() []string {
 	if validated.profile.Chunk == nil {
 		return nil
@@ -338,9 +335,41 @@ func (validation *validator) member(field Field, path string) error {
 	return validation.tags(field.Effects, memberPath(path, "effects"))
 }
 
+func (chunk Chunk) validateShape(path string) error {
+	fail := func(field, reason string) error {
+		return &ValidationError{Document: profileDocument, Path: memberPath(path, field), Reason: reason}
+	}
+	switch chunk.Returns {
+	case ChunkReturnsModule:
+		if chunk.Entry != nil {
+			return fail("entry", "a module declares entries by name")
+		}
+	case ChunkReturnsFunction:
+		if chunk.Entries != nil {
+			return fail("entries", "a function declares a single entry")
+		}
+		if chunk.Entry == nil {
+			return fail("entry", "a function requires an entry")
+		}
+	default:
+		return fail("returns", "unsupported chunk shape "+strconv.Quote(chunk.Returns)+`; version 1 supports "module" and "function"`)
+	}
+	return nil
+}
+
 func (validation *validator) chunk(chunk Chunk, path string) error {
-	if chunk.Returns != ChunkReturnsModule {
-		return validation.fail(memberPath(path, "returns"), "unsupported chunk shape "+strconv.Quote(chunk.Returns)+"; version 1 supports only "+strconv.Quote(ChunkReturnsModule))
+	if err := chunk.validateShape(path); err != nil {
+		return err
+	}
+	if entry := chunk.Entry; entry != nil {
+		entryPath := memberPath(path, "entry")
+		if entry.When != nil {
+			return validation.fail(memberPath(entryPath, "when"), "only module entries may be conditional")
+		}
+		if entry.Required {
+			return validation.fail(memberPath(entryPath, "required"), "only module entries may specify required")
+		}
+		return validation.entry(*entry, entryPath)
 	}
 	entriesPath := memberPath(path, "entries")
 	for _, name := range sortedNames(chunk.Entries) {
@@ -348,18 +377,21 @@ func (validation *validator) chunk(chunk Chunk, path string) error {
 		if err := validation.identifier(name, entryPath, "entry"); err != nil {
 			return err
 		}
-		entry := chunk.Entries[name]
-		if err := validation.signature(entry.Params, entry.Returns, entryPath, 0); err != nil {
-			return err
-		}
-		if err := validation.when(entry.When, entryPath); err != nil {
-			return err
-		}
-		if err := validation.tags(entry.ForbidEffects, memberPath(entryPath, "forbid_effects")); err != nil {
+		if err := validation.entry(chunk.Entries[name], entryPath); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (validation *validator) entry(entry Entry, path string) error {
+	if err := validation.signature(entry.Params, entry.Returns, path, 0); err != nil {
+		return err
+	}
+	if err := validation.when(entry.When, path); err != nil {
+		return err
+	}
+	return validation.tags(entry.ForbidEffects, memberPath(path, "forbid_effects"))
 }
 
 func (validation *validator) signature(parameters []Parameter, results []Type, path string, depth int) error {

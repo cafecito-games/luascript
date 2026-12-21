@@ -212,7 +212,7 @@ type Function struct {
 	varargName    string
 	hasGoto       bool
 	returns       []*Node
-	entries       []string
+	entries       []*EntryBinding
 	results       []Value
 	open          bool
 }
@@ -271,9 +271,13 @@ func (function *Function) Returns() []*Node {
 }
 
 // Entries returns, in sorted order, the names of the profile entries the
-// function is bound to on the module.
+// function is bound to. A directly returned entry is named "return".
 func (function *Function) Entries() []string {
-	return slices.Clone(function.entries)
+	var names []string
+	for _, entry := range function.entries {
+		names = append(names, entry.Name)
+	}
+	return names
 }
 
 // Results returns what the function returns: the value at each result

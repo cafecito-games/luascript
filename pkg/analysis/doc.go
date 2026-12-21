@@ -88,8 +88,8 @@
 // field chains, local aliases, method results and multiple results through
 // assignments and branches. It reports how each member access and call
 // resolved ([SemanticView.MemberOf], [SemanticView.CallOf]), which table
-// the chunk returns and which functions are the profile's entries
-// ([SemanticView.Module]), and the type a position expects from an argument
+// the chunk returns ([SemanticView.Module]), which functions are the
+// profile's entries ([SemanticView.Entries]), and the type a position expects from an argument
 // list, an equality or an entry's results ([SemanticView.ExpectedAt]).
 //
 // Entry parameters take their declared types by position, whatever the
@@ -146,7 +146,7 @@
 // parser are never reported. The remaining findings check the document
 // against the host contract: unknown globals, members and symbols, gated or
 // excluded names, argument counts and types of host signatures, what entry
-// functions return, the shape of the module and its required entries. A
+// functions return, the chunk shape and any required module entries. A
 // call of a member tagged with an effect is a forbidden-effect for every
 // entry that reaches it and forbids that tag, once per entry, call and tag,
 // with the entry and the calls leading to it in [Diagnostic.Related]. Each

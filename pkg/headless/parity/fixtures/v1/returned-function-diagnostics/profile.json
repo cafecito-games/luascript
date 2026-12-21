@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "types": {
+    "Context": {"fields": {"tick": {"type": "integer"}}},
+    "Args": {}
+  },
+  "chunk": {
+    "returns": "function",
+    "entry": {
+      "params": [{"name": "ctx", "type": "Context"}, {"name": "args", "type": "Args"}],
+      "returns": ["string"]
+    }
+  }
+}

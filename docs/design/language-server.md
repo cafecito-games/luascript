@@ -144,6 +144,18 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   entries, module shape, return arity and types, including definite fallthrough.
   While return syntax is incomplete, provisionally match a unique candidate
   module and avoid guessing between ambiguous tables.
+- For a chunk returning a function directly, set `chunk.returns` to
+  `"function"` and supply one `chunk.entry` with `params`, `returns` and
+  optional `forbid_effects`. As with module signatures, omitted lists are empty.
+  The fields `entries`, `when` and `required` apply only to the module form
+  of the contract. The direct function is always required.
+  Bind its parameters by position when every chunk return identifies the
+  same function. An unfinished function literal can identify itself, but a
+  missing return never selects a local helper. Check the declared results
+  and reachable effects as for module entries. The semantic view and
+  diagnostics identify this entry as `return`. See the
+  [profile](../../pkg/analysis/examples/function-profile.json) and
+  [context](../../pkg/analysis/examples/function-context.json) examples.
 
 ## Document context v1
 

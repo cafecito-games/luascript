@@ -120,7 +120,7 @@ func (view *SemanticView) functionSymbol(function *Function) (DocumentSymbol, bo
 	}
 	detail := namedCallable("", functionParameterNames(function, false)).label
 	if len(function.entries) > 0 {
-		detail = "entry " + strings.Join(function.entries, ", ") + " " + detail
+		detail = "entry " + strings.Join(function.Entries(), ", ") + " " + detail
 	}
 	return DocumentSymbol{
 		Name:           name,
