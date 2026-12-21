@@ -3,6 +3,7 @@
 ## Project Structure and Module Organization
 
 - `pkg/luascript/` exposes the embedding API for compilation, VM execution, values, and quotas.
+- `pkg/analysis/` holds the editor-facing contracts: host profiles, document contexts, their JSON Schemas, and the sandbox catalog shared with `describe`. It may import `pkg/luascript` and internal packages; `pkg/luascript` must not import it.
 - `cmd/luascript/` contains the CLI for running Lua snippets and files locally.
 - `internal/compiler/` coordinates compilation across packages such as `scanner`, `parsing`, `astcomp`, and `ircomp`. The interpreter lives in `internal/runtime/`, the VM harness in `internal/vm/`, and the sandboxed standard libraries in `internal/stdlib/`.
 - Tests live alongside Go source in `*_test.go` files. Lua test snippets are typically embedded as Go strings.

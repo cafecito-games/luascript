@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cafecito-games/luascript/blob/main/pkg/analysis/schemas/document-context.v1.schema.json",
+  "title": "LuaScript document context, version 1",
+  "description": "Per-document state an editor supplies alongside a profile. This schema describes shape; undeclared sets, unresolved field paths and collisions with the profile are rejected by the LuaScript validator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "conditions": {
+      "description": "Active values tested by when gates.",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"type": ["string", "boolean", "integer"]}
+    },
+    "symbols": {
+      "description": "Members of each declared symbol set, in declaration order.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/symbol"}}
+    },
+    "fields": {
+      "description": "Fields added for this document. Each key is a type name followed by a dot path of its fields.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"},
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/identifier"},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {"$ref": "#/$defs/type"},
+            "detail": {"type": "string"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "description": "A Lua identifier that is not a reserved keyword.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "not": {
+        "enum": [
+          "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+          "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"
+        ]
+      }
+    },
+    "type": {
+      "description": "A primitive or named type, or an object with exactly one form.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 1,
+          "properties": {
+            "set": {"type": "string", "minLength": 1},
+            "symbol": {"type": "string", "minLength": 1},
+            "optional": {"$ref": "#/$defs/type"},
+            "union": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/type"}},
+            "function": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "params": {"$ref": "#/$defs/params"},
+                "returns": {"$ref": "#/$defs/returns"}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "params": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": {"$ref": "#/$defs/identifier"},
+          "type": {"$ref": "#/$defs/type"},
+          "optional": {"type": "boolean", "default": false},
+          "variadic": {"type": "boolean", "default": false}
+        }
+      }
+    },
+    "returns": {
+      "description": "Ordered result types. An empty list means zero results.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/type"}
+    },
+    "symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/identifier"},
+        "detail": {"type": "string"},
+        "documentation": {"type": "string"}
+      }
+    }
+  }
+}

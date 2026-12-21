@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "compile": {"reserved_global": true, "max_source_bytes": 4096},
+  "sandbox": {"exclude": ["math.random"]},
+  "symbol_sets": {
+    "items": {"when": {"expansion": {"in": [true]}}},
+    "pages": {"constants": [{"name": "end_conversation", "detail": "End", "documentation": "Closes the dialog."}]}
+  },
+  "globals": {
+    "pages": {"type": {"set": "pages"}},
+    "log": {
+      "type": {"function": {"params": [{"name": "message", "type": "string"}, {"name": "values", "type": {"union": ["integer", "string"]}, "variadic": true}], "returns": []}},
+      "summary": "Write to the host log.",
+      "documentation": "Appends one **line**.",
+      "signature": "log(message, ...)",
+      "when": {"tier": {"in": [1, 2]}},
+      "effects": ["writes-log"]
+    }
+  },
+  "types": {
+    "Player": {
+      "fields": {
+        "nickname": {"type": {"optional": "string"}},
+        "on_levelup": {"type": {"function": {"params": [], "returns": ["boolean"]}}},
+        "target": {"type": {"optional": "Player"}}
+      },
+      "methods": {
+        "locate": {
+          "params": [{"name": "precise", "type": "boolean", "optional": true}],
+          "returns": ["number", "number", {"optional": {"symbol": "pages"}}],
+          "summary": "Return the position and an optional page."
+        },
+        "score": {"params": [], "returns": [{"union": ["integer", "string"]}], "when": {"level": {"min": 3}, "kind": {"in": ["npc", "boss"]}}}
+      }
+    }
+  },
+  "chunk": {
+    "returns": "module",
+    "entries": {
+      "on_tick": {
+        "params": [{"name": "player", "type": "Player"}, {"name": "delta", "type": "number", "optional": true}],
+        "returns": ["boolean", {"optional": "string"}],
+        "required": true,
+        "forbid_effects": ["writes-log"]
+      }
+    }
+  }
+}

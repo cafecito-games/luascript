@@ -398,6 +398,9 @@ luascript describe --json
 luascript describe --luarc > .luarc.json
 luascript describe --definitions > luascript.meta.lua
 luascript describe --definitions --surface surface.json > workspace.meta.lua
+luascript describe --profile-schema > profile.v1.schema.json
+luascript describe --context-schema > document-context.v1.schema.json
+luascript describe --default-profile
 luascript -version
 ```
 
@@ -415,7 +418,10 @@ combined with `--surface <file | ->` to include host-injected globals,
 functions, enums, and handles in one workspace file; mutually exclusive with
 `--json`). Embedders can also generate host definitions directly in Go via
 `luascript.RenderDefinitions(surface, options)` with live `*luascript.HandleType`
-values.
+values. `--profile-schema` and `--context-schema` print the JSON Schemas for
+version 1 [host profiles and document contexts](#host-profiles-and-document-contexts),
+and `--default-profile` prints the profile analysis uses when a host supplies
+none. The six `describe` output modes are mutually exclusive.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -434,6 +440,9 @@ Quote inline source with the shell's usual quoting rules.
 | `--luarc` | `describe` | Emit a Lua Language Server (`.luarc.json`) configuration disabling absent or partial builtins |
 | `--definitions` | `describe` | Emit Lua Language Server (`---@meta`) type definitions for the sandbox surface |
 | `--surface <file>` | `describe --definitions` | Host surface JSON (or `-` for stdin) to include alongside sandbox definitions |
+| `--profile-schema` | `describe` | Emit the JSON Schema for version 1 host profiles |
+| `--context-schema` | `describe` | Emit the JSON Schema for version 1 document contexts |
+| `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -532,6 +541,49 @@ name a `$mock` declared in that case's `args` or `globals`. Each entry can asser
 Omitted arrays default to empty. Unexpected, out-of-order, or missing calls
 fail the case. The command runs every case and exits nonzero if any fail.
 
+## Host profiles and document contexts
+
+`pkg/analysis` holds the contracts that editor tooling analyzes a script
+against. It never executes Lua and never changes what the runtime provides.
+The contract is specified in
+[docs/design/language-server.md](docs/design/language-server.md).
+
+A **profile** declares a host's API: symbol sets, globals, named object types
+with fields and methods, the entries a chunk may define, compile options, and
+the builtins to hide from analysis. A **document context** is the per-document
+state an editor owns: active condition values, each symbol set's members, and
+extra fields at a field path. A Go host declares both as values. The stock
+binary reads the same contracts as JSON.
+
+```go
+profile, err := analysis.LoadProfile(profileJSON) // or analysis.ValidateProfile(declared)
+if err != nil {
+	// *analysis.ValidationError, for example:
+	// profile: $.types.Player.fields.bag.type: dangling type reference "Bag"
+}
+context, err := profile.LoadContext(contextJSON)
+
+profile.Sandbox().Globals() // the live sandbox without the profile's exclusions
+context.SetMembers("items") // profile constants, then the document's symbols
+```
+
+Both carry an integer `schema_version`, currently `1`. The readers fail
+closed: unsupported versions, unknown fields, duplicate keys, trailing
+content, conflicting names, dangling type or set references, invalid field
+paths, unknown sandbox exclusions, and oversized or over-nested input are each
+rejected with a path and a reason, and a rejected input yields no value.
+
+`sandbox.exclude` narrows analysis only. A profile that excludes `coroutine`
+and `math.random` hides them from `profile.Sandbox()`, while
+`analysis.LiveCatalog()`, `luascript describe --json`, and the runtime still
+provide them. Hosts enforce their own runtime restrictions.
+
+The JSON Schemas live in [pkg/analysis/schemas](pkg/analysis/schemas) and are
+printed by `luascript describe --profile-schema` and `--context-schema`. They
+describe shape; rules that depend on other declarations or on the live sandbox
+are enforced by the Go validator alone. A standalone example profile and
+context are in [pkg/analysis/examples](pkg/analysis/examples).
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
@@ -612,6 +664,7 @@ cmd/luascript/      CLI runner for local testing and diagnostics
 conformance/        The official Lua 5.5.0 test suite and what it establishes
 examples/frameloop/ 100-mob tick with per-frame budgets and resumption
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
+pkg/analysis/       Host profiles, document contexts, and the shared sandbox catalog for editor tooling
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
 internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)

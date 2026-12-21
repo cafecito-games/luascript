@@ -1,0 +1,1 @@
+{"schema_version": 1, "types": {"Bag": {"methods": {"take": {"params": [{"name": "rest", "type": "integer", "variadic": true}, {"name": "count", "type": "integer"}], "returns": []}}}}}

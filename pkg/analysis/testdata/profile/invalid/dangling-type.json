@@ -1,0 +1,1 @@
+{"schema_version": 1, "types": {"Player": {"fields": {"bag": {"type": "Bag"}}}}}

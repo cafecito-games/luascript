@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "conditions": {"kind": "npc", "level": 3, "expansion": true},
+  "symbols": {"items": [{"name": "pelt", "detail": "Wolf Pelt", "documentation": "A quest item."}, {"name": "claw"}]},
+  "fields": {
+    "Context": {"turn": {"type": "integer"}},
+    "Context.player.bag": {"capacity": {"type": {"optional": "integer"}, "detail": "Range 1…40"}},
+    "Context.params": {
+      "target": {"type": {"union": ["Player", {"symbol": "items"}]}},
+      "notify": {"type": {"function": {"params": [{"name": "page", "type": {"symbol": "pages"}}], "returns": ["boolean", "string"]}}}
+    }
+  }
+}

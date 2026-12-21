@@ -7,8 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	rt "github.com/cafecito-games/luascript/internal/runtime"
-	"github.com/cafecito-games/luascript/internal/stdlib"
+	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -28,35 +27,25 @@ type compileDefaults struct {
 	ReservedGlobal bool `json:"reserved_global"`
 }
 
+// describe reports the live sandbox from the catalog shared with analysis, so
+// the CLI and editor queries can never disagree about what the runtime provides.
 func describe() *capabilities {
-	env := stdlib.NewBundle(rt.New(io.Discard)).BaseEnv
+	catalog := analysis.LiveCatalog()
 	info := &capabilities{
 		Version:       version,
 		Commit:        commit,
 		BuildDate:     date,
-		LuaVersion:    env.Get(rt.StringValue("_VERSION")).AsString(),
+		LuaVersion:    catalog.LuaVersion(),
+		Globals:       catalog.Globals(),
 		Libraries:     make(map[string][]string),
 		HandleTypes:   []string{},
 		DefaultLimits: limitsReport(luascript.DefaultLimits()),
 	}
-	for key, value, ok := env.Next(rt.NilValue); ok && !key.IsNil(); key, value, ok = env.Next(key) {
-		name := key.AsString()
-		info.Globals = append(info.Globals, name)
-		if library, ok := value.TryTable(); ok && library != env {
-			info.Libraries[name] = tableNames(library)
-		}
+	for _, library := range catalog.Libraries() {
+		members, _ := catalog.Members(library)
+		info.Libraries[library] = members
 	}
-	slices.Sort(info.Globals)
 	return info
-}
-
-func tableNames(table *rt.Table) []string {
-	var names []string
-	for key, _, ok := table.Next(rt.NilValue); ok && !key.IsNil(); key, _, ok = table.Next(key) {
-		names = append(names, key.AsString())
-	}
-	slices.Sort(names)
-	return names
 }
 
 func sortedKeys[V any](values map[string]V) []string {
