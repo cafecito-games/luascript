@@ -170,4 +170,35 @@
 // suggestion, and [When.Failures] and [ValidatedContext.FailedConditions]
 // explain why a gate fails. Diagnostics, completion, hover and code actions
 // share them.
+//
+// # Cursor queries
+//
+// A view answers what an editor asks at a cursor, given as a byte offset:
+// [SemanticView.Completion], [SemanticView.Hover] and
+// [SemanticView.SignatureHelp]. They know nothing about a transport. Each
+// takes the capabilities a client negotiated as explicit options and returns
+// a value whose JSON encoding is the protocol result, so a server and a
+// command line that marshal the same value print the same bytes. A nil
+// [Hover] or [SignatureHelp] encodes as null.
+//
+//	list, err := view.Completion(offset, analysis.CompletionOptions{SnippetSupport: true})
+//	hover, err := view.Hover(offset, analysis.HoverOptions{ContentFormat: analysis.MarkupMarkdown})
+//	help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{})
+//
+// Completion lists the members a receiver offers in the access style
+// written, dot members after "." and methods after ":", and elsewhere the
+// symbols the position expects, the bindings in scope, the globals and the
+// keywords, in that order. It leaves out whatever a script may not use
+// there: a declaration whose gate fails, an excluded builtin, a shadowed
+// global and a member whose call the effect policy forbids at the cursor.
+// After "function module." it lists only [SemanticView.MissingEntries], each
+// inserting the definition [EntryDefinitionSnippet] builds. Every item
+// carries an explicit replacement range over the identifier at the cursor
+// and a sort text that restates the list order.
+//
+// The queries conclude only what the view proved. An unknown receiver
+// offers no members, an unresolved name has no hover and an unknown callee
+// no signature. An offset outside the source or inside a UTF-8 sequence and
+// an unsupported option are rejected with an error. A list that could not
+// hold every candidate says so in [CompletionList.IsIncomplete].
 package analysis
