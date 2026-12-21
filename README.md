@@ -584,6 +584,29 @@ describe shape; rules that depend on other declarations or on the live sandbox
 are enforced by the Go validator alone. A standalone example profile and
 context are in [pkg/analysis/examples](pkg/analysis/examples).
 
+### Semantic view
+
+`analysis.ParseSyntax` builds a tolerant syntax snapshot that keeps the scopes
+around unfinished code, and `analysis.Analyze` resolves it against a validated
+context into an immutable, read-only `SemanticView`.
+
+```go
+snapshot, err := analysis.ParseSyntax(source, analysis.SyntaxOptions{ReservedGlobal: profile.ReservedGlobal()})
+view, err := analysis.Analyze(snapshot, context, analysis.SemanticOptions{})
+
+view.VisibleAt(offset)   // locals and upvalues in scope, nearest first
+view.ValueOf(expression) // Bag for "ctx.player.bag", through aliases and method results
+view.CallOf(call)        // the method invoked, its signature and its results
+view.ExpectedAt(offset)  // an items symbol after "bag:take(", pages after "return "
+view.Module()            // the returned table and the entries bound on it
+```
+
+Entry parameters take their declared types by position, whatever the script
+names them. Evidence that is missing or ambiguous leaves a value unknown,
+never guessed: computed indices, union receivers, branches that disagree, and
+locals a closure assigns. Inference is bounded by `SemanticOptions`, and
+`view.Limits()` names any budget that ran out.
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
@@ -664,7 +687,7 @@ cmd/luascript/      CLI runner for local testing and diagnostics
 conformance/        The official Lua 5.5.0 test suite and what it establishes
 examples/frameloop/ 100-mob tick with per-frame budgets and resumption
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
-pkg/analysis/       Host profiles, document contexts, and the shared sandbox catalog for editor tooling
+pkg/analysis/       Host profiles, document contexts, the sandbox catalog, syntax snapshots, and the semantic view for editor tooling
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
 internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)
