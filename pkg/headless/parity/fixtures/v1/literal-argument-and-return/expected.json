@@ -1,0 +1,52 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 8
+      },
+      "end": {
+        "line": 2,
+        "character": 16
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 1 (\"stance\") of order must be union(\"hold\", \"go\"), got \"sucess\"",
+    "data": {
+      "expected": "union(\"hold\", \"go\")",
+      "actual": "\"sucess\"",
+      "argument": 0,
+      "parameter": "stance",
+      "callee": "order"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 9
+      },
+      "end": {
+        "line": 3,
+        "character": 17
+      }
+    },
+    "severity": 1,
+    "code": "return-type",
+    "source": "luascript",
+    "message": "result 1 of entry \"tick\" must be union(\"success\", \"failure\", \"running\"), got \"sucess\"; did you mean \"success\"?",
+    "data": {
+      "entry": "tick",
+      "expected": [
+        "union(\"success\", \"failure\", \"running\")"
+      ],
+      "actual": [
+        "\"sucess\""
+      ],
+      "index": 0,
+      "suggestion": "success"
+    }
+  }
+]

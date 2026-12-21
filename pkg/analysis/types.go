@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+
+	"github.com/cafecito-games/luascript/internal/luastrings"
 )
 
 // Primitive type names. Every other type name refers to a named object type
@@ -45,12 +47,14 @@ const (
 	TypeKindFunction
 	// TypeKindList is a one-based list with a declared element type.
 	TypeKindList
+	// TypeKindLiteral is one exact Lua string value.
+	TypeKindLiteral
 )
 
 // Type is a profile type expression. Exactly one field is set.
 //
 // In JSON a primitive or named type is a string and every other form is an
-// object with a single key: {"set":"items"}, {"symbol":"items"},
+// object with a single key: {"set":"items"}, {"symbol":"items"}, {"literal":"ready"},
 // {"optional":"Player"}, {"union":["integer","string"]}, {"list":"Player"} or
 // {"function":{"params":[],"returns":["boolean"]}}.
 type Type struct {
@@ -69,6 +73,8 @@ type Type struct {
 	Function *Signature
 	// List is the element type of a one-based list, which may be empty.
 	List *Type
+	// Literal holds an exact UTF-8 string, including the empty string.
+	Literal *string
 }
 
 // NamedType returns the primitive or named object type called name.
@@ -79,6 +85,10 @@ func SetType(set string) Type { return Type{Set: set} }
 
 // SymbolType returns the type of an opaque member of the symbol set called set.
 func SymbolType(set string) Type { return Type{Symbol: set} }
+
+// LiteralType returns the type of the exact Lua string value. Use UnionType
+// with several literal types to declare a finite set of allowed strings.
+func LiteralType(value string) Type { return Type{Literal: &value} }
 
 // OptionalType returns the type of a value that is either element or nil.
 func OptionalType(element Type) Type { return Type{Optional: &element} }
@@ -107,6 +117,10 @@ func (expression Type) Kind() TypeKind {
 	}
 	if expression.Symbol != "" {
 		kind = TypeKindSymbol
+		forms++
+	}
+	if expression.Literal != nil {
+		kind = TypeKindLiteral
 		forms++
 	}
 	if expression.Optional != nil {
@@ -151,6 +165,8 @@ func (expression Type) render(builder *strings.Builder, depth int) {
 		builder.WriteString("set(" + strconv.Quote(expression.Set) + ")")
 	case TypeKindSymbol:
 		builder.WriteString("symbol(" + strconv.Quote(expression.Symbol) + ")")
+	case TypeKindLiteral:
+		luastrings.WriteQuoted(builder, *expression.Literal, '"')
 	case TypeKindOptional:
 		builder.WriteString("optional(")
 		expression.Optional.render(builder, depth+1)
@@ -207,6 +223,8 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 		return json.Marshal(map[string]string{"set": expression.Set})
 	case TypeKindSymbol:
 		return json.Marshal(map[string]string{"symbol": expression.Symbol})
+	case TypeKindLiteral:
+		return json.Marshal(map[string]string{"literal": *expression.Literal})
 	case TypeKindOptional:
 		return json.Marshal(map[string]*Type{"optional": expression.Optional})
 	case TypeKindUnion:
@@ -220,7 +238,7 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 	}
 }
 
-const invalidTypeFormReason = "a type must set exactly one of a name, set, symbol, optional, union, list or function"
+const invalidTypeFormReason = "a type must set exactly one of a name, set, symbol, literal, optional, union, list or function"
 
 // Signature is the ordered parameters and results of a function value.
 type Signature struct {
@@ -277,6 +295,9 @@ func cloneTypeAt(expression Type, depth int) Type {
 		return Type{}
 	}
 	clone := expression
+	if expression.Literal != nil {
+		clone.Literal = new(*expression.Literal)
+	}
 	if expression.Optional != nil {
 		element := cloneTypeAt(*expression.Optional, depth+1)
 		clone.Optional = &element
@@ -337,7 +358,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		return Type{}, reader.fail(path, "a type must be a type name or an object with a single key")
 	}
 	if len(node.members) != 1 {
-		return Type{}, reader.fail(path, "a type object must have exactly one of set, symbol, optional, union, list or function")
+		return Type{}, reader.fail(path, "a type object must have exactly one of set, symbol, literal, optional, union, list or function")
 	}
 	member := node.members[0]
 	valuePath := memberPath(path, member.key)
@@ -348,6 +369,9 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 	case "symbol":
 		name, err := reader.text(member.value, valuePath)
 		return Type{Symbol: name}, err
+	case "literal":
+		value, err := reader.text(member.value, valuePath)
+		return LiteralType(value), err
 	case "optional":
 		element, err := reader.typeExpression(member.value, valuePath)
 		if err != nil {
@@ -377,7 +401,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		}
 		return Type{Function: &signature}, nil
 	default:
-		return Type{}, reader.fail(valuePath, "unknown type form; expected set, symbol, optional, union, list or function")
+		return Type{}, reader.fail(valuePath, "unknown type form; expected set, symbol, literal, optional, union, list or function")
 	}
 }
 

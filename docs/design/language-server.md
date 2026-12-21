@@ -183,6 +183,53 @@ fixture=pkg/headless/parity/fixtures/v1/host-list-index-typo
 go run ./cmd/luascript diagnose --profile "$fixture/profile.json" --context "$fixture/context.json" "$fixture/source.lua"
 ```
 
+### Exact strings and finite choices
+
+Use `{"literal":"success"}` for a single allowed string. Combine distinct
+literals in a union to declare an enum. The following Go and JSON types
+describe the same result of a `tick` entry.
+
+```go
+status := analysis.UnionType(
+    analysis.LiteralType("success"),
+    analysis.LiteralType("failure"),
+    analysis.LiteralType("running"),
+)
+```
+
+```json
+{"union":[{"literal":"success"},{"literal":"failure"},{"literal":"running"}]}
+```
+
+These are ordinary Lua strings. They have string methods and can be passed
+to a `"string"` parameter. An opaque `symbol` still requires a member of its
+own set. A literal can be any UTF-8 string, including the empty string.
+Matching is case sensitive and compares the bytes after Lua decodes the
+source, so `'success'` and `"su\x63cess"` match the same choice. The semantic
+view keeps the primitive type of source strings and exposes exact values
+through `Value.StringLiteral()`, including known local aliases. Computed
+strings and paths that disagree about a value cannot prove a mismatch
+against a set of strings.
+
+Completion offers quoted choices in declaration order for arguments, entry
+results and either side of `==` and `~=`. Inside a single-line literal, an edit
+replaces the whole token and preserves the short quote style. In an unfinished
+string it replaces only the text through the cursor. A direct typo with one
+closest match gets a quick fix. Aliases are diagnosed at the use without
+rewriting the binding.
+
+Use `schema_version: 1` in both profiles and document contexts. Older v1
+readers reject the new form explicitly. Check for `literal` in the type
+definition printed by `luascript describe --profile-schema` or
+`luascript describe --context-schema`. To try different choices for an
+argument and an entry result, run the following from the repository root.
+Both uses of `"sucess"` should report their own expected set.
+
+```sh
+fixture=pkg/headless/parity/fixtures/v1/literal-argument-and-return
+go run ./cmd/luascript diagnose --json --profile "$fixture/profile.json" "$fixture/source.lua"
+```
+
 ## Document context v1
 
 ```json
@@ -242,7 +289,7 @@ defaults. Reject pushes for unopened documents the same way. Close drops context
 
 | Query | Observable behavior |
 | --- | --- |
-| Completion | Return a CompletionList with explicit UTF-16 replacement edits covering the identifier, stable sortText, kind, labelDetails and inline docs. Respect access style, scope and gates. Include keywords, visible locals, upvalues, globals and library members. Rank expected symbols first, then lexical proximity, declared set order and stable name tie-breaks. |
+| Completion | Return a CompletionList with explicit UTF-16 replacement edits covering the identifier or string, stable sortText, kind, labelDetails and inline docs. Respect access style, scope and gates. Include keywords, visible locals, upvalues, globals and library members. Rank expected string literals and symbols first, then lexical proximity, declared set order and stable name tie-breaks. |
 | Entry snippets | After `function npc.` suggest only missing, available entries. Insert name, parameters, body tab stop and end. Negotiate snippet support and provide plain text fallback. |
 | Signature help | Trigger on opening parenthesis and comma. Select the innermost call and zero-based active parameter, excluding implicit self and commas in strings, comments or nested expressions. |
 | Hover | Markdown and precise range with typed signature, summary, documentation, availability and document detail. Return null when unresolved. |
@@ -261,6 +308,7 @@ line, or document start when unlocated. Preserve the compiler message.
 | `unavailable` | name, failed predicates and actual values, or excluded builtin path |
 | `forbidden-effect` | entry, effect and member |
 | `argument-count`, `argument-type`, `return-type`, `chunk-shape` | expected and actual, plus argument index or entry when applicable |
+| `comparison-type` | expected literal choices, actual known string and optional suggestion |
 | `missing-entry` | entry |
 | `analysis-limit` | exhausted budget |
 

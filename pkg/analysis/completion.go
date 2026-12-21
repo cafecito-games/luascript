@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cafecito-games/luascript/internal/luastrings"
 )
 
 const (
@@ -38,7 +40,7 @@ const (
 	CompletionKindEnum CompletionItemKind = 13
 	// CompletionKindKeyword is a reserved word.
 	CompletionKindKeyword CompletionItemKind = 14
-	// CompletionKindEnumMember is a member of a symbol set.
+	// CompletionKindEnumMember is a member of a symbol set or a literal choice.
 	CompletionKindEnumMember CompletionItemKind = 20
 	// CompletionKindConstant is a sandbox value such as math.pi.
 	CompletionKindConstant CompletionItemKind = 21
@@ -113,7 +115,7 @@ type CompletionItem struct {
 	// position of the item in the list.
 	SortText         string           `json:"sortText"`
 	InsertTextFormat InsertTextFormat `json:"insertTextFormat"`
-	// TextEdit replaces the identifier the cursor touches, or inserts at the
+	// TextEdit replaces the identifier or literal the cursor touches, or inserts at the
 	// cursor when it touches none. Every item of a list has the same range.
 	TextEdit TextEdit `json:"textEdit"`
 }
@@ -125,7 +127,8 @@ type CompletionItem struct {
 // methods. After the dot of "function module." it lists only the profile
 // entries the module table does not define yet, each inserting its name,
 // parameters, a body and "end". Anywhere else an expression or statement
-// can start it lists, in this order: the symbols of the set the position
+// can start it lists, in this order: the expected quoted string literals,
+// the symbols of the set the position
 // expects, qualified by the global that names the set, in the set's
 // declaration order; the bindings in scope, nearest first; the host
 // globals by name; the sandbox globals by name; the keywords by name.
@@ -135,12 +138,13 @@ type CompletionItem struct {
 // A declaration is left out when its gate fails under the document's
 // conditions, when the profile excludes it, when a local of the same name
 // shadows it, and when calling it would be a forbidden-effect at the cursor
-// (SemanticView.ForbiddenEffectsAt). Nothing is listed inside a comment, a
-// string or a number, where a name is being declared, and after a receiver
-// the analysis cannot type.
+// (SemanticView.ForbiddenEffectsAt). Inside a single-line string it lists
+// only expected literal choices. Nothing is listed inside a comment or a
+// number, where a name is being declared, and after an unknown receiver.
 //
-// Every item replaces the whole identifier the cursor touches. The list is
-// not narrowed by the text already typed, so a client filters it, unless
+// Every item replaces the whole identifier or literal the cursor touches.
+// For an unterminated string, only the prefix through the cursor is replaced.
+// The client filters the list on the text already typed, unless
 // there are more candidates than options.MaxItems: then only candidates
 // that contain the typed characters in order, ignoring case, are kept, the
 // rest is cut at the limit, and IsIncomplete is set.
@@ -194,8 +198,8 @@ func (view *SemanticView) Completion(offset int, options CompletionOptions) (*Co
 }
 
 // CompletionRange returns the range every item of Completion at offset
-// replaces: the identifier or keyword the cursor touches, or the empty range
-// at the cursor when it touches none, as inside a comment or a string. A
+// replaces: the identifier, keyword or string with literal choices the cursor
+// touches, or the empty range at the cursor when it touches none. A
 // host that adds its own candidates to a list uses it to edit the same
 // text.
 //
@@ -228,11 +232,13 @@ func containsInOrder(text, typed string) bool {
 
 // cursorWord is the lexical surroundings of a cursor.
 type cursorWord struct {
-	// replace is the identifier or keyword the cursor touches, or the empty
+	// replace is the identifier, keyword or literal the cursor touches, or the empty
 	// span at the cursor.
 	replace Span
 	// word is the index of the token replace covers, or -1.
 	word int
+	// literals holds the only choices allowed inside a string token.
+	literals []string
 	// previous is the index of the last token before replace, or -1.
 	previous int
 	// inert marks a cursor inside a comment, a string or a number, where no
@@ -254,6 +260,9 @@ func (view *SemanticView) cursorWord(offset int) cursorWord {
 	starting := -1
 	if index, ok := snapshot.TokenAt(offset); ok {
 		lexical := snapshot.Token(index)
+		if lexical.Kind == TokenString && cursor.selectLiteral(view, index) {
+			return cursor
+		}
 		switch {
 		case lexical.Span.Start == offset:
 			starting = index
@@ -267,6 +276,9 @@ func (view *SemanticView) cursorWord(offset int) cursorWord {
 	if cursor.word < 0 {
 		if index, ok := snapshot.TokenEndingAt(offset); ok {
 			lexical := snapshot.Token(index)
+			if lexical.Kind == TokenString && cursor.selectLiteral(view, index) {
+				return cursor
+			}
 			switch {
 			case lexical.Kind == TokenIdentifier || lexical.Kind == TokenKeyword:
 				cursor.word = index
@@ -290,6 +302,39 @@ func (view *SemanticView) cursorWord(offset int) cursorWord {
 	return cursor
 }
 
+// Completion edits in the protocol must replace a single line.
+func (cursor *cursorWord) selectLiteral(view *SemanticView, index int) bool {
+	token := view.snapshot.tokens[index]
+	_, choices := view.literalExpectation(index)
+	span := token.span
+	if token.unterminated {
+		// Recovery may have swallowed the rest of the statement.
+		span.End = cursor.replace.End
+	}
+	if len(choices) == 0 || strings.ContainsAny(view.snapshot.source[span.Start:span.End], "\r\n") {
+		return false
+	}
+	cursor.replace, cursor.word, cursor.literals = span, index, choices
+	return true
+}
+
+// Keep a short string's quote style. Use double quotes for new strings
+// and when replacing a long bracket literal.
+func literalQuote(first byte) byte {
+	if first == '\'' {
+		return '\''
+	}
+	return '"'
+}
+
+func literalItems(choices []string, quote byte) []CompletionItem {
+	var items []CompletionItem
+	for _, choice := range choices {
+		items = append(items, plainItem(luastrings.Quote(choice, quote), CompletionKindEnumMember))
+	}
+	return items
+}
+
 type completionRequest struct {
 	view     *SemanticView
 	offset   int
@@ -301,6 +346,10 @@ type completionRequest struct {
 
 func (request *completionRequest) candidates() []CompletionItem {
 	view := request.view
+	if len(request.cursor.literals) > 0 {
+		quote := literalQuote(view.snapshot.source[request.cursor.replace.Start])
+		return literalItems(request.cursor.literals, quote)
+	}
 	if request.cursor.previous >= 0 {
 		previous := view.snapshot.Token(request.cursor.previous)
 		if previous.Kind == TokenPunctuation && (previous.Text == "." || previous.Text == ":") {
@@ -448,7 +497,7 @@ func (request *completionRequest) scopeCandidates() []CompletionItem {
 		taken[entry.Binding.name] = true
 	}
 
-	items := request.expectedSymbols(taken)
+	items := request.expectedCandidates(taken)
 	for _, entry := range visible {
 		if item, ok := request.bindingItem(entry.Binding); ok {
 			items = append(items, item)
@@ -477,16 +526,17 @@ func (request *completionRequest) scopeCandidates() []CompletionItem {
 	return items
 }
 
-// expectedSymbols lists the symbols of every set the cursor position
+// expectedCandidates lists the expected string choices and then the
+// symbols of every set the cursor position
 // expects, each written through the first available global, by name, that
 // is the namespace of its set and that no local shadows.
-func (request *completionRequest) expectedSymbols(shadowed map[string]bool) []CompletionItem {
+func (request *completionRequest) expectedCandidates(shadowed map[string]bool) []CompletionItem {
 	view := request.view
 	expectation, ok := view.ExpectedAt(request.offset)
 	if !ok {
 		return nil
 	}
-	var items []CompletionItem
+	items := literalItems(expectedLiterals(expectation.Type), '"')
 	for _, set := range expectedSets(expectation.Type) {
 		namespace := ""
 		for _, name := range sortedNames(view.members.profile.Globals) {

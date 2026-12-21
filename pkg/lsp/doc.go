@@ -172,7 +172,8 @@
 // textDocument/codeAction answers with the quick fixes of
 // analysis.SemanticView.CodeActions for the diagnostics the client sends
 // in context.diagnostics: a suggested name for an unknown-global,
-// unknown-member or unknown-symbol, and a definition for a missing-entry.
+// unknown-member or unknown-symbol, a literal correction for an argument,
+// comparison or result, and a definition for a missing-entry.
 // The request is answered from the snapshot it arrived at, and a diagnostic
 // is fixed only while that snapshot still reports it with the same range,
 // code and data, so one held from an older text version or another context

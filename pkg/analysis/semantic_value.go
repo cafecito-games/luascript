@@ -16,8 +16,8 @@ const (
 	// is never evidence that an operation is safe or that a member is absent.
 	ValueUnknown ValueKind = iota
 	// ValueTyped is a value of a profile type: a primitive, a declared object
-	// type, a symbol set namespace, a symbol, an optional, a union, a
-	// list or a function signature.
+	// type, a symbol set namespace, a symbol, a literal, an optional,
+	// a union, a list or a function signature.
 	ValueTyped
 	// ValueBuiltin is a sandbox global or library member from the catalog.
 	ValueBuiltin
@@ -61,6 +61,8 @@ type Value struct {
 	// symbol is the member name of a symbol known exactly, such as "pelt"
 	// for items.pelt.
 	symbol string
+	// literal refines a primitive string without changing its public type.
+	literal *string
 	// member is the host or sandbox declaration the value was read from.
 	member   *Member
 	function *Function
@@ -118,6 +120,19 @@ func (value Value) ObjectType() (string, bool) {
 // set.
 func (value Value) SymbolName() (string, bool) {
 	return value.symbol, value.symbol != ""
+}
+
+// StringLiteral returns the exact bytes of a known string. It follows
+// aliases of source literals and single literal types declared by a host.
+// A plain string or a choice between several strings has no exact value.
+func (value Value) StringLiteral() (string, bool) {
+	if value.literal != nil {
+		return *value.literal, true
+	}
+	if value.declared.Literal != nil {
+		return *value.declared.Literal, true
+	}
+	return "", false
 }
 
 // Member returns the host or sandbox declaration the value was read from, or
@@ -182,6 +197,19 @@ func objectTypeName(expression Type) string {
 	return expression.Name
 }
 
+// isStringType includes unions in which every alternative is a string.
+func isStringType(expression Type) bool {
+	if expression.Union == nil {
+		return expression.Name == TypeString || expression.Literal != nil
+	}
+	for _, alternative := range expression.Union {
+		if !isStringType(alternative) {
+			return false
+		}
+	}
+	return true
+}
+
 // sameType reports whether two valid types are the same type.
 func sameType(left, right Type) bool {
 	leftKind, rightKind := left.Kind(), right.Kind()
@@ -197,9 +225,15 @@ func sameType(left, right Type) bool {
 		return left.Symbol == right.Symbol
 	case TypeKindList:
 		return sameType(*left.List, *right.List)
+	case TypeKindLiteral:
+		return *left.Literal == *right.Literal
 	default:
 		return left.String() == right.String()
 	}
+}
+
+func sameLiteral(left, right *string) bool {
+	return left == right || left != nil && right != nil && *left == *right
 }
 
 func sameValue(left, right Value) bool {
@@ -208,7 +242,7 @@ func sameValue(left, right Value) bool {
 	}
 	switch left.kind {
 	case ValueTyped:
-		return left.symbol == right.symbol && left.member == right.member &&
+		return left.symbol == right.symbol && sameLiteral(left.literal, right.literal) && left.member == right.member &&
 			slices.Equal(left.paths, right.paths) && sameType(left.declared, right.declared)
 	case ValueBuiltin, ValueMethod:
 		return left.member == right.member
@@ -240,12 +274,23 @@ func joinValues(left, right Value) Value {
 		if left.symbol == right.symbol {
 			joined.symbol = left.symbol
 		}
+		if sameLiteral(left.literal, right.literal) {
+			joined.literal = left.literal
+		}
 		if left.member == right.member {
 			joined.member = left.member
 		}
 		for _, path := range left.paths {
 			if slices.Contains(right.paths, path) {
 				joined.paths = append(joined.paths, path)
+			}
+		}
+		return joined
+	case left.kind == ValueTyped && right.kind == ValueTyped && isStringType(left.declared) && isStringType(right.declared):
+		joined := primitiveValue(TypeString)
+		if text, known := left.StringLiteral(); known {
+			if other, ok := right.StringLiteral(); ok && text == other {
+				joined.literal = &text
 			}
 		}
 		return joined

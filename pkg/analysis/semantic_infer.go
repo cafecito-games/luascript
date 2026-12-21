@@ -987,7 +987,9 @@ func (state *inference) evaluateNode(node *Node) Value {
 	case NodeNumberExpression:
 		return numberLiteralValue(node)
 	case NodeStringExpression:
-		return primitiveValue(TypeString)
+		value := primitiveValue(TypeString)
+		value.literal = node.snapshot.tokens[node.token].decoded
+		return value
 	case NodeVarargExpression:
 		state.expanded[node] = unknownResults
 		return unknownValue
@@ -1050,7 +1052,13 @@ func numberLiteralValue(node *Node) Value {
 // primitiveName returns the primitive type name of a value typed as one,
 // or "".
 func primitiveName(value Value) string {
-	if value.kind != ValueTyped || value.declared.Kind() != TypeKindNamed || !IsPrimitiveType(value.declared.Name) {
+	if value.kind != ValueTyped {
+		return ""
+	}
+	if isStringType(value.declared) {
+		return TypeString
+	}
+	if !IsPrimitiveType(value.declared.Name) {
 		return ""
 	}
 	return value.declared.Name
@@ -1280,6 +1288,9 @@ func (state *inference) lookupMember(receiver Value, name string, reader *Node) 
 	if declared.Optional != nil {
 		declared = *declared.Optional
 	}
+	if isStringType(declared) {
+		return state.libraryMember("string", name, record)
+	}
 	switch declared.Kind() {
 	case TypeKindSet:
 		value := Value{kind: ValueTyped, declared: Type{Symbol: declared.Set}}
@@ -1295,9 +1306,6 @@ func (state *inference) lookupMember(receiver Value, name string, reader *Node) 
 	case TypeKindNamed:
 	default:
 		return unknownValue, record
-	}
-	if declared.Name == TypeString {
-		return state.libraryMember("string", name, record)
 	}
 	if IsPrimitiveType(declared.Name) {
 		record.status = MemberNotFound

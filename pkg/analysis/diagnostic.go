@@ -76,6 +76,9 @@ const (
 	// CodeArgumentType is an argument whose type the parameter does not
 	// accept. Data is ArgumentTypeData.
 	CodeArgumentType DiagnosticCode = "argument-type"
+	// CodeComparisonType reports a known string outside the literal choices
+	// of the opposite operand of == or ~=. Data is ComparisonTypeData.
+	CodeComparisonType DiagnosticCode = "comparison-type"
 	// CodeReturnType is an entry function that returns the wrong number or
 	// types of values, or definitely ends without returning the values its
 	// entry declares. Data is ReturnTypeData.
@@ -211,13 +214,23 @@ type ArgumentCountData struct {
 // values of the document. Argument is the zero-based index of the value
 // among the arguments as passed, which is past the written arguments for a
 // later result of a final call, Parameter the declared parameter name, or "self", and Callee
-// the declaration as in ArgumentCountData.
+// the declaration as in ArgumentCountData. Suggestion is an unquoted string
+// literal correction when there is a unique closest match.
 type ArgumentTypeData struct {
-	Expected  string `json:"expected"`
-	Actual    string `json:"actual"`
-	Argument  int    `json:"argument"`
-	Parameter string `json:"parameter,omitempty"`
-	Callee    string `json:"callee"`
+	Expected   string `json:"expected"`
+	Actual     string `json:"actual"`
+	Argument   int    `json:"argument"`
+	Parameter  string `json:"parameter,omitempty"`
+	Callee     string `json:"callee"`
+	Suggestion string `json:"suggestion,omitempty"`
+}
+
+// ComparisonTypeData names the allowed choices and the value compared
+// against them. Suggestion has the same meaning as in ArgumentTypeData.
+type ComparisonTypeData struct {
+	Expected   string `json:"expected"`
+	Actual     string `json:"actual"`
+	Suggestion string `json:"suggestion,omitempty"`
 }
 
 // ReturnTypeData is the data of a return-type. Expected lists the result
@@ -225,12 +238,13 @@ type ArgumentTypeData struct {
 // in ArgumentTypeData, with "unknown" for a value the analysis cannot type.
 // Index is the zero-based result position of a single mismatched value, and
 // nil when the number of values is wrong or the function ends without
-// returning.
+// returning. Suggestion has the same meaning as in ArgumentTypeData.
 type ReturnTypeData struct {
-	Entry    string   `json:"entry"`
-	Expected []string `json:"expected"`
-	Actual   []string `json:"actual"`
-	Index    *int     `json:"index,omitempty"`
+	Entry      string   `json:"entry"`
+	Expected   []string `json:"expected"`
+	Actual     []string `json:"actual"`
+	Index      *int     `json:"index,omitempty"`
+	Suggestion string   `json:"suggestion,omitempty"`
 }
 
 // ChunkShapeData is the data of a chunk-shape. Expected is "module" or

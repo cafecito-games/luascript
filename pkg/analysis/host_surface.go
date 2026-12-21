@@ -147,7 +147,7 @@ func (conversion *surfaceConversion) run(surface luascript.HostSurface) (Profile
 	// whose enums nothing refers to reaches this point.
 	if len(surface.Enums) > 0 {
 		return Profile{}, conversion.fail(elementPath(memberPath(rootPath, "enums"), 0),
-			"a string enum has no version 1 counterpart and is never converted to a symbol set; remove it or author the profile directly")
+			"string enums are not converted automatically; declare a union of literals in the profile")
 	}
 	return profile, nil
 }
@@ -455,7 +455,7 @@ func (conversion *surfaceConversion) unsupportedTypeReason(text string) string {
 		return "a type is required; an untyped declaration is never widened to any"
 	}
 	if _, isEnum := conversion.enums[trimmed]; isEnum {
-		return "type " + quoted + " refers to a string enum, which has no version 1 counterpart and is never converted to a symbol set"
+		return "type " + quoted + " refers to a string enum; declare a union of literals in the profile"
 	}
 	if canonical, ok := primitiveAliases[lowered]; ok {
 		return "type " + quoted + " is not an exact primitive name; write " + strconv.Quote(canonical)
@@ -464,7 +464,7 @@ func (conversion *surfaceConversion) unsupportedTypeReason(text string) string {
 	case trimmed != text:
 		return "type " + quoted + " has surrounding whitespace; write the exact name"
 	case strings.ContainsAny(trimmed, `"'`):
-		return "type " + quoted + " is a literal, which has no version 1 counterpart"
+		return "type " + quoted + " is a literal; declare a literal type in the profile"
 	case strings.HasPrefix(lowered, "fun("), lowered == "function", lowered == "func":
 		return "type " + quoted + " is a function type string; declare the function with typed params and returns instead"
 	case strings.Contains(trimmed, "|"):

@@ -29,7 +29,7 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 		"capabilities": {
 			"positionEncoding": "utf-16",
 			"textDocumentSync": {"openClose": true, "change": 1},
-			"completionProvider": {"triggerCharacters": [".", ":"]},
+			"completionProvider": {"triggerCharacters": [".", ":", "\"", "'"]},
 			"hoverProvider": true,
 			"signatureHelpProvider": {"triggerCharacters": ["(", ","]},
 			"codeActionProvider": true,

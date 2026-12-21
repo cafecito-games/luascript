@@ -63,6 +63,7 @@
           "properties": {
             "set": {"type": "string", "minLength": 1},
             "symbol": {"type": "string", "minLength": 1},
+            "literal": {"type": "string"},
             "optional": {"$ref": "#/$defs/type"},
             "list": {"$ref": "#/$defs/type"},
             "union": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/type"}},

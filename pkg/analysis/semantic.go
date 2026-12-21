@@ -611,6 +611,9 @@ func (view *SemanticView) Members(value Value) []*Member {
 	if declared.Optional != nil {
 		declared = *declared.Optional
 	}
+	if isStringType(declared) {
+		return view.libraryMembers("string")
+	}
 	switch declared.Kind() {
 	case TypeKindSet:
 		symbols := view.members.setMembers(declared.Set)
@@ -622,9 +625,6 @@ func (view *SemanticView) Members(value Value) []*Member {
 	case TypeKindNamed:
 	default:
 		return nil
-	}
-	if declared.Name == TypeString {
-		return view.libraryMembers("string")
 	}
 	definition, ok := view.members.profile.Types[declared.Name]
 	if !ok {

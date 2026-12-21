@@ -126,7 +126,7 @@ func positionOffset(sourceMap *analysis.SourceMap, position analysis.Position) (
 func completionFeature() feature {
 	return feature{
 		advertise: func(capabilities map[string]any) {
-			capabilities["completionProvider"] = map[string]any{"triggerCharacters": []string{".", ":"}}
+			capabilities["completionProvider"] = map[string]any{"triggerCharacters": []string{".", ":", `"`, "'"}}
 		},
 		requests: map[string]prepareFunc{"textDocument/completion": atPosition(completion)},
 	}

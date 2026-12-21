@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/cafecito-games/luascript/internal/luastrings"
 )
 
 // CodeActionKind is the kind of a code action. The values are the
@@ -90,7 +92,8 @@ type CodeActionWithEntrySnippet struct {
 //
 // An unknown-global, unknown-member or unknown-symbol that carries a
 // suggestion gets an action that replaces the mistaken name, and only the
-// name, with it. A diagnostic without a suggestion gets none. A
+// name, with it. For a misspelled string in an argument, comparison or
+// return, a unique suggestion replaces the literal including its quotes. A
 // missing-entry gets an action that inserts an empty definition of the
 // entry, as EntryFunctionSnippet writes it, directly before the statement
 // that returns the module. That needs one insertion point: the chunk has
@@ -173,7 +176,8 @@ func (view *SemanticView) codeActions(options CodeActionOptions, snippetSupport 
 // fixable reports whether a diagnostic has a code some action resolves.
 func fixable(diagnostic Diagnostic) bool {
 	switch diagnostic.Code {
-	case CodeUnknownGlobal, CodeUnknownMember, CodeUnknownSymbol, CodeMissingEntry:
+	case CodeUnknownGlobal, CodeUnknownMember, CodeUnknownSymbol, CodeMissingEntry,
+		CodeArgumentType, CodeComparisonType, CodeReturnType:
 		return true
 	}
 	return false
@@ -239,6 +243,12 @@ func (view *SemanticView) nameReplacement(diagnostic Diagnostic) (name, suggesti
 		name, suggestion = data.Name, data.Suggestion
 	case UnknownSymbolData:
 		name, suggestion = data.Name, data.Suggestion
+	case ArgumentTypeData:
+		return view.literalReplacement(diagnostic, data.Suggestion)
+	case ComparisonTypeData:
+		return view.literalReplacement(diagnostic, data.Suggestion)
+	case ReturnTypeData:
+		return view.literalReplacement(diagnostic, data.Suggestion)
 	}
 	if name == "" || !isIdentifierName(suggestion) {
 		return name, suggestion, TextEdit{}, false
@@ -253,6 +263,19 @@ func (view *SemanticView) nameReplacement(diagnostic Diagnostic) (name, suggesti
 		replacement = written[:1] + suggestion + written[:1]
 	}
 	return name, suggestion, TextEdit{Range: diagnostic.Range, NewText: replacement}, true
+}
+
+func (view *SemanticView) literalReplacement(diagnostic Diagnostic, suggestion string) (string, string, TextEdit, bool) {
+	index, ok := view.snapshot.TokenAt(diagnostic.Span.Start)
+	if suggestion == "" || !ok {
+		return "", "", TextEdit{}, false
+	}
+	token := view.snapshot.tokens[index]
+	if token.span != diagnostic.Span || token.decoded == nil {
+		return "", "", TextEdit{}, false
+	}
+	text := luastrings.Quote(suggestion, literalQuote(view.snapshot.source[token.span.Start]))
+	return *token.decoded, suggestion, TextEdit{Range: diagnostic.Range, NewText: text}, true
 }
 
 // entryInsertion builds the plain edit and optional snippet that define a

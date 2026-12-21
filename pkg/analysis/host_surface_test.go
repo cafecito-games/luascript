@@ -414,7 +414,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 			name:   "enum literal",
 			mutate: func(surface *luascript.HostSurface) { surface.Functions[0].Params[0].Type = `"easy"` },
 			path:   "$.functions[0].params[0].type",
-			reason: `type "\"easy\"" is a literal, which has no version 1 counterpart`,
+			reason: `type "\"easy\"" is a literal; declare a literal type in the profile`,
 		},
 		{
 			name: "enum reference",
@@ -423,7 +423,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 				surface.Handles[1].Fields[1].Type = "Mood"
 			},
 			path:   "$.handles[1].fields[1].type",
-			reason: `type "Mood" refers to a string enum, which has no version 1 counterpart and is never converted to a symbol set`,
+			reason: `type "Mood" refers to a string enum; declare a union of literals in the profile`,
 		},
 		{
 			name: "unreferenced enum declaration",
@@ -431,7 +431,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 				surface.Enums = []luascript.SurfaceEnum{{Name: "Mood", Values: []string{"calm", "angry"}}}
 			},
 			path:   "$.enums[0]",
-			reason: "a string enum has no version 1 counterpart and is never converted to a symbol set; remove it or author the profile directly",
+			reason: "string enums are not converted automatically; declare a union of literals in the profile",
 		},
 		{
 			name:   "union",

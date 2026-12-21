@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -451,6 +452,11 @@ func (validation *validator) typeExpression(expression Type, path string, depth 
 		return validation.setReference(expression.Set, memberPath(path, "set"))
 	case TypeKindSymbol:
 		return validation.setReference(expression.Symbol, memberPath(path, "symbol"))
+	case TypeKindLiteral:
+		if !utf8.ValidString(*expression.Literal) {
+			return validation.fail(memberPath(path, "literal"), "a literal must be a valid UTF-8 string")
+		}
+		return nil
 	case TypeKindOptional:
 		return validation.typeExpression(*expression.Optional, memberPath(path, "optional"), depth+1)
 	case TypeKindList:
