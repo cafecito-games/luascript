@@ -60,7 +60,7 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		"symbol-at-position":     true,
 		"prepare-call-hierarchy": true, "incoming-calls": true, "outgoing-calls": true,
 		"folding-ranges": true, "selection-ranges": true, "inlay-hints": true,
-		"format": true, "format-range": true, "format-on-type": true,
+		"format": true, "format-range": true, "format-ranges": true, "format-on-type": true,
 	}, names)
 	_, ok := headless.Lookup("reformat")
 	assert.False(t, ok)
@@ -265,6 +265,7 @@ func TestClientCapabilitiesAnnounceTheHeadlessClient(t *testing.T) {
 		"hover":{"contentFormat":["markdown","plaintext"]},
 		"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown","plaintext"],"parameterInformation":{"labelOffsetSupport":true}}},
 		"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+		"rangeFormatting":{"rangesSupport":true},
 		"rename":{"prepareSupport":true}
 	}}`, encoded)
 

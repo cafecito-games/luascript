@@ -216,3 +216,28 @@ func TestInlayTypeHintArgumentsRequireBooleanValues(t *testing.T) {
 		require.ErrorContains(t, err, `argument "inlayTypeHints" must be a boolean`, raw)
 	}
 }
+
+func TestFormatRangesValidatesHeadlessRangePairs(t *testing.T) {
+	query := query(t, "format-ranges")
+	sourceMap, err := analysis.NewSourceMap([]byte("return  '🎵'"))
+	require.NoError(t, err)
+	params, err := query.RequestParams(headless.DefaultURI, sourceMap, 0, headless.Arguments{"ranges": []int{}})
+	require.NoError(t, err)
+	assert.Equal(t, "[]", encode(t, params["ranges"]))
+
+	for _, testCase := range []struct {
+		ranges any
+		detail string
+	}{
+		{"0,0", "a list of offsets"},
+		{[]int{0}, "give a start and end byte offset for every range"},
+		{[]int{1, 0}, "span ends before it starts"},
+		{make([]int, 2*analysis.MaxFormatRanges+2), "give at most 1024 ranges"},
+		{[]int{0, 10}, "byte offset is inside a UTF-8 sequence"},
+	} {
+		params, err := query.RequestParams(headless.DefaultURI, sourceMap, 0, headless.Arguments{"ranges": testCase.ranges})
+		require.ErrorIs(t, err, headless.ErrInvalidInput)
+		require.ErrorContains(t, err, testCase.detail)
+		assert.Nil(t, params)
+	}
+}

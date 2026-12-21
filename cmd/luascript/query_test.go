@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -106,6 +107,7 @@ func TestPublishedFixturesAgreeAcrossGoCommandLineAndStdioServer(t *testing.T) {
 		"format-indents-with-tabs", "format-two-spaces-crlf-keeps-strings-and-comments",
 		"format-already-formatted", "format-missing-end-no-edits",
 		"format-range-two-lines", "format-range-from-marker-to-end",
+		"format-ranges-disjoint-after-emoji-crlf", "format-ranges-empty",
 		"format-on-type-inserts-end-after-function", "format-on-type-end-already-there",
 		"format-on-type-nested-then-spaces-crlf", "format-on-type-inside-long-comment",
 		"format-on-type-inside-long-string", "format-on-type-malformed-source", "format-on-type-other-character",
@@ -829,4 +831,42 @@ func TestEditingQueriesTakePlacesAndOptionsAsFlags(t *testing.T) {
 	usage := invokeCLI("", "format-range", "--help").stdout
 	assert.Contains(t, usage, "[--start <offset>] [--end <offset>] [--insert-spaces] [--tab-size <integer>] <script.lua | ->")
 	assert.Contains(t, invokeCLI("", "selection-ranges", "--help").stdout, " --offsets <offsets> <script.lua | ->")
+}
+
+func TestFormatRangesCLI(t *testing.T) {
+	source := "do\r\nf( '🎵' )\r\ng( 2 )\r\nend"
+	point := strings.Index(source, "g(")
+	pointPair := fmt.Sprintf("%d,%d", point, point)
+	single := invokeCLI(source, "format-range", "--start", strconv.Itoa(point), "--end", strconv.Itoa(point), "-")
+	require.Zero(t, single.code, single.stderr)
+	require.NotEqual(t, "[]\n", single.stdout)
+	multi := invokeCLI(source, "format-ranges", "--offsets", pointPair, "-")
+	require.Zero(t, multi.code, multi.stderr)
+	assert.Equal(t, single.stdout, multi.stdout)
+
+	for _, flags := range [][]string{nil, {"--offsets="}} {
+		arguments := append([]string{"format-ranges"}, flags...)
+		result := invokeCLI(source, append(arguments, "-")...)
+		require.Zero(t, result.code, result.stderr)
+		assert.Equal(t, "[]\n", result.stdout)
+	}
+	for _, testCase := range []struct {
+		offsets string
+		message string
+	}{
+		{"1", "give a start and end byte offset for every range"},
+		{"0,1,3,2", "span ends before it starts"},
+		{"0,1,9,9", "byte offset is inside a UTF-8 sequence"},
+		{"0,1,99,99", "byte offset is outside the source"},
+		{"0,,1", "is not a byte offset"},
+		{strings.Repeat("0,0,", analysis.MaxFormatRanges) + "0,0", "give at most 1024 ranges"},
+	} {
+		result := invokeCLI(source, "format-ranges", "--offsets", testCase.offsets, "-")
+		assert.Equal(t, 2, result.code)
+		assert.Empty(t, result.stdout)
+		assert.Contains(t, result.stderr, testCase.message)
+	}
+	help := invokeCLI("", "format-ranges", "--help")
+	assert.Contains(t, help.stdout, "[--offsets <offsets>]")
+	assert.Contains(t, help.stdout, "start,end UTF-8 byte offsets")
 }

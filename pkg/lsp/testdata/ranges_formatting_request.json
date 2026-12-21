@@ -1,0 +1,36 @@
+{
+  "id": 901,
+  "jsonrpc": "2.0",
+  "method": "textDocument/rangesFormatting",
+  "params": {
+    "options": {
+      "insertSpaces": false,
+      "tabSize": 0
+    },
+    "ranges": [
+      {
+        "start": {
+          "line": 3,
+          "character": 0
+        },
+        "end": {
+          "line": 3,
+          "character": 0
+        }
+      },
+      {
+        "start": {
+          "line": 1,
+          "character": 6
+        },
+        "end": {
+          "line": 2,
+          "character": 0
+        }
+      }
+    ],
+    "textDocument": {
+      "uri": "uzirworld-script:/wolf-hunt"
+    }
+  }
+}

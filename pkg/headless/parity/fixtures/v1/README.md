@@ -34,6 +34,7 @@ layout; in short:
 | `inlay-hints` | none, the start, or the start and end of the range | no | `inlayTypeHints` (optional boolean, passed to the server at initialization) |
 | `format` | none | no | `insertSpaces` (boolean) and `tabSize` (integer), both optional |
 | `format-range` | none, the start, or the start and end of the range | no | as `format` |
+| `format-ranges` | zero or more start,end pairs | no | as `format` |
 | `format-on-type` | one | no | `ch` (string, optional, default `"\n"`), and as `format` |
 
 The marker is removed before analysis. Its byte offset is the `--offset` of the
@@ -66,8 +67,8 @@ running it without its inputs. Each argument is one flag of the subcommand
 ### Places in the source
 
 Some queries take places in the source beyond a cursor: the positions of
-`selection-ranges` and the two ends of the range of `inlay-hints` and
-`format-range`. Such an argument is never a member of `arguments`. Like the
+`selection-ranges`, the two ends of the range of `inlay-hints` and
+`format-range`, and the start,end pairs of `format-ranges`. Such an argument is never a member of `arguments`. Like the
 cursor it is a `▮` marker in `source.lua`, which is a further addition to
 layout version 1: no fixture written before it has such a query, so none
 changes.
@@ -78,11 +79,12 @@ The markers are given out in the order they stand in the source:
 2. then one to each single place the query declares, in declaration order
    (`start`, then `end`);
 3. then all that remain to an argument that takes several places
-   (`positions`).
+   (`positions` or `ranges`).
 
 A source with fewer markers leaves the last arguments absent: an `inlay-hints`
 fixture without markers asks about the whole source, and one marker gives the
-start of a range that runs to the end. A missing required place, a marker no
+start of a range that runs to the end. A `format-ranges` fixture without
+markers selects no lines. A missing required place, a marker no
 argument takes, and a place written into `arguments` are rejected. Every marker
 is removed before analysis, and each offset counts the bytes of the source
 without any marker. On the command line a place is a byte offset (`--start`,
@@ -223,6 +225,8 @@ text.
 | `format-missing-end-no-edits` | format | Incomplete source is not laid out: `[]` |
 | `format-range-two-lines` | format-range | Two markers: only the two lines between them change, with four spaces |
 | `format-range-from-marker-to-end` | format-range | One marker: the range runs to the end of the source |
+| `format-ranges-disjoint-after-emoji-crlf` | format-ranges | Disjoint selections, one ending at column zero after an emoji and one caret, over CRLF |
+| `format-ranges-empty` | format-ranges | No markers: `[]` |
 | `format-on-type-inserts-end-after-function` | format-on-type | A line break after a parameter list indents the line and inserts `end` |
 | `format-on-type-end-already-there` | format-on-type | The same with the `end` present: indentation only, no second `end` |
 | `format-on-type-nested-then-spaces-crlf` | format-on-type | A `then` inside a function that has its `end`: the inner `end` is inserted, with spaces and CRLF |

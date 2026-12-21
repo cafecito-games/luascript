@@ -1,13 +1,18 @@
 package analysis
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
 
 // MaxFormatTabSize is the largest FormatOptions.TabSize.
 const MaxFormatTabSize = 16
+
+// MaxFormatRanges is the most spans one FormatRanges request accepts.
+const MaxFormatRanges = 1024
 
 // FormatOptions says how the editor indents. It is the only thing about
 // the style a caller chooses. The values are those of the protocol's
@@ -110,27 +115,88 @@ func (snapshot *SyntaxSnapshot) Format(options FormatOptions) ([]TextEdit, error
 // It fails as Format does, and for a span outside the source, inside a
 // UTF-8 sequence or ending before it starts.
 func (snapshot *SyntaxSnapshot) FormatRange(span Span, options FormatOptions) ([]TextEdit, error) {
+	return snapshot.FormatRanges([]Span{span}, options)
+}
+
+// FormatRanges returns the edits of Format on the union of the lines the
+// spans touch, with the same selection rules as FormatRange. Span order
+// and overlap do not affect the result. An empty list selects no lines.
+//
+// It fails as FormatRange does for any invalid span, and with
+// ErrInvalidQueryOptions for more than MaxFormatRanges spans.
+func (snapshot *SyntaxSnapshot) FormatRanges(spans []Span, options FormatOptions) ([]TextEdit, error) {
 	unit, err := options.indentUnit()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := snapshot.sourceMap.SpanToRange(span); err != nil {
-		return nil, err
+	if len(spans) > MaxFormatRanges {
+		return nil, fmt.Errorf("%w: %d ranges, over the limit of %d", ErrInvalidQueryOptions, len(spans), MaxFormatRanges)
+	}
+	if len(spans) == 0 {
+		return []TextEdit{}, nil
+	}
+	var single [1]Span
+	lines := single[:]
+	if len(spans) > 1 {
+		lines = make([]Span, len(spans))
+	}
+	for index, span := range spans {
+		if _, err := snapshot.sourceMap.SpanToRange(span); err != nil {
+			return nil, err
+		}
+		lines[index] = snapshot.touchedLines(span)
 	}
 	if !snapshot.Complete() {
 		return []TextEdit{}, nil
 	}
-	first, last := snapshot.lineOf(span.Start), snapshot.lineOf(span.End)
-	if last > first && snapshot.sourceMap.protocolLineStarts[last] == span.End {
-		last--
+	if len(lines) > 1 {
+		lines = mergeLineSpans(lines)
 	}
-	var selected []layoutEdit
-	for _, edit := range snapshot.layoutEdits(unit) {
-		if line := snapshot.lineOf(edit.span.Start); line >= first && line <= last {
+
+	edits := snapshot.layoutEdits(unit)
+	selected := edits[:0]
+	for _, edit := range edits {
+		for len(lines) > 0 && lines[0].End <= edit.span.Start {
+			lines = lines[1:]
+		}
+		if len(lines) == 0 {
+			break
+		}
+		if lines[0].Start <= edit.span.Start {
 			selected = append(selected, edit)
 		}
 	}
 	return snapshot.acceptLayout(selected)
+}
+
+// touchedLines expands a checked span to half-open byte bounds of the
+// selected lines. The final line includes the end-of-source position.
+func (snapshot *SyntaxSnapshot) touchedLines(span Span) Span {
+	starts := snapshot.sourceMap.protocolLineStarts
+	first, last := snapshot.lineOf(span.Start), snapshot.lineOf(span.End)
+	if last > first && starts[last] == span.End {
+		last--
+	}
+	end := len(snapshot.source) + 1
+	if last+1 < len(starts) {
+		end = starts[last+1]
+	}
+	return Span{Start: starts[first], End: end}
+}
+
+// mergeLineSpans sorts and compacts the selected line spans in place.
+func mergeLineSpans(lines []Span) []Span {
+	slices.SortFunc(lines, func(left, right Span) int { return cmp.Compare(left.Start, right.Start) })
+	merged := lines[:1]
+	for _, span := range lines[1:] {
+		last := &merged[len(merged)-1]
+		if span.Start <= last.End {
+			last.End = max(last.End, span.End)
+		} else {
+			merged = append(merged, span)
+		}
+	}
+	return merged
 }
 
 // layoutEdit replaces a run of whitespace with other whitespace, or with
