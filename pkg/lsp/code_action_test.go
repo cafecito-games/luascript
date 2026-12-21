@@ -3,6 +3,7 @@ package lsp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,12 +35,19 @@ func requiredEntriesProfile(t testing.TB) *analysis.ValidatedProfile {
 	return profile
 }
 
-func startRequiringEntries(t testing.TB, contributors ...lsp.Contributor) *lsptest.Session {
+func workspaceEditClient(t testing.TB, documentChanges, workspaceSnippets, completionSnippets bool) map[string]any {
 	t.Helper()
-	session := start(t, newServer(t, lsp.Options{Profile: requiredEntriesProfile(t), Limits: immediate(), Contributors: contributors}))
-	_, err := session.Initialize(snippetClient(exampleContextJSON(t)))
-	require.NoError(t, err)
-	return session
+	return map[string]any{
+		"initializationOptions": map[string]any{"defaultContext": exampleContextJSON(t)},
+		"capabilities": map[string]any{
+			"workspace": map[string]any{"workspaceEdit": map[string]bool{
+				"documentChanges": documentChanges, "snippetEditSupport": workspaceSnippets,
+			}},
+			"textDocument": map[string]any{"completion": map[string]any{
+				"completionItem": map[string]bool{"snippetSupport": completionSnippets},
+			}},
+		},
+	}
 }
 
 type sentAction struct {
@@ -54,16 +62,22 @@ type sentAction struct {
 // whole document, as a client does that sends back what it was pushed.
 func quickFixes(t testing.TB, session *lsptest.Session, uri, source string, diagnostics []json.RawMessage, only ...string) []sentAction {
 	t.Helper()
+	raw := requestQuickFixes(t, session, uri, source, diagnostics, only...)
+	var actions []sentAction
+	require.NoError(t, json.Unmarshal(raw, &actions))
+	require.NotNil(t, actions)
+	return actions
+}
+
+func requestQuickFixes(t testing.TB, session *lsptest.Session, uri, source string, diagnostics []json.RawMessage, only ...string) json.RawMessage {
+	t.Helper()
 	everything := map[string]any{
 		"start": map[string]any{"line": 0, "character": 0},
 		"end":   map[string]any{"line": strings.Count(source, "\n"), "character": 1 << 20},
 	}
 	result, err := session.Call("textDocument/codeAction", codeActionParams(uri, everything, diagnostics, only...))
 	require.NoError(t, err)
-	var actions []sentAction
-	require.NoError(t, json.Unmarshal(result, &actions))
-	require.NotNil(t, actions)
-	return actions
+	return result
 }
 
 // applyChanges applies the edits of an action the way a client does: by
@@ -135,7 +149,7 @@ func TestQuickFixWorkspaceEditFollowsTheSessionCapability(t *testing.T) {
 	_, err := legacy.Initialize(snippetClient(exampleContextJSON(t)))
 	require.NoError(t, err)
 	versioned := start(t, server)
-	_, err = versioned.Initialize(versionedClient(t))
+	_, err = versioned.Initialize(workspaceEditClient(t, true, true, false))
 	require.NoError(t, err)
 
 	source := optionHook("local wolf = '🐺' ctx.player.bag:take(items.pelte, 1)\nreturn pages.thanks")
@@ -170,7 +184,7 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 	release := make(chan struct{})
 	edits := []analysis.TextEdit{
 		{Range: analysis.Range{Start: analysis.Position{Character: 6}, End: analysis.Position{Character: 9}}, NewText: "hook"},
-		{Range: analysis.Range{Start: analysis.Position{Line: 1, Character: 7}, End: analysis.Position{Line: 1, Character: 10}}, NewText: "hook"},
+		{Range: analysis.Range{Start: analysis.Position{Line: 1, Character: 7}, End: analysis.Position{Line: 1, Character: 10}}, NewText: "hook -- $0"},
 	}
 	options := exampleOptions(t)
 	options.Contributors = []lsp.Contributor{{
@@ -189,7 +203,7 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 		},
 	}}
 	session := start(t, newServer(t, options))
-	_, err := session.Initialize(versionedClient(t))
+	_, err := session.Initialize(workspaceEditClient(t, true, true, true))
 	require.NoError(t, err)
 	require.NoError(t, session.Open(wolfURI, 7, clean))
 	pending, err := session.Request("textDocument/codeAction", codeActionParams(wolfURI, wholeLine(0), nil))
@@ -224,6 +238,9 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 		TextDocument: analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: 7},
 		Edits:        edits,
 	}}, action.Edit.DocumentChanges)
+	plainEdit, err := json.Marshal(action.Edit)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(plainEdit), string(mustField(t, actions[0], "edit")))
 	assert.JSONEq(t, `{"title":"Run","command":{"title":"Run","command":"held.run"}}`, string(actions[1]))
 
 	apply := func(version int, source string) (string, bool) {
@@ -236,38 +253,136 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 	}
 	text, applied := apply(7, clean)
 	require.True(t, applied)
-	assert.Equal(t, "local hook = {}\nreturn hook", text)
+	assert.Equal(t, "local hook = {}\nreturn hook -- $0", text)
 	text, applied = apply(8, newer)
 	require.False(t, applied)
 	assert.Equal(t, newer, text)
 }
 
-func TestMissingEntryQuickFixDefinesTheHookOnce(t *testing.T) {
-	session := startRequiringEntries(t)
-	source := "local npc = {} -- 🐺\r\nfunction npc.on_notice(ctx)\r\nend\r\nreturn npc\r\n"
-	require.NoError(t, session.Open(wolfURI, 1, source))
-	published, err := session.DiagnosticsAt(wolfURI, 1)
+func TestMissingEntryQuickFixFollowsTheWorkspaceEditCapabilities(t *testing.T) {
+	server := newServer(t, lsp.Options{Profile: requiredEntriesProfile(t), Limits: immediate()})
+	const before = "local npc = {}\r\nfunction npc.on_notice(ctx)\r\nend\r\n"
+	const definition = "function npc.on_option_chosen(ctx, option)"
+	drafts := []struct {
+		name, prefix, indent string
+		character            int
+	}{
+		{name: "indented return", prefix: "\t  ", indent: "\t  ", character: 3},
+		{name: "return after non-BMP text", prefix: "local label = '🐺' ", character: 19},
+	}
+	for _, documentChanges := range []bool{false, true} {
+		for _, workspaceSnippets := range []bool{false, true} {
+			for _, completionSnippets := range []bool{false, true} {
+				name := fmt.Sprintf("documentChanges=%t/snippetEditSupport=%t/completionSnippetSupport=%t",
+					documentChanges, workspaceSnippets, completionSnippets)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					for _, draft := range drafts {
+						t.Run(draft.name, func(t *testing.T) {
+							session := start(t, server)
+							_, err := session.Initialize(workspaceEditClient(t, documentChanges, workspaceSnippets, completionSnippets))
+							require.NoError(t, err)
+							source := before + draft.prefix + "return npc\r\n"
+							require.NoError(t, session.Open(wolfURI, 7, source))
+							published, err := session.DiagnosticsAt(wolfURI, 7)
+							require.NoError(t, err)
+							require.Equal(t, []string{"missing-entry"}, diagnosticCodes(t, published))
+							raw := requestQuickFixes(t, session, wolfURI, source, published.Diagnostics)
+							var actions []json.RawMessage
+							require.NoError(t, json.Unmarshal(raw, &actions))
+							require.Len(t, actions, 1)
+							assert.JSONEq(t, `"Define entry \"on_option_chosen\""`, string(mustField(t, actions[0], "title")))
+
+							position := analysis.Position{Line: 3, Character: draft.character}
+							insertion := analysis.Range{Start: position, End: position}
+							body := "\r\n" + draft.indent + "\t"
+							end := "\r\n" + draft.indent + "end\r\n" + draft.indent
+							plain := definition + body + end
+							fixed := applyMissingEntryWireEdit(t, source, mustField(t, actions[0], "edit"), insertion, plain,
+								definition+body+"$0"+end, documentChanges, workspaceSnippets)
+							assert.Equal(t, before+draft.prefix+plain+"return npc\r\n", fixed)
+							require.NoError(t, session.Change(wolfURI, 8, fixed))
+							republished, err := session.DiagnosticsAt(wolfURI, 8)
+							require.NoError(t, err)
+							assert.NotContains(t, diagnosticCodes(t, republished), "missing-entry")
+							assert.NotContains(t, diagnosticCodes(t, republished), "compile-error")
+							assert.Empty(t, quickFixes(t, session, wolfURI, fixed, published.Diagnostics))
+						})
+					}
+				})
+			}
+		}
+	}
+}
+
+func applyMissingEntryWireEdit(t *testing.T, source string, wireEdit json.RawMessage, insertion analysis.Range, plain, snippet string, documentChanges, workspaceSnippets bool) string {
+	t.Helper()
+	var documentChange []struct {
+		TextDocument analysis.VersionedTextDocumentIdentifier `json:"textDocument"`
+		Edits        []json.RawMessage                        `json:"edits"`
+	}
+	want := map[string]any{"changes": map[string][]analysis.TextEdit{wolfURI: {{Range: insertion, NewText: plain}}}}
+	var edit analysis.TextEdit
+	if documentChanges {
+		require.NoError(t, json.Unmarshal(mustField(t, wireEdit, "documentChanges"), &documentChange))
+		require.Len(t, documentChange, 1)
+		require.Len(t, documentChange[0].Edits, 1)
+		version := analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: 7}
+		wantEdit := map[string]any{"range": insertion, "newText": plain}
+		if workspaceSnippets {
+			wantEdit = map[string]any{"range": insertion, "snippet": map[string]string{"kind": "snippet", "value": snippet}}
+			var snippetEdit struct {
+				Range   analysis.Range `json:"range"`
+				Snippet struct {
+					Value string `json:"value"`
+				} `json:"snippet"`
+			}
+			require.NoError(t, json.Unmarshal(documentChange[0].Edits[0], &snippetEdit))
+			require.Equal(t, 1, strings.Count(snippetEdit.Snippet.Value, "$0"))
+			edit = analysis.TextEdit{Range: snippetEdit.Range, NewText: strings.Replace(snippetEdit.Snippet.Value, "$0", "", 1)}
+		} else {
+			require.NoError(t, json.Unmarshal(documentChange[0].Edits[0], &edit))
+		}
+		want = map[string]any{"documentChanges": []any{map[string]any{"textDocument": version, "edits": []any{wantEdit}}}}
+	} else {
+		var changes map[string][]analysis.TextEdit
+		require.NoError(t, json.Unmarshal(mustField(t, wireEdit, "changes"), &changes))
+		require.Len(t, changes[wolfURI], 1)
+		edit = changes[wolfURI][0]
+	}
+	encoded, err := json.Marshal(want)
 	require.NoError(t, err)
-	require.Equal(t, []string{"missing-entry"}, diagnosticCodes(t, published))
+	assert.JSONEq(t, string(encoded), string(wireEdit))
+	assert.Equal(t, plain, edit.NewText)
+	return applyChanges(t, source, []analysis.TextEdit{edit})
+}
 
-	actions := quickFixes(t, session, wolfURI, source, published.Diagnostics)
-	require.Len(t, actions, 1)
-	assert.Equal(t, `Define entry "on_option_chosen"`, actions[0].Title)
-	assert.Equal(t, []analysis.TextEdit{{
-		Range:   analysis.Range{Start: analysis.Position{Line: 3}, End: analysis.Position{Line: 3}},
-		NewText: "function npc.on_option_chosen(ctx, option)\r\n\t\r\nend\r\n",
-	}}, actions[0].Edit.Changes[wolfURI])
-
-	fixed := applyChanges(t, source, actions[0].Edit.Changes[wolfURI])
-	require.NoError(t, session.Change(wolfURI, 2, fixed))
-	republished, err := session.DiagnosticsAt(wolfURI, 2)
+func TestMissingEntrySnippetsStillRequireOneSafeInsertionPoint(t *testing.T) {
+	server := newServer(t, lsp.Options{Profile: requiredEntriesProfile(t), Limits: immediate()})
+	session := start(t, server)
+	_, err := session.Initialize(workspaceEditClient(t, true, true, true))
 	require.NoError(t, err)
-	assert.NotContains(t, diagnosticCodes(t, republished), "missing-entry")
-	assert.NotContains(t, diagnosticCodes(t, republished), "compile-error")
+	const unambiguous = "local npc = {}\nfunction npc.on_notice(ctx) end\nreturn npc"
+	require.NoError(t, session.Open(wolfURI, 1, unambiguous))
+	old, err := session.DiagnosticsAt(wolfURI, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"missing-entry"}, diagnosticCodes(t, old))
+	assert.Len(t, quickFixes(t, session, wolfURI, unambiguous, old.Diagnostics), 1)
 
-	// The client still holds the old diagnostic. The entry is defined now,
-	// so asking again must not define it a second time.
-	assert.Empty(t, quickFixes(t, session, wolfURI, fixed, published.Diagnostics))
+	const moved = "\n" + unambiguous
+	require.NoError(t, session.Change(wolfURI, 2, moved))
+	current, err := session.DiagnosticsAt(wolfURI, 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"missing-entry"}, diagnosticCodes(t, current))
+	assert.Empty(t, quickFixes(t, session, wolfURI, moved, old.Diagnostics))
+	assert.Len(t, quickFixes(t, session, wolfURI, moved, current.Diagnostics), 1)
+
+	const ambiguous = "local npc = {}\nfunction npc.on_notice(ctx) end\nif true then return npc end\nreturn npc"
+	require.NoError(t, session.Change(wolfURI, 3, ambiguous))
+	current, err = session.DiagnosticsAt(wolfURI, 3)
+	require.NoError(t, err)
+	require.Contains(t, diagnosticCodes(t, current), "missing-entry")
+	assert.Empty(t, quickFixes(t, session, wolfURI, ambiguous, current.Diagnostics))
 }
 
 func TestStaleDiagnosticsGetNoQuickFix(t *testing.T) {

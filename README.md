@@ -943,9 +943,13 @@ target the requested URI. When the client announces
 `workspace.workspaceEdit.documentChanges`, the action carries a single
 `edit.documentChanges` entry with the text version captured by the request.
 This lets clients reject an edit after the text changes. Clients without
-that capability receive `edit.changes`. In Go,
+that capability receive `edit.changes`. A client that also announces
+`workspace.workspaceEdit.snippetEditSupport` receives an LSP 3.18 snippet edit
+for a missing-entry fix, which places the caret in the new hook body.
+Completion snippet support is negotiated independently. Plain edits insert
+the same Lua text. In Go,
 `view.CodeActions(analysis.CodeActionOptions{URI, Span, Diagnostics, Only})`
-returns the same actions.
+returns the plain actions.
 
 ## Headless queries
 

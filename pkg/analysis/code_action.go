@@ -75,6 +75,15 @@ func (action CodeAction) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// CodeActionWithEntrySnippet pairs a quick fix with the snippet form of
+// its edit when the fix defines a missing entry.
+type CodeActionWithEntrySnippet struct {
+	CodeAction
+	// EntrySnippet is empty unless the action defines a missing entry.
+	// Its text replaces Edits[0].NewText when a client applies snippets.
+	EntrySnippet string
+}
+
 // CodeActions returns the fixes the view can prove for the diagnostics of
 // a request, in the order the view reports those diagnostics. It is never
 // nil.
@@ -98,43 +107,67 @@ func (action CodeAction) MarshalJSON() ([]byte, error) {
 //
 // The result depends only on the view and the options.
 func (view *SemanticView) CodeActions(options CodeActionOptions) ([]CodeAction, error) {
+	actions := []CodeAction{}
+	err := view.codeActions(options, false, func(action CodeAction, _ string) {
+		actions = append(actions, action)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return actions, nil
+}
+
+// CodeActionsWithEntrySnippets returns CodeActions with the optional snippet
+// text for built-in missing-entry fixes. With snippetSupport disabled, all
+// EntrySnippet fields are empty.
+func (view *SemanticView) CodeActionsWithEntrySnippets(options CodeActionOptions, snippetSupport bool) ([]CodeActionWithEntrySnippet, error) {
+	actions := []CodeActionWithEntrySnippet{}
+	err := view.codeActions(options, snippetSupport, func(action CodeAction, snippet string) {
+		actions = append(actions, CodeActionWithEntrySnippet{CodeAction: action, EntrySnippet: snippet})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return actions, nil
+}
+
+func (view *SemanticView) codeActions(options CodeActionOptions, snippetSupport bool, offer func(CodeAction, string)) error {
 	sourceMap := view.snapshot.sourceMap
 	if options.Span.End < options.Span.Start {
-		return nil, fmt.Errorf("%w: %d to %d", ErrInvalidSpan, options.Span.Start, options.Span.End)
+		return fmt.Errorf("%w: %d to %d", ErrInvalidSpan, options.Span.Start, options.Span.End)
 	}
 	for _, offset := range [...]int{options.Span.Start, options.Span.End} {
 		if err := sourceMap.CheckOffset(offset); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	actions := []CodeAction{}
 	if !wantsActionKind(options.Only, CodeActionQuickFix) || !slices.ContainsFunc(options.Diagnostics, fixable) {
-		return actions, nil
+		return nil
 	}
 	for _, current := range view.Diagnostics() {
 		if !fixable(current) || current.Span.Start > options.Span.End || options.Span.Start > current.Span.End ||
 			!slices.ContainsFunc(options.Diagnostics, func(held Diagnostic) bool { return sameDiagnostic(held, current) }) {
 			continue
 		}
-		var title string
+		var title, snippet string
 		var edit TextEdit
 		var proven bool
 		if missing, isMissing := current.Data.(MissingEntryData); isMissing {
 			title = "Define entry " + strconv.Quote(missing.Entry)
-			edit, proven = view.entryInsertion(missing.Entry)
+			edit, snippet, proven = view.entryInsertion(missing.Entry, snippetSupport)
 		} else {
 			var name, suggestion string
 			name, suggestion, edit, proven = view.nameReplacement(current)
 			title = "Change " + strconv.Quote(name) + " to " + strconv.Quote(suggestion)
 		}
 		if proven {
-			actions = append(actions, CodeAction{
+			offer(CodeAction{
 				Title: title, Kind: CodeActionQuickFix, Diagnostics: []Diagnostic{current},
 				IsPreferred: true, URI: options.URI, Edits: []TextEdit{edit},
-			})
+			}, snippet)
 		}
 	}
-	return actions, nil
+	return nil
 }
 
 // fixable reports whether a diagnostic has a code some action resolves.
@@ -222,17 +255,17 @@ func (view *SemanticView) nameReplacement(diagnostic Diagnostic) (name, suggesti
 	return name, suggestion, TextEdit{Range: diagnostic.Range, NewText: replacement}, true
 }
 
-// entryInsertion builds the edit that defines a missing entry directly
-// before the statement that returns the module, where the name the
-// statement returns is in scope and holds the module table.
-func (view *SemanticView) entryInsertion(name string) (TextEdit, bool) {
+// entryInsertion builds the plain edit and optional snippet that define a
+// missing entry directly before the statement that returns the module. The
+// name that statement returns is still in scope and holds the module table.
+func (view *SemanticView) entryInsertion(name string, snippetSupport bool) (TextEdit, string, bool) {
 	module := view.module
 	if module.Status != ModuleResolved || len(module.Returns) != 1 {
-		return TextEdit{}, false
+		return TextEdit{}, "", false
 	}
 	statement := module.Returns[0]
 	if statement.incomplete || statement.parent != presentChild(view.snapshot.root, RoleBody) {
-		return TextEdit{}, false
+		return TextEdit{}, "", false
 	}
 	var returned *Node
 	values := 0
@@ -242,15 +275,15 @@ func (view *SemanticView) entryInsertion(name string) (TextEdit, bool) {
 	}
 	if values != 1 || returned.kind != NodeNameExpression || returned.Missing() || returned.incomplete ||
 		view.ValueOf(returned).table != module.Table {
-		return TextEdit{}, false
+		return TextEdit{}, "", false
 	}
 	index := slices.IndexFunc(view.missingEntries(nil), func(entry EntryBinding) bool { return entry.Name == name })
 	if index < 0 {
-		return TextEdit{}, false
+		return TextEdit{}, "", false
 	}
 	entry := view.missingEntries(nil)[index]
 	if entry.Status != EntryMissing {
-		return TextEdit{}, false
+		return TextEdit{}, "", false
 	}
 
 	source := view.snapshot.source
@@ -267,7 +300,17 @@ func (view *SemanticView) entryInsertion(name string) (TextEdit, bool) {
 	if terminator := strings.IndexByte(source, '\n'); terminator > 0 && source[terminator-1] == '\r' {
 		lineEnding = "\r\n"
 	}
-	definition := EntryFunctionSnippet(returned.Text(), name, entry.Entry, false).Text
-	text := strings.ReplaceAll(definition, "\n", lineEnding+indentation) + lineEnding + indentation
-	return TextEdit{Range: view.rangeOf(Span{Start: start, End: start}), NewText: text}, true
+	linePrefix := lineEnding + indentation
+	format := func(definition EntrySnippet) string {
+		return strings.ReplaceAll(definition.Text, "\n", linePrefix) + linePrefix
+	}
+	edit := TextEdit{
+		Range:   view.rangeOf(Span{Start: start, End: start}),
+		NewText: format(EntryFunctionSnippet(returned.Text(), name, entry.Entry, false)),
+	}
+	var snippet string
+	if snippetSupport {
+		snippet = format(EntryFunctionSnippet(returned.Text(), name, entry.Entry, true))
+	}
+	return edit, snippet, true
 }
