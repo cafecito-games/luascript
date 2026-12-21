@@ -655,6 +655,33 @@ describe shape; rules that depend on other declarations or on the live sandbox
 are enforced by the Go validator alone. A standalone example profile and
 context are in [pkg/analysis/examples](pkg/analysis/examples).
 
+### Describing a returned function
+
+For a script called through `VM.Call` or `VM.Call1`, set `chunk.returns` to
+`"function"` and describe the single `chunk.entry`. The
+[example profile](pkg/analysis/examples/function-profile.json) declares
+`Context.tick`, an empty `Args` type and a string result. The
+[document context](pkg/analysis/examples/function-context.json) adds
+`Args.threshold` for this script. The [Go example](pkg/analysis/example_function_test.go)
+builds both declarations in memory.
+
+Run the example from the repository root. An empty array means the script
+passed analysis.
+
+```sh
+go run ./cmd/luascript diagnose \
+  --profile pkg/analysis/examples/function-profile.json \
+  --context pkg/analysis/examples/function-context.json \
+  pkg/analysis/examples/function.lua
+```
+
+The [script](pkg/analysis/examples/function.lua) returns a local function
+named `act`. Returning a function literal works too. Both receive the declared
+types by position, so authors can choose parameter names and omit unused
+trailing parameters. The entry can specify `forbid_effects`, including effects
+reached through helpers. For a returned table use `"module"` and named
+`entries`. Omit `chunk` to impose no entry contract.
+
 ### Converting an existing `HostSurface`
 
 A typed profile authored directly is the authoritative interface, and what a
@@ -694,6 +721,7 @@ view.ValueOf(expression) // Bag for "ctx.player.bag", through aliases and method
 view.CallOf(call)        // the method invoked, its signature and its results
 view.ExpectedAt(offset)  // an items symbol after "bag:take(", pages after "return "
 view.Module()            // the returned table and the entries bound on it
+view.Entries()           // module bindings or one directly returned entry named "return"
 ```
 
 Entry parameters take their declared types by position, whatever the script
@@ -729,7 +757,7 @@ has source `luascript`, a stable code, and a data object for tooling:
 | `unavailable` | a gated declaration whose `when` fails, or an excluded builtin | `name`, then `failed` or `excluded` and `exclusion` |
 | `argument-count`, `argument-type` | a call that does not fit a host signature | `expected`, `actual`, `callee`, plus `argument` and `parameter` |
 | `return-type` | an entry function that returns the wrong values or ends without returning | `entry`, `expected`, `actual`, `index` |
-| `chunk-shape` | a chunk that does not return its module, or an entry that is not a function | `expected`, `actual`, `entry` |
+| `chunk-shape` | a chunk that violates its declared return shape, or a non-function module entry | `expected`, `actual`, `entry` |
 | `missing-entry` | a required, available entry the module lacks | `entry` |
 | `analysis-limit` | an exhausted analysis budget | `limit`, `maximum` |
 

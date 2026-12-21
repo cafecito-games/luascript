@@ -55,17 +55,38 @@
       "additionalProperties": {"$ref": "#/$defs/type_definition"}
     },
     "chunk": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["returns"],
-      "properties": {
-        "returns": {"const": "module"},
-        "entries": {
+      "oneOf": [
+        {
           "type": "object",
-          "propertyNames": {"$ref": "#/$defs/identifier"},
-          "additionalProperties": {"$ref": "#/$defs/entry"}
+          "additionalProperties": false,
+          "required": ["returns"],
+          "properties": {
+            "returns": {"const": "module"},
+            "entries": {
+              "type": "object",
+              "propertyNames": {"$ref": "#/$defs/identifier"},
+              "additionalProperties": {"$ref": "#/$defs/entry"}
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["returns", "entry"],
+          "properties": {
+            "returns": {"const": "function"},
+            "entry": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "params": {"$ref": "#/$defs/params"},
+                "returns": {"$ref": "#/$defs/returns"},
+                "forbid_effects": {"$ref": "#/$defs/effects"}
+              }
+            }
+          }
         }
-      }
+      ]
     }
   },
   "$defs": {

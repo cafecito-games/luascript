@@ -1,0 +1,70 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 10
+      },
+      "end": {
+        "line": 1,
+        "character": 13
+      }
+    },
+    "severity": 1,
+    "code": "unknown-member",
+    "source": "luascript",
+    "message": "\"tik\" is not a member of Context; did you mean \"tick\"?",
+    "data": {
+      "name": "tik",
+      "receiver": "Context",
+      "suggestion": "tick"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 24
+      },
+      "end": {
+        "line": 1,
+        "character": 32
+      }
+    },
+    "severity": 1,
+    "code": "unknown-member",
+    "source": "luascript",
+    "message": "\"threshol\" is not a member of Args; did you mean \"threshold\"?",
+    "data": {
+      "name": "threshol",
+      "receiver": "Args",
+      "suggestion": "threshold"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 9
+      },
+      "end": {
+        "line": 2,
+        "character": 14
+      }
+    },
+    "severity": 1,
+    "code": "return-type",
+    "source": "luascript",
+    "message": "result 1 of entry \"return\" must be string, got boolean",
+    "data": {
+      "entry": "return",
+      "expected": [
+        "string"
+      ],
+      "actual": [
+        "boolean"
+      ],
+      "index": 0
+    }
+  }
+]

@@ -456,8 +456,7 @@ func (state *inference) analyzeFunction(function *Function) {
 	exits := state.block(body)
 	switch {
 	case function.IsChunk():
-		// What the chunk returns is the module, which resolveModule reads
-		// from the return statements themselves.
+		// resolveChunk reads the return statements themselves.
 	case function.node.incomplete || function.hasGoto:
 		state.joinResults(function, unknownResults)
 	case !exits:
@@ -730,11 +729,14 @@ func (state *inference) returnStatement(statement *Node) {
 		state.joinResults(state.function, list)
 		return
 	}
-	// The host calls a returned module only through its declared entries.
-	// Anything else the chunk returns is out of the analysis's sight.
+	// The host calls the first result through the entry contract.
+	// resolveChunk escapes candidates if the target proves ambiguous.
 	for index, value := range list.values {
-		if index == 0 && value.kind == ValueTable && state.profile.Chunk != nil {
-			continue
+		if chunk := state.profile.Chunk; index == 0 && chunk != nil {
+			if chunk.Returns == ChunkReturnsModule && value.kind == ValueTable ||
+				chunk.Returns == ChunkReturnsFunction && value.kind == ValueFunction {
+				continue
+			}
 		}
 		state.escape(value)
 	}

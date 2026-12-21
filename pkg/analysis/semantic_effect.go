@@ -30,7 +30,7 @@ type effectSummary struct {
 // effectReach records that a restricted entry reaches a function, and the
 // call that reached it first.
 type effectReach struct {
-	// entry indexes the view's module entries.
+	// entry indexes the view's entry bindings.
 	entry int
 	// caller and call are nil for the entry function itself.
 	caller *Function
@@ -152,7 +152,7 @@ func (view *SemanticView) propagateEffects() {
 		return
 	}
 	var restricted []int
-	for index, entry := range view.module.Entries {
+	for index, entry := range view.entries {
 		if entry.Status == EntryBound && entry.Function != nil && entry.Available && len(entry.Entry.ForbidEffects) > 0 {
 			restricted = append(restricted, index)
 		}
@@ -174,7 +174,7 @@ func (view *SemanticView) propagateEffects() {
 		view.limits = append(view.limits, LimitExceeded{Limit: LimitEffectSteps, Maximum: maximum})
 	}
 	for _, index := range restricted {
-		entry := view.module.Entries[index]
+		entry := view.entries[index]
 		if !spend() {
 			exhausted()
 			return
@@ -271,7 +271,7 @@ func (view *SemanticView) EffectRestrictions(function *Function) []EffectRestric
 	}
 	restrictions := make([]EffectRestriction, len(reached))
 	for position, reach := range reached {
-		entry := view.module.Entries[reach.entry]
+		entry := view.entries[reach.entry]
 		restrictions[position] = EffectRestriction{
 			Entry:    entry.Name,
 			Function: entry.Function,
@@ -305,7 +305,7 @@ func (view *SemanticView) ForbiddenEffects(function *Function, member *Member) [
 	}
 	var forbidden []ForbiddenEffect
 	for _, reach := range view.effects.reached[function] {
-		entry := view.module.Entries[reach.entry]
+		entry := view.entries[reach.entry]
 		for _, effect := range member.effects {
 			if slices.Contains(entry.Entry.ForbidEffects, effect) {
 				forbidden = append(forbidden, ForbiddenEffect{Entry: entry.Name, Effect: effect})
@@ -365,7 +365,7 @@ func (view *SemanticView) effectDiagnostics() []Diagnostic {
 	}
 	var diagnostics []Diagnostic
 	for _, violation := range view.effects.violations {
-		entry := view.module.Entries[violation.entry]
+		entry := view.entries[violation.entry]
 		member := calleeName(violation.operation.member)
 		quotedEntry, quotedEffect := strconv.Quote(entry.Name), strconv.Quote(violation.effect)
 		diagnostic := newDiagnostic(sourceMap, view.calleeSpan(violation.operation.call), CodeForbiddenEffect,

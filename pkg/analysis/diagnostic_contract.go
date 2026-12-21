@@ -37,7 +37,7 @@ func (view *SemanticView) contractDiagnostics() []Diagnostic {
 			reporter.call(node)
 		}
 	}
-	reporter.module()
+	reporter.chunk()
 	return reporter.diagnostics
 }
 
@@ -384,8 +384,8 @@ func definitionNameSpan(definition *Node) Span {
 	return named.span
 }
 
-// module checks the chunk against the profile's entry contract.
-func (reporter *contractReporter) module() {
+// chunk checks the chunk against the profile's entry contract.
+func (reporter *contractReporter) chunk() {
 	view := reporter.view
 	if view.members.profile.Chunk == nil || len(view.functions) == 0 {
 		return
@@ -403,10 +403,12 @@ func (reporter *contractReporter) module() {
 			}
 			continue
 		}
-		if module.Status != ModuleNotTable {
-			continue
-		}
-		if value := view.ValueOf(first); value.Known() && value.kind != ValueTable {
+		value := view.ValueOf(first)
+		if view.members.profile.Chunk.Returns == ChunkReturnsFunction {
+			if view.definitelyNotFunction(value) {
+				reporter.chunkShape(first.span, describeValue(value))
+			}
+		} else if module.Status == ModuleNotTable && value.Known() && value.kind != ValueTable {
 			reporter.chunkShape(first.span, describeValue(value))
 		}
 	}
@@ -414,10 +416,7 @@ func (reporter *contractReporter) module() {
 		end := len(view.snapshot.source)
 		reporter.chunkShape(Span{Start: end, End: end}, "nil")
 	}
-	if module.Table == nil {
-		return
-	}
-	for _, entry := range module.Entries {
+	for _, entry := range view.entries {
 		quoted := strconv.Quote(entry.Name)
 		if !entry.Available {
 			for _, definition := range entry.Definitions {
@@ -455,10 +454,22 @@ func (reporter *contractReporter) stillBeingWritten(statement *Node) bool {
 	return statement.endToken == snapshot.significantCount && !snapshot.Complete()
 }
 
+func (view *SemanticView) definitelyNotFunction(value Value) bool {
+	if value.kind == ValueBuiltin {
+		return view.members.catalog.entries[value.member.path].Kind != CatalogFunction
+	}
+	return assignability(value, Type{Function: &Signature{}}) == verdictMismatch
+}
+
 func (reporter *contractReporter) chunkShape(span Span, actual string) {
+	expected := reporter.view.members.profile.Chunk.Returns
+	description := "its module table"
+	if expected == ChunkReturnsFunction {
+		description = "a function"
+	}
 	reporter.report(span, CodeChunkShape,
-		"the chunk must return its module table, got "+actual,
-		ChunkShapeData{Expected: ChunkReturnsModule, Actual: actual})
+		"the chunk must return "+description+", got "+actual,
+		ChunkShapeData{Expected: expected, Actual: actual})
 }
 
 func acceptsNil(declared Type) bool {

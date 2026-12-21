@@ -459,3 +459,42 @@ func TestAShownRejectionIsBounded(t *testing.T) {
 	assert.True(t, strings.HasSuffix(rejections[0], "…"))
 	assert.True(t, json.Valid([]byte(encode(t, rejections[0]))))
 }
+
+func TestReturnedFunctionFieldsChangeForOneDocumentAtTheSameVersion(t *testing.T) {
+	profile, err := analysis.LoadProfile([]byte(`{
+		"schema_version":1,
+		"types":{"Context":{},"Args":{}},
+		"chunk":{"returns":"function","entry":{
+			"params":[{"name":"ctx","type":"Context"},{"name":"args","type":"Args"}],
+			"returns":["integer"]
+		}}
+	}`))
+	require.NoError(t, err)
+	session := start(t, newServer(t, lsp.Options{Profile: profile, Limits: immediate()}))
+	_, err = session.Initialize(snippetClient(json.RawMessage(`{"schema_version":1,"fields":{"Args":{"threshold":{"type":"integer"}}}}`)))
+	require.NoError(t, err)
+
+	const marked = "return function(world, params) return params.▮threshold end"
+	check := func(uri, field string) {
+		_, position := cursor(t, uri, marked)
+		result, err := session.Call("textDocument/completion", position)
+		require.NoError(t, err)
+		assert.Equal(t, []string{field}, completionLabels(t, result))
+	}
+	for _, uri := range []string{wolfURI, bearURI} {
+		source, _ := cursor(t, uri, marked)
+		require.NoError(t, session.Open(uri, 7, source))
+		published, err := session.DiagnosticsAt(uri, 7)
+		require.NoError(t, err)
+		assert.Empty(t, published.Diagnostics)
+		check(uri, "threshold")
+	}
+	require.NoError(t, session.SetContext(wolfURI, json.RawMessage(`{"schema_version":1,"fields":{"Args":{"distance":{"type":"integer"}}}}`)))
+	published, err := session.DiagnosticsAt(wolfURI, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"unknown-member"}, diagnosticCodes(t, published))
+	check(wolfURI, "distance")
+	check(bearURI, "threshold")
+	require.NoError(t, session.End())
+	assert.Len(t, publications(t, session.Received(), bearURI), 1)
+}

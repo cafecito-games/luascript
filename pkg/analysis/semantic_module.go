@@ -47,14 +47,15 @@ func (status ModuleStatus) String() string {
 	return moduleStatusNames[status]
 }
 
-// EntryStatus reports how a declared entry is defined on the module.
+// EntryStatus reports how a declared entry is defined.
 type EntryStatus int
 
 const (
 	// EntryUnknown means the entry is defined with a value the analysis
 	// cannot identify, or the module accepts fields it cannot see.
 	EntryUnknown EntryStatus = iota
-	// EntryBound means exactly one unconditional definition gives the entry
+	// EntryBound means the chunk directly returns one known function, or
+	// exactly one unconditional definition gives a module entry
 	// a document function and the module is never written through a
 	// computed key. The profile's contract is taken to hold even when the
 	// module is also passed to code the analysis cannot see.
@@ -100,7 +101,7 @@ type Module struct {
 	Entries []EntryBinding
 }
 
-// EntryBinding is one declared entry and its definition on the module.
+// EntryBinding is one declared entry and its definition in the document.
 type EntryBinding struct {
 	Name string
 	// Entry is a copy of the profile declaration.
@@ -112,7 +113,8 @@ type EntryBinding struct {
 	// Function is the bound function, set when Status is EntryBound. Its
 	// parameters take the entry's parameter types by position.
 	Function *Function
-	// Definitions are the nodes that define the field, in source order.
+	// Definitions are the nodes that define the field, in source order,
+	// or the directly returned function definition.
 	Definitions []*Node
 }
 
@@ -120,18 +122,80 @@ type EntryBinding struct {
 func (view *SemanticView) Module() Module {
 	module := view.module
 	module.Returns = slices.Clone(module.Returns)
-	module.Entries = slices.Clone(module.Entries)
-	for index := range module.Entries {
-		module.Entries[index].Entry = cloneEntry(module.Entries[index].Entry)
-		module.Entries[index].Definitions = slices.Clone(module.Entries[index].Definitions)
-	}
+	module.Entries = cloneBindings(module.Entries)
 	return module
 }
 
-// resolveModule identifies the module from the pass just finished, binds
-// the profile entries on it and refreshes the parameter types those entries
-// seed. It marks the state changed when the seeds differ from the last
-// pass.
+// Entries returns the module entry bindings in name order, or one binding
+// named "return" when the chunk directly returns a resolved entry function.
+// It is empty when no entry contract applies or the target is unresolved.
+func (view *SemanticView) Entries() []EntryBinding {
+	return cloneBindings(view.entries)
+}
+
+func cloneBindings(entries []EntryBinding) []EntryBinding {
+	bindings := slices.Clone(entries)
+	for index := range bindings {
+		bindings[index].Entry = cloneEntry(bindings[index].Entry)
+		bindings[index].Definitions = slices.Clone(bindings[index].Definitions)
+	}
+	return bindings
+}
+
+// resolveChunk refreshes the entry bindings and the parameter types they
+// seed from the pass just finished.
+func (state *inference) resolveChunk() {
+	view := state.view
+	view.module = state.resolveModule()
+	view.entries = view.module.Entries
+	if chunk := state.profile.Chunk; chunk != nil && chunk.Entry != nil {
+		if target := state.returnedFunction(view.module.Returns); target != nil {
+			view.entries = []EntryBinding{{
+				Name: "return", Entry: *chunk.Entry, Available: true, Status: EntryBound,
+				Function: target, Definitions: []*Node{target.node},
+			}}
+		} else {
+			// Any returned function could escape to an unknown caller.
+			for _, statement := range view.module.Returns {
+				state.escape(state.values[presentChild(statement, RoleValue)])
+			}
+		}
+	}
+	if !state.interprocedural {
+		return
+	}
+	seeds := make(map[*Binding]Value)
+	for _, binding := range view.entries {
+		if binding.Function != nil {
+			seedParameters(state, seeds, binding.Function, binding.Entry)
+		}
+	}
+	if !maps.EqualFunc(seeds, state.seeds, sameValue) {
+		state.seeds = seeds
+		state.changed = true
+	}
+}
+
+// returnedFunction requires every chunk return to identify the same
+// function. An unfinished literal still identifies itself while its body
+// is being edited. Never choose a helper from the set of declarations.
+func (state *inference) returnedFunction(statements []*Node) *Function {
+	var target *Function
+	for _, statement := range statements {
+		first := presentChild(statement, RoleValue)
+		if first == nil || statement.incomplete && first.kind != NodeFunctionExpression {
+			return nil
+		}
+		value := state.values[first]
+		if value.kind != ValueFunction || target != nil && target != value.function {
+			return nil
+		}
+		target = value.function
+	}
+	return target
+}
+
+// resolveModule identifies the module and binds its named entries.
 func (state *inference) resolveModule() Module {
 	chunk := state.view.functions[0]
 	module := Module{Returns: chunk.returns}
@@ -184,22 +248,10 @@ func (state *inference) resolveModule() Module {
 		module.Status, module.Table = state.candidateModule()
 	}
 
-	seeds := make(map[*Binding]Value)
 	if module.Table != nil && state.profile.Chunk != nil {
 		for _, name := range sortedNames(state.profile.Chunk.Entries) {
-			binding := state.bindEntry(module.Table, name)
-			module.Entries = append(module.Entries, binding)
-			if binding.Function != nil {
-				seedParameters(state, seeds, binding.Function, binding.Entry)
-			}
+			module.Entries = append(module.Entries, state.bindEntry(module.Table, name))
 		}
-	}
-	if !state.interprocedural {
-		return module
-	}
-	if !maps.EqualFunc(seeds, state.seeds, sameValue) {
-		state.seeds = seeds
-		state.changed = true
 	}
 	return module
 }

@@ -80,7 +80,7 @@ const (
 	// types of values, or definitely ends without returning the values its
 	// entry declares. Data is ReturnTypeData.
 	CodeReturnType DiagnosticCode = "return-type"
-	// CodeChunkShape is a chunk that does not return a module table, or a
+	// CodeChunkShape is a chunk that does not return the declared shape, or a
 	// module that defines an entry as something other than a function. Data
 	// is ChunkShapeData.
 	CodeChunkShape DiagnosticCode = "chunk-shape"
@@ -233,8 +233,8 @@ type ReturnTypeData struct {
 	Index    *int     `json:"index,omitempty"`
 }
 
-// ChunkShapeData is the data of a chunk-shape. Expected is "module" for the
-// chunk and "function" for an entry, which Entry then names. Actual is what
+// ChunkShapeData is the data of a chunk-shape. Expected is "module" or
+// "function". Entry names a non-function field of a module. Actual is what
 // the source supplies instead, rendered as in ArgumentTypeData.
 type ChunkShapeData struct {
 	Expected string `json:"expected"`

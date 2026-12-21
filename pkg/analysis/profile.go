@@ -11,9 +11,12 @@ import (
 // writes. It is independent of the LuaScript release.
 const ProfileSchemaVersion = 1
 
-// ChunkReturnsModule is the only chunk shape defined by profile version 1: the
-// chunk returns a table whose function fields are the declared entries.
-const ChunkReturnsModule = "module"
+const (
+	// ChunkReturnsModule declares a returned table with named entry fields.
+	ChunkReturnsModule = "module"
+	// ChunkReturnsFunction declares a single function returned directly.
+	ChunkReturnsFunction = "function"
+)
 
 // SupportedProfileVersions lists the profile schema versions the readers accept.
 func SupportedProfileVersions() []int { return []int{ProfileSchemaVersion} }
@@ -129,12 +132,16 @@ func (method Method) MarshalJSON() ([]byte, error) {
 
 // Chunk declares what a chunk returns and the entries the host may call.
 type Chunk struct {
-	// Returns is the chunk shape. Version 1 defines only ChunkReturnsModule.
-	Returns string           `json:"returns"`
+	// Returns is ChunkReturnsModule or ChunkReturnsFunction.
+	Returns string `json:"returns"`
+	// Entries is only for a module.
 	Entries map[string]Entry `json:"entries,omitempty"`
+	// Entry is required for a directly returned function. Only Params,
+	// Returns and ForbidEffects apply.
+	Entry *Entry `json:"entry,omitempty"`
 }
 
-// Entry declares a function the host calls on the returned module. Parameter
+// Entry declares a function the host calls. Parameter
 // types bind by position, whatever the script names its parameters.
 type Entry struct {
 	Params  []Parameter `json:"params"`
@@ -224,10 +231,7 @@ func cloneProfile(profile Profile) Profile {
 	})
 	clone.Types = cloneMap(profile.Types, cloneTypeDefinition)
 	if profile.Chunk != nil {
-		chunk := Chunk{
-			Returns: profile.Chunk.Returns,
-			Entries: cloneMap(profile.Chunk.Entries, cloneEntry),
-		}
+		chunk := cloneChunk(*profile.Chunk)
 		clone.Chunk = &chunk
 	}
 	return clone
@@ -253,6 +257,15 @@ func cloneMethod(method Method) Method {
 	method.When = cloneWhen(method.When)
 	method.Effects = slices.Clone(method.Effects)
 	return method
+}
+
+func cloneChunk(chunk Chunk) Chunk {
+	chunk.Entries = cloneMap(chunk.Entries, cloneEntry)
+	if chunk.Entry != nil {
+		entry := cloneEntry(*chunk.Entry)
+		chunk.Entry = &entry
+	}
+	return chunk
 }
 
 func cloneEntry(entry Entry) Entry {
@@ -334,7 +347,7 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 
 	if node, ok := members["chunk"]; ok {
 		path := memberPath(rootPath, "chunk")
-		fields, err := reader.object(node, path, "returns", "entries")
+		fields, err := reader.object(node, path, "returns", "entries", "entry")
 		if err != nil {
 			return Profile{}, err
 		}
@@ -343,6 +356,21 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 			return Profile{}, err
 		}
 		if chunk.Entries, err = decodeMap(reader, fields, path, "entries", reader.entry); err != nil {
+			return Profile{}, err
+		}
+		if node, ok := fields["entry"]; ok {
+			entryPath := memberPath(path, "entry")
+			members, err := reader.object(node, entryPath, "params", "returns", "forbid_effects")
+			if err != nil {
+				return Profile{}, err
+			}
+			entry, err := reader.entryFields(members, entryPath)
+			if err != nil {
+				return Profile{}, err
+			}
+			chunk.Entry = &entry
+		}
+		if err := chunk.validateShape(path); err != nil {
 			return Profile{}, err
 		}
 		profile.Chunk = &chunk
@@ -522,6 +550,10 @@ func (reader decoder) entry(node *jsonNode, path string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
+	return reader.entryFields(members, path)
+}
+
+func (reader decoder) entryFields(members map[string]*jsonNode, path string) (Entry, error) {
 	signature, err := reader.signature(members, path)
 	if err != nil {
 		return Entry{}, err

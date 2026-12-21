@@ -1,0 +1,28 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "threshold",
+      "labelDetails": {
+        "description": "integer"
+      },
+      "kind": 5,
+      "detail": "Args.threshold: integer",
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 1,
+            "character": 25
+          },
+          "end": {
+            "line": 1,
+            "character": 25
+          }
+        },
+        "newText": "threshold"
+      }
+    }
+  ]
+}
