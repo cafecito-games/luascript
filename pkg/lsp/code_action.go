@@ -62,13 +62,22 @@ func (position protocolPosition) value() (analysis.Position, bool) {
 	return analysis.Position{Line: *position.Line, Character: *position.Character}, true
 }
 
+type protocolRange struct {
+	Start protocolPosition `json:"start"`
+	End   protocolPosition `json:"end"`
+}
+
+// value returns the range when both of its positions are complete.
+func (protocolRange protocolRange) value() (analysis.Range, bool) {
+	start, hasStart := protocolRange.Start.value()
+	end, hasEnd := protocolRange.End.value()
+	return analysis.Range{Start: start, End: end}, hasStart && hasEnd
+}
+
 type codeActionParams struct {
 	TextDocument textDocumentItem `json:"textDocument"`
-	Range        struct {
-		Start protocolPosition `json:"start"`
-		End   protocolPosition `json:"end"`
-	} `json:"range"`
-	Context struct {
+	Range        protocolRange    `json:"range"`
+	Context      struct {
 		Diagnostics []json.RawMessage `json:"diagnostics"`
 		Only        []CodeActionKind  `json:"only"`
 	} `json:"context"`
@@ -83,9 +92,8 @@ func prepareCodeAction(session *session, params json.RawMessage) (task, error) {
 	if failure := decodeParams(params, &decoded); failure != nil {
 		return nil, failure
 	}
-	start, hasStart := decoded.Range.Start.value()
-	end, hasEnd := decoded.Range.End.value()
-	if decoded.TextDocument.URI == nil || !hasStart || !hasEnd {
+	requested, complete := decoded.Range.value()
+	if decoded.TextDocument.URI == nil || !complete {
 		return nil, invalidParams("params need textDocument.uri and a range with start and end positions")
 	}
 	uri := *decoded.TextDocument.URI
@@ -102,7 +110,7 @@ func prepareCodeAction(session *session, params json.RawMessage) (task, error) {
 			return nil, nil
 		}
 		sourceMap := diagnosis.Syntax.SourceMap()
-		span, err := rangeSpan(sourceMap, start, end)
+		span, err := rangeSpan(sourceMap, requested.Start, requested.End)
 		if err != nil {
 			return nil, invalidParams("invalid range: %v", err)
 		}
@@ -138,7 +146,7 @@ func rangeSpan(sourceMap *analysis.SourceMap, start, end analysis.Position) (ana
 }
 
 type contextDiagnostic struct {
-	Range    *analysis.Range             `json:"range"`
+	Range    protocolRange               `json:"range"`
 	Severity analysis.DiagnosticSeverity `json:"severity"`
 	Code     json.RawMessage             `json:"code"`
 	Source   string                      `json:"source"`
@@ -150,22 +158,26 @@ type contextDiagnostic struct {
 // action request. A client lists whatever overlaps the range, whoever
 // published it, so a diagnostic this server cannot have published is left
 // out instead of failing the request: one that does not decode, has no
-// string code or lies outside the text.
+// string code, has an incomplete range or lies outside the text.
 func contextDiagnostics(sourceMap *analysis.SourceMap, sent []json.RawMessage) []analysis.Diagnostic {
 	var diagnostics []analysis.Diagnostic
 	for _, raw := range sent {
 		var decoded contextDiagnostic
 		var code string
-		if json.Unmarshal(raw, &decoded) != nil || decoded.Range == nil ||
+		if json.Unmarshal(raw, &decoded) != nil ||
 			len(decoded.Code) == 0 || decoded.Code[0] != '"' || json.Unmarshal(decoded.Code, &code) != nil {
 			continue
 		}
-		span, err := sourceMap.RangeToSpan(*decoded.Range)
+		reported, complete := decoded.Range.value()
+		if !complete {
+			continue
+		}
+		span, err := sourceMap.RangeToSpan(reported)
 		if err != nil {
 			continue
 		}
 		diagnostic := analysis.Diagnostic{
-			Range: *decoded.Range, Severity: decoded.Severity, Code: analysis.DiagnosticCode(code),
+			Range: reported, Severity: decoded.Severity, Code: analysis.DiagnosticCode(code),
 			Source: decoded.Source, Message: decoded.Message, Span: span,
 		}
 		if decoded.Data != nil {
@@ -208,6 +220,11 @@ func (session *session) codeActions(ctx context.Context, request CodeActionReque
 		// to the slices of the request.
 		scoped := request
 		scoped.Diagnostics = slices.Clone(request.Diagnostics)
+		for index := range scoped.Diagnostics {
+			if data, sent := scoped.Diagnostics[index].Data.(json.RawMessage); sent {
+				scoped.Diagnostics[index].Data = slices.Clone(data)
+			}
+		}
 		scoped.Only = slices.Clone(request.Only)
 		var actions []CodeAction
 		var err error

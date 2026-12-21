@@ -905,6 +905,9 @@ func TestCodeActionRequestsAreValidatedAndFiltered(t *testing.T) {
 		if len(request.Only) > 0 {
 			request.Only[0] = "changed"
 		}
+		for _, diagnostic := range request.Diagnostics {
+			copy(diagnostic.Data.(json.RawMessage), `{"name":"xyz"}`)
+		}
 		edit := []analysis.TextEdit{{Range: request.Range, NewText: "x"}}
 		return []lsp.CodeAction{
 			{Title: "fix", Kind: lsp.CodeActionQuickFix, IsPreferred: true, Edits: edit},
@@ -927,6 +930,8 @@ func TestCodeActionRequestsAreValidatedAndFiltered(t *testing.T) {
 		json.RawMessage(`{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"severity":1,"code":7,"source":"another server","message":"numbered"}`),
 		json.RawMessage(`{"range":{"start":{"line":40,"character":0},"end":{"line":40,"character":5}},"code":"world.stale","message":"outside the text"}`),
 		json.RawMessage(`{"code":"world.nowhere","message":"no range"}`),
+		json.RawMessage(`{"range":{"end":{"line":0,"character":5}},"code":"world.endless","message":"no start"}`),
+		json.RawMessage(`{"range":{"start":{"line":0},"end":{"line":0,"character":5}},"code":"world.half","message":"no character"}`),
 		json.RawMessage(`"not a diagnostic"`),
 	}
 	result, err := session.Call("textDocument/codeAction", codeActionParams(wolfURI, wholeLine(0), sent))
@@ -946,12 +951,17 @@ func TestCodeActionRequestsAreValidatedAndFiltered(t *testing.T) {
 	assert.Equal(t, analysis.Span{Start: 0, End: 14}, request.Span, "a character past the end of the line is the end of the line")
 	assert.Equal(t, analysis.Range{End: analysis.Position{Character: 14}}, request.Range)
 	assert.Empty(t, request.Only)
+	// The first provider overwrote the data of its copy, and the second
+	// still got what the client sent.
+	later := second.Load().(lsp.CodeActionRequest)
 	require.Len(t, request.Diagnostics, 1, "only a diagnostic this server can have published is passed on")
+	assert.Equal(t, json.RawMessage(`{"name":"xyz"}`), request.Diagnostics[0].Data)
+	require.Len(t, later.Diagnostics, 1)
 	assert.Equal(t, analysis.Diagnostic{
 		Range:    analysis.Range{Start: analysis.Position{Character: 6}, End: analysis.Position{Character: 9}},
 		Severity: analysis.SeverityWarning, Code: "world.name", Source: "world", Message: "named",
 		Data: json.RawMessage(`{"name":"npc"}`), Span: analysis.Span{Start: 6, End: 9},
-	}, request.Diagnostics[0])
+	}, later.Diagnostics[0])
 
 	result, err = session.Call("textDocument/codeAction", codeActionParams(wolfURI, wholeLine(0), nil, "quickfix", "source"))
 	require.NoError(t, err)
