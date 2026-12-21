@@ -103,9 +103,25 @@
 // not exist. Statuses such as [MemberNotFound] and [EntryMissing] are
 // reported only where every alternative is declared.
 //
+// The view also evaluates each entry's effect policy. From every available
+// entry that is bound to a function and declares forbid_effects it follows
+// the calls of document functions it resolved, through receiver aliases,
+// function aliases, parameters and any number of helpers, and records which
+// functions the entry reaches. [SemanticView.EffectRestrictions] lists the
+// entries that govern a function with the call chain from each, and
+// [SemanticView.ForbiddenEffectsAt] answers whether calling a [Member] at a
+// cursor is forbidden, for which entries and which effect tags, which is
+// what completion hides a member by. Each entry is evaluated on its own, so
+// a helper shared with a permitted entry is restricted only on behalf of the
+// entry that forbids the effect. A function no restricted entry provably
+// reaches has no restriction, which is not proof that none applies.
+//
 // The work is bounded. Scopes and bindings cost time linear in the source.
 // Inference repeats whole passes until its summaries settle, within
 // [SemanticOptions.MaxPasses] passes and [SemanticOptions.MaxSteps] steps.
+// Effect propagation visits a function once per entry, so recursion and
+// cycles end, within [SemanticOptions.MaxEffectSteps] steps; what it proved
+// before that budget ran out is kept.
 // [SemanticView.Limits] names any budget that ran out, including the
 // snapshot's depth limit, and the values that depended on the unfinished
 // work are unknown. Recursion follows blocks and function bodies only,
@@ -130,7 +146,10 @@
 // parser are never reported. The remaining findings check the document
 // against the host contract: unknown globals, members and symbols, gated or
 // excluded names, argument counts and types of host signatures, what entry
-// functions return, the shape of the module and its required entries. Each
+// functions return, the shape of the module and its required entries. A
+// call of a member tagged with an effect is a forbidden-effect for every
+// entry that reaches it and forbids that tag, once per entry, call and tag,
+// with the entry and the calls leading to it in [Diagnostic.Related]. Each
 // [Diagnostic] carries a stable [DiagnosticCode], a UTF-16 [Range] over the
 // offending token and a data value of the type its code documents, which is
 // what a client builds a fix from.
