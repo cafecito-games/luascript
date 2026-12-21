@@ -1,0 +1,15 @@
+{
+  "set": "items",
+  "name": "pelt",
+  "range": {
+    "start": {
+      "line": 1,
+      "character": 20
+    },
+    "end": {
+      "line": 1,
+      "character": 24
+    }
+  },
+  "declared": true
+}

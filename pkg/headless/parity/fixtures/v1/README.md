@@ -26,6 +26,7 @@ layout; in short:
 | `highlight`, `prepare-rename` | one | no | none |
 | `rename` | one | yes | `newName` (string, required) |
 | `symbol-references` | none | yes | `set` and `name` (strings, required) |
+| `symbol-at-position` | one | no | none |
 | `folding-ranges` | none | no | none |
 | `selection-ranges` | one or more places | no | none |
 | `inlay-hints` | none, the start, or the start and end of the range | no | `inlayTypeHints` (optional boolean, passed to the server at initialization) |
@@ -185,6 +186,10 @@ that declares the label `pelt` in all four symbol sets.
 | `symbol-references-quests-pelt` | symbol-references | The same label in another set is another symbol |
 | `symbol-references-undeclared-label` | symbol-references | A label the context does not declare is found by how it is written |
 | `symbol-references-none` | symbol-references | A declared set and a name nothing reads: `[]` |
+| `symbol-at-position-quoted-alias` | symbol-at-position | A plain quoted key through a local alias, with a UTF-16 name range after a non-BMP character |
+| `symbol-at-position-undeclared-label` | symbol-at-position | A missing label on a known set yields its identity with `declared: false` |
+| `symbol-at-position-constant` | symbol-at-position | A profile constant is declared |
+| `symbol-at-position-dynamic-key-null` | symbol-at-position | A variable used as a key yields `null` |
 
 The structural editing and formatting fixtures use the example profile and
 context. A format fixture expects the `TextEdit` array, not the formatted

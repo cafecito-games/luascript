@@ -54,7 +54,8 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 			"documentRangeFormattingProvider": true,
 			"documentOnTypeFormattingProvider": {"firstTriggerCharacter": "\n"},
 			"experimental": {"luascript": {
-				"commit": "0123abc", "profileVersions": [1], "contextVersions": [1], "symbolReferencesProvider": true
+				"commit": "0123abc", "profileVersions": [1], "contextVersions": [1],
+				"symbolReferencesProvider": true, "symbolAtPositionProvider": true
 			}}
 		},
 		"serverInfo": {"name": "scriptsim", "version": "1.4.0"}
@@ -81,6 +82,7 @@ func TestInitializeDefaultsTheServerName(t *testing.T) {
 		ContextVersions: analysis.SupportedDocumentContextVersions(),
 
 		SymbolReferencesProvider: true,
+		SymbolAtPositionProvider: true,
 	}, decoded.Capabilities.Experimental.LuaScript)
 }
 

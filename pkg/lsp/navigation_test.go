@@ -452,6 +452,7 @@ func TestNavigationOfTextOverTheLimitIsNull(t *testing.T) {
 		"textDocument/prepareRename":       position,
 		"textDocument/rename":              with(position, map[string]any{"newName": "total"}),
 		lsp.MethodSymbolReferences:         symbolReferences(wolfURI, "items", "pelt"),
+		lsp.MethodSymbolAtPosition:         position,
 	} {
 		result, err := session.Call(method, params)
 		require.NoError(t, err, method)

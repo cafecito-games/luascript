@@ -15,6 +15,12 @@ import (
 // capabilities.experimental.luascript.symbolReferencesProvider.
 const MethodSymbolReferences = "luascript/symbolReferences"
 
+// MethodSymbolAtPosition takes textDocument and position params. It returns
+// the symbol identity, name range and declaration status, or null when the
+// cursor has no symbol identity. The server advertises it as
+// capabilities.experimental.luascript.symbolAtPositionProvider.
+const MethodSymbolAtPosition = "luascript/symbolAtPosition"
+
 const (
 	methodSemanticTokensFull = "textDocument/semanticTokens/full"
 	methodDocumentSymbol     = "textDocument/documentSymbol"
@@ -30,7 +36,7 @@ const (
 func navigationFeatures() []feature {
 	return []feature{
 		semanticTokensFeature(), documentSymbolFeature(), definitionFeature(), referencesFeature(),
-		documentHighlightFeature(), renameFeature(), symbolReferencesFeature(),
+		documentHighlightFeature(), renameFeature(), symbolReferencesFeature(), symbolAtPositionFeature(),
 	}
 }
 
@@ -263,5 +269,19 @@ func symbolReferencesFeature() feature {
 				}
 				return locations, err
 			})},
+	}
+}
+
+func symbolAtPositionFeature() feature {
+	return feature{
+		advertise: func(capabilities map[string]any) {
+			experimental := capabilities["experimental"].(map[string]any)
+			extension := experimental["luascript"].(ExperimentalCapabilities)
+			extension.SymbolAtPositionProvider = true
+			experimental["luascript"] = extension
+		},
+		requests: map[string]prepareFunc{MethodSymbolAtPosition: atPosition(func(query positionQuery) (any, error) {
+			return query.view.SymbolAtPosition(query.offset)
+		})},
 	}
 }

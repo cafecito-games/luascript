@@ -234,6 +234,7 @@
 //	highlights, err := view.DocumentHighlights(offset)
 //	edit, err := view.Rename(offset, analysis.RenameOptions{URI: uri, NewName: "total"})
 //	uses, err := view.SymbolReferences(uri, "items", "pelt")
+//	symbol, err := view.SymbolAtPosition(offset)
 //
 // [SemanticView.SemanticTokens] encodes [SemanticView.ClassifyTokens]
 // against [SemanticTokenLegend], whose entries never move: the standard
@@ -257,7 +258,9 @@
 // declared as and the name as written, so the same label in another set is
 // a different symbol, and a label the context no longer declares is still
 // found. Its declaration belongs to the client, so it has no definition
-// here and cannot be renamed.
+// here and cannot be renamed. [SemanticView.SymbolAtPosition] returns its
+// identity, spelling range and declaration status at the cursor, or nil
+// when the cursor identifies no symbol.
 //
 // A rename is an edit, so it fails closed with [ErrRenameRejected]: for
 // anything but a local, for a new name that is not one identifier, and

@@ -37,7 +37,8 @@
 // completion, hover, signature help, code actions, full-document semantic
 // tokens with the legend of analysis.SemanticTokenLegend, document symbols,
 // definition, references, document highlight and rename, and in the
-// experimental object symbolReferencesProvider for [MethodSymbolReferences].
+// experimental object symbolReferencesProvider for [MethodSymbolReferences]
+// and symbolAtPositionProvider for [MethodSymbolAtPosition].
 //
 // A profile is fixed for the server. When the host could not obtain one it
 // passes [Options.ProfileError] instead, and initialize fails with
@@ -255,6 +256,12 @@
 // name from the symbol set, whether or not the context declares the name.
 // A set the profile does not declare, an empty name and a document that is
 // not open are rejected with [CodeInvalidParams].
+//
+// [MethodSymbolAtPosition] takes a textDocument and a UTF-16 position in
+// that open document, and returns {set, name, range, declared} or null. The
+// range covers the spelling without quotes. Declared reflects the active
+// profile and document context at the time of the request. Positions and
+// invalid params follow the other text document position requests.
 //
 // Package lsptest drives a server from a test.
 package lsp
