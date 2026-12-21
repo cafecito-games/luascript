@@ -302,30 +302,30 @@ func (reporter *contractReporter) call(node *Node) {
 		reporter.argumentCount(list, arguments, parameters, offset, actual, expansionOpen, callee)
 	}
 
+	// Each value passed is checked against its parameter. The values a final
+	// call expands to are all reported on that call.
 	for index, argument := range arguments {
-		if argument.incomplete || (expands && index == written-1 && len(expansion) == 0) {
+		if argument.incomplete {
 			continue
 		}
-		expectation, expected := view.Expected(argument)
-		if !expected {
-			continue
+		values := []Value{view.ValueOf(argument)}
+		if expands && index == written-1 {
+			values = expansion
 		}
-		accepted := expectation.Type
-		if position := index + offset; position >= 0 && position < len(parameters) && parameters[position].Optional {
-			// An optional parameter may be omitted, and passing nil omits it.
-			accepted = OptionalType(accepted)
+		for extra, value := range values {
+			position := index + extra
+			expectation, expected := view.expectedArgument(node, position)
+			if !expected || assignability(value, expectation.Type) != verdictMismatch {
+				continue
+			}
+			parameter := strconv.Quote(expectation.Parameter)
+			reporter.report(argument.span, CodeArgumentType,
+				fmt.Sprintf("argument %d (%s) of %s must be %s, got %s", position+1, parameter, callee, expectation.Type, describeValue(value)),
+				ArgumentTypeData{
+					Expected: expectation.Type.String(), Actual: describeValue(value),
+					Argument: position, Parameter: expectation.Parameter, Callee: callee,
+				})
 		}
-		value := view.ValueOf(argument)
-		if assignability(value, accepted) != verdictMismatch {
-			continue
-		}
-		parameter := strconv.Quote(expectation.Parameter)
-		reporter.report(argument.span, CodeArgumentType,
-			fmt.Sprintf("argument %d (%s) of %s must be %s, got %s", index+1, parameter, callee, expectation.Type, describeValue(value)),
-			ArgumentTypeData{
-				Expected: expectation.Type.String(), Actual: describeValue(value),
-				Argument: index, Parameter: expectation.Parameter, Callee: callee,
-			})
 	}
 }
 
@@ -622,7 +622,12 @@ func typeAssignability(actual, expected Type) verdict {
 			return verdictCompatible
 		}
 		if actual.Kind() == TypeKindOptional {
-			return typeAssignability(*actual.Optional, *expected.Optional)
+			// Both sides admit nil, so an element that is rejected proves
+			// nothing about the value.
+			if typeAssignability(*actual.Optional, *expected.Optional) == verdictCompatible {
+				return verdictCompatible
+			}
+			return verdictUnknown
 		}
 		return typeAssignability(actual, *expected.Optional)
 	case expected.Kind() == TypeKindUnion:

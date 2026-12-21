@@ -38,6 +38,40 @@ func (reporter *contractReporter) statementOutcome(statement *Node) flowOutcome 
 	if statement.incomplete {
 		return flowMaybe
 	}
+	outcome := reporter.structuralOutcome(statement)
+	if outcome == flowFalls && reporter.evaluatesCallThatMayNotReturn(statement) {
+		return flowMaybe
+	}
+	return outcome
+}
+
+// evaluatesCallThatMayNotReturn reports whether an expression the statement
+// itself evaluates, such as an initializer, a condition or an argument,
+// holds a call that is not known to come back. Nested blocks are classified
+// on their own and function bodies run only when called.
+func (reporter *contractReporter) evaluatesCallThatMayNotReturn(statement *Node) bool {
+	switch statement.kind {
+	case NodeFunctionStatement, NodeLocalFunctionStatement, NodeGlobalFunctionStatement:
+		return false
+	}
+	pending := []*Node{statement}
+	for len(pending) > 0 {
+		node := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		switch node.kind {
+		case NodeBlock, NodeFunctionExpression:
+			continue
+		case NodeCallExpression, NodeMethodCallExpression:
+			if reporter.callOutcome(node) != flowFalls {
+				return true
+			}
+		}
+		pending = append(pending, node.children...)
+	}
+	return false
+}
+
+func (reporter *contractReporter) structuralOutcome(statement *Node) flowOutcome {
 	switch statement.kind {
 	case NodeReturnStatement:
 		return flowExits

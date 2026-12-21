@@ -199,8 +199,9 @@ type ArgumentCountData struct {
 
 // ArgumentTypeData is the data of an argument-type. Expected and Actual are
 // types rendered as Type.String does, with "table" and "function" for
-// values of the document. Argument is the zero-based index of the argument
-// as written, Parameter the declared parameter name, or "self", and Callee
+// values of the document. Argument is the zero-based index of the value
+// among the arguments as passed, which is past the written arguments for a
+// later result of a final call, Parameter the declared parameter name, or "self", and Callee
 // the declaration as in ArgumentCountData.
 type ArgumentTypeData struct {
 	Expected  string `json:"expected"`

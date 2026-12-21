@@ -415,6 +415,7 @@ func TestOptionalVariadicAndFunctionFieldArguments(t *testing.T) {
 		"\treturn pages.thanks",
 	}, "\n"))
 	assert.Equal(t, []string{
+		`argument-type 5:18-5:21 {"expected":"integer","actual":"nil","argument":1,"parameter":"volume","callee":"Player:say"}`,
 		`argument-type 6:18-6:24 {"expected":"integer","actual":"string","argument":1,"parameter":"volume","callee":"Player:say"}`,
 		`argument-count 7:11-7:13 {"expected":{"min":1,"max":2},"actual":0,"callee":"Player:say"}`,
 		`argument-type 10:37-10:38 {"expected":"symbol(\"items\")","actual":"integer","argument":2,"parameter":"more","callee":"Player:give"}`,
@@ -422,6 +423,33 @@ func TestOptionalVariadicAndFunctionFieldArguments(t *testing.T) {
 		`argument-type 14:15-14:16 {"expected":"union(Player, string)","actual":"integer","argument":0,"parameter":"target","callee":"Player.notify"}`,
 		`argument-count 16:15-16:16 {"expected":{"min":0,"max":0},"actual":1,"callee":"Player.notify"}`,
 	}, renderDiagnostics(diagnose(t, context, source)))
+}
+
+func TestExpandedResultsAndNullableArgumentsAreCheckedPerValue(t *testing.T) {
+	context := variantContext(t, func(profile *Profile) {
+		player := profile.Types["Player"]
+		player.Methods["pair"] = Method{Params: []Parameter{}, Returns: []Type{SymbolType("items"), NamedType(TypeString)}}
+		player.Methods["weigh"] = Method{
+			Params:  []Parameter{{Name: "weight", Type: OptionalType(NamedType(TypeInteger))}},
+			Returns: []Type{},
+		}
+		player.Fields["nickname"] = Field{Type: OptionalType(NamedType(TypeString))}
+		player.Fields["rank"] = Field{Type: OptionalType(NamedType(TypeInteger))}
+		profile.Types["Player"] = player
+	}, nil)
+	source := hook(strings.Join([]string{
+		"\tlocal player = ctx.player",
+		"\tplayer.bag:take(player:pair())",
+		"\tplayer:weigh(player.nickname)",
+		"\tplayer:weigh(player.rank)",
+		"\tplayer:weigh(nil)",
+		"\tplayer:weigh(\"heavy\")",
+		"\treturn pages.thanks",
+	}, "\n"))
+	assert.Equal(t, []string{
+		`argument-type 3:17-3:30 {"expected":"integer","actual":"string","argument":1,"parameter":"count","callee":"Bag:take"}`,
+		`argument-type 7:14-7:21 {"expected":"optional(integer)","actual":"string","argument":0,"parameter":"weight","callee":"Player:weigh"}`,
+	}, renderDiagnostics(diagnose(t, context, source)), "two nullable types share nil, which proves no mismatch")
 }
 
 func TestEntryReturnTypesArityAndFallthrough(t *testing.T) {
@@ -465,6 +493,11 @@ func TestEntryReturnTypesArityAndFallthrough(t *testing.T) {
 		{"loop that may return", module("function npc.on_option_chosen(ctx, option)\n\twhile true do\n\t\tlocal x = 1\n\tend\nend"), nil},
 		{"error never returns", module("function npc.on_option_chosen(ctx, option)\n\terror(\"unsupported\")\nend"), nil},
 		{"helper that never returns", module("local function fail(reason)\n\terror(reason)\nend\nfunction npc.on_option_chosen(ctx, option)\n\tfail(\"unsupported\")\nend"), nil},
+		{"error in an initializer", module("function npc.on_option_chosen(ctx, option)\n\tlocal result = error(\"unsupported\")\nend"), nil},
+		{"unknown callee in a condition", module("function npc.on_option_chosen(ctx, option)\n\tif ctx.params[option]() then\n\t\tlocal x = 1\n\tend\nend"), nil},
+		{"known call in an initializer", module("function npc.on_option_chosen(ctx, option)\n\tlocal hunt = ctx.player:quest(quests.hunt)\n\tlocal later = function() error(\"later\") end\nend"), []string{
+			`return-type 4:0-4:3 {"entry":"on_option_chosen","expected":["symbol(\"pages\")"],"actual":[]}`,
+		}},
 		{"unknown callee may not return", module("function npc.on_option_chosen(ctx, option)\n\tctx.params[option]()\nend"), nil},
 		{"goto is not followed", module("function npc.on_option_chosen(ctx, option)\n\tgoto done\n\t::done::\nend"), nil},
 		{"entry without results may fall through", module("function npc.on_notice(ctx)\n\tlocal bag = ctx.player.bag\nend"), nil},
