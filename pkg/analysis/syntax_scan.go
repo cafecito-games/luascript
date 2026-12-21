@@ -12,10 +12,13 @@ import (
 // lexicalToken is a snapshot token with the compiler's own classification,
 // which the tolerant parser dispatches on.
 type lexicalToken struct {
-	span      Span
-	kind      TokenKind
-	lexical   token.Type
-	malformed bool
+	span         Span
+	kind         TokenKind
+	lexical      token.Type
+	malformed    bool
+	unterminated bool
+	// decoded holds the compiler's value for a complete string token.
+	decoded *string
 }
 
 type scannedSyntax struct {
@@ -93,10 +96,14 @@ func (state *syntaxScan) scanFrom(base int) {
 				state.malformedToken(span, "malformed number")
 			}
 		case token.STRING:
-			if _, err := ast.NewString(scanned); err != nil {
+			if literal, err := ast.NewString(scanned); err != nil {
 				recorded.malformed = true
 				state.malformedToken(span, err.Error())
+			} else {
+				recorded.decoded = new(string(literal.Val))
 			}
+		case token.LONGSTRING:
+			recorded.decoded = new(string(ast.NewLongString(scanned).Val))
 		}
 		state.tokens = append(state.tokens, recorded)
 		state.cursor = span.End
@@ -132,11 +139,14 @@ func (state *syntaxScan) recover(start, length int, unfinished bool, message str
 		return
 	case unfinished:
 		recorded.kind, recorded.lexical = TokenString, token.LONGSTRING
+		recorded.unterminated = true
 		end = len(state.source)
 		message = "unfinished long string"
 	case rejected != "" && (rejected[0] == '"' || rejected[0] == '\''):
 		recorded.kind, recorded.lexical = TokenString, token.STRING
-		end = shortStringEnd(state.source, start)
+		var closed bool
+		end, closed = shortStringEnd(state.source, start)
+		recorded.unterminated = !closed
 	case rejected != "" && rejected[0] == '[':
 		// A long bracket that never opens, such as "[=x": only the bracket
 		// and its level are unusable.
@@ -233,20 +243,20 @@ func longBracketLevel(text string) (int, bool) {
 // shortStringEnd returns the end of the quoted string that starts at start
 // and that the scanner rejected: after its closing quote, or else at the end
 // of its line. Escaped quotes and escaped line breaks do not end it.
-func shortStringEnd(source string, start int) int {
+func shortStringEnd(source string, start int) (end int, closed bool) {
 	quote := source[start]
 	offset := start + 1
 	for offset < len(source) {
 		current := source[offset]
 		switch {
 		case current == quote:
-			return offset + 1
+			return offset + 1, true
 		case current == '\n' || current == '\r':
-			return offset
+			return offset, false
 		case current != '\\':
 			offset++
 		case offset+1 >= len(source):
-			return len(source)
+			return len(source), false
 		case source[offset+1] == '\n' || source[offset+1] == '\r':
 			offset = lineBreakEnd(source, offset+1)
 		case source[offset+1] == 'z':
@@ -258,7 +268,7 @@ func shortStringEnd(source string, start int) int {
 			offset += 2
 		}
 	}
-	return len(source)
+	return len(source), false
 }
 
 // lineBreakEnd returns the offset after the line break at offset, reading

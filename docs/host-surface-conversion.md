@@ -66,8 +66,8 @@ type, and nothing is left out of the result.
 | `A \| B`, `T?` | Type strings are matched by exact name, not parsed. Use `Optional` or `Nullable` for `nil`. |
 | `fun(...)`, `function`, `func` | Declare the function with typed `Params` and `Returns`. |
 | `int`, `bool`, `float64`, other aliases, or different case or spacing | Only the exact primitive names convert. The error names the one to write. |
-| A quoted literal such as `"easy"` | Version 1 has no literal type. |
-| `Enums`, and a `Type` naming one | A string enum is never turned into a symbol set. |
+| A quoted literal such as `"easy"` | Conversion does not parse quoted type strings. Declare `analysis.LiteralType("easy")` in the profile. |
+| `Enums`, and a `Type` naming one | Declare a [union of string literals](design/language-server.md#exact-strings-and-finite-choices) in the typed API or JSON. Conversion does not infer these choices or turn them into opaque symbols. |
 | A name that is not a declared handle | An unresolved reference. |
 | `Fields` or `ClassName` on a field or return | An inline record has no named type. Declare a handle. |
 | `ElementFields` on a field or return | Conversion does not synthesize an element type. Declare a named object and a list of it in the profile. |
@@ -125,6 +125,7 @@ expressions, is reported with `Document` `profile` and a profile path.
 The conversion states only what the surface states. Add these to the returned
 profile yourself:
 
+- exact strings and unions of literal choices;
 - symbol sets and `set` or `symbol` types;
 - `when` conditions and `effects` tags;
 - `summary` and `signature` display text;

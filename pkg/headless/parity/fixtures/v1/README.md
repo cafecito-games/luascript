@@ -134,6 +134,9 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `items-declared-no-diagnostics` | diagnose | `items.pelt` with the example context: an empty array |
 | `items-emptied-unknown-symbol` | diagnose | The same source after the context replaces `items` with an empty list: `unknown-symbol` |
 | `symbol-typo-suggestion` | diagnose | `items.pelte` underlines `pelte` and suggests `pelt` |
+| `literal-argument-and-return` | diagnose | A module profile gives `order` and `tick` distinct choices for the same misspelling |
+| `literal-incomplete-argument` | complete | An unfinished argument offers only the allowed strings and leaves the closing parenthesis untouched |
+| `literal-return-correction` | code-actions | A decoded typo after an emoji gets a single-quoted correction inside its parentheses |
 | `excluded-globals-completion` | complete | Globals without the excluded `coroutine` |
 | `excluded-math-members-completion` | complete | `math.▮` without `random` and `randomseed` |
 | `excluded-builtins-diagnosed` | diagnose | `coroutine.create` and `math.random` in source are `unavailable` |

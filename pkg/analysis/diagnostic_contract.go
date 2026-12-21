@@ -35,6 +35,10 @@ func (view *SemanticView) contractDiagnostics() []Diagnostic {
 		case NodeMethodCallExpression:
 			reporter.member(node)
 			reporter.call(node)
+		case NodeBinaryExpression:
+			if isEquality(node) {
+				reporter.comparison(node)
+			}
 		}
 	}
 	reporter.chunk()
@@ -213,6 +217,53 @@ func describeValue(value Value) string {
 	return "unknown"
 }
 
+// describeMismatch reports a known string by value only when the contract
+// constrains it by value. A fix can replace a literal inside parentheses,
+// but must never rewrite an alias or a call to the suggested string.
+func describeMismatch(node *Node, value Value, expected Type) (span Span, actual, suggestion string) {
+	text, known := value.StringLiteral()
+	if !known {
+		return node.span, describeValue(value), ""
+	}
+	choices := expectedLiterals(expected)
+	if len(choices) == 0 {
+		return node.span, describeValue(value), ""
+	}
+	actual = LiteralType(text).String()
+	for node.kind == NodeParenthesizedExpression {
+		node = node.ChildWithRole(RoleExpression)
+	}
+	if node.kind == NodeStringExpression {
+		matches := RankNames(text, choices)
+		if len(matches) == 1 || len(matches) > 1 && matches[0].Distance < matches[1].Distance {
+			suggestion = matches[0].Name
+		}
+	}
+	return node.span, actual, suggestion
+}
+
+// comparison checks a string written in the document, including a known
+// alias, against the literal choices declared for the opposite operand.
+func (reporter *contractReporter) comparison(node *Node) {
+	if node.incomplete {
+		return
+	}
+	left, right := node.ChildWithRole(RoleLeft), node.ChildWithRole(RoleRight)
+	value, other := reporter.view.ValueOf(left), reporter.view.ValueOf(right)
+	if value.literal == nil {
+		left, value, other = right, other, value
+	}
+	if value.literal == nil || other.kind != ValueTyped || len(expectedLiterals(other.declared)) == 0 ||
+		assignability(value, other.declared) != verdictMismatch {
+		return
+	}
+	span, actual, suggestion := describeMismatch(left, value, other.declared)
+	expected := other.declared.String()
+	message := fmt.Sprintf("comparison expects %s, got %s", expected, actual)
+	reporter.report(span, CodeComparisonType, withSuggestion(message, suggestion),
+		ComparisonTypeData{Expected: expected, Actual: actual, Suggestion: suggestion})
+}
+
 func describeValues(values []Value, open bool) []string {
 	described := make([]string, 0, len(values)+1)
 	for _, value := range values {
@@ -319,10 +370,11 @@ func (reporter *contractReporter) call(node *Node) {
 				continue
 			}
 			parameter := strconv.Quote(expectation.Parameter)
-			reporter.report(argument.span, CodeArgumentType,
-				fmt.Sprintf("argument %d (%s) of %s must be %s, got %s", position+1, parameter, callee, expectation.Type, describeValue(value)),
+			span, actual, suggestion := describeMismatch(argument, value, expectation.Type)
+			message := fmt.Sprintf("argument %d (%s) of %s must be %s, got %s", position+1, parameter, callee, expectation.Type, actual)
+			reporter.report(span, CodeArgumentType, withSuggestion(message, suggestion),
 				ArgumentTypeData{
-					Expected: expectation.Type.String(), Actual: describeValue(value),
+					Expected: expectation.Type.String(), Actual: actual, Suggestion: suggestion,
 					Argument: position, Parameter: expectation.Parameter, Callee: callee,
 				})
 		}
@@ -531,9 +583,12 @@ func (reporter *contractReporter) entryReturns(entry EntryBinding) {
 				continue
 			}
 			index := position
-			reporter.report(nodes[min(position, len(nodes)-1)].span, CodeReturnType,
-				fmt.Sprintf("result %d of entry %s must be %s, got %s", position+1, quoted, declared[position], describeValue(value)),
-				ReturnTypeData{Entry: entry.Name, Expected: expected, Actual: describeValues(values, open), Index: &index})
+			span, actual, suggestion := describeMismatch(nodes[min(position, len(nodes)-1)], value, declared[position])
+			results := describeValues(values, open)
+			results[position] = actual
+			message := fmt.Sprintf("result %d of entry %s must be %s, got %s", position+1, quoted, declared[position], actual)
+			reporter.report(span, CodeReturnType, withSuggestion(message, suggestion),
+				ReturnTypeData{Entry: entry.Name, Expected: expected, Actual: results, Index: &index, Suggestion: suggestion})
 		}
 	}
 	node := function.node
@@ -565,6 +620,9 @@ const (
 func assignability(value Value, expected Type) verdict {
 	switch value.kind {
 	case ValueTyped:
+		if value.literal != nil {
+			return typeAssignability(Type{Literal: value.literal}, expected)
+		}
 		return typeAssignability(value.declared, expected)
 	case ValueFunction, ValueMethod, ValueTable:
 		return documentValueAssignability(value.kind == ValueTable, expected)
@@ -606,7 +664,7 @@ func documentValueAssignability(isTable bool, expected Type) verdict {
 			return verdictUnknown
 		}
 		return verdictMismatch
-	case TypeKindSet, TypeKindSymbol:
+	case TypeKindSet, TypeKindSymbol, TypeKindLiteral:
 		return verdictMismatch
 	}
 	return verdictUnknown
@@ -664,6 +722,13 @@ func typeAssignability(actual, expected Type) verdict {
 		if expected.Name != TypeNil && typeAssignability(*actual.Optional, expected) == verdictMismatch {
 			return verdictMismatch
 		}
+		return verdictUnknown
+	case actual.Kind() == TypeKindLiteral:
+		if expected.Name == TypeString || expected.Literal != nil && *actual.Literal == *expected.Literal {
+			return verdictCompatible
+		}
+		return verdictMismatch
+	case actual.Name == TypeString && expected.Kind() == TypeKindLiteral:
 		return verdictUnknown
 	}
 	if actual.Kind() != expected.Kind() {

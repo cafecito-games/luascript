@@ -1,0 +1,43 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "\"hold\"",
+      "kind": 20,
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 8
+          },
+          "end": {
+            "line": 2,
+            "character": 10
+          }
+        },
+        "newText": "\"hold\""
+      }
+    },
+    {
+      "label": "\"go\"",
+      "kind": 20,
+      "sortText": "00001",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 8
+          },
+          "end": {
+            "line": 2,
+            "character": 10
+          }
+        },
+        "newText": "\"go\""
+      }
+    }
+  ]
+}

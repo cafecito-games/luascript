@@ -223,6 +223,40 @@ func (view *SemanticView) expectedComparison(comparison, other *Node) (Expectati
 	return Expectation{Kind: ExpectedComparison, Type: expected, Node: comparison}, true
 }
 
+// expectedLiterals lists string choices once each, in declaration order.
+// A nested union or optional can name the same choice more than once.
+func expectedLiterals(expected Type) []string {
+	var choices []string
+	seen := make(map[string]bool)
+	var collect func(Type)
+	collect = func(expression Type) {
+		switch {
+		case expression.Literal != nil:
+			text := *expression.Literal
+			if !seen[text] {
+				seen[text] = true
+				choices = append(choices, text)
+			}
+		case expression.Optional != nil:
+			collect(*expression.Optional)
+		default:
+			for _, alternative := range expression.Union {
+				collect(alternative)
+			}
+		}
+	}
+	collect(expected)
+	return choices
+}
+
+func (view *SemanticView) literalExpectation(index int) (Expectation, []string) {
+	expectation, ok := view.Expected(view.tokenOwner(index))
+	if !ok {
+		return Expectation{}, nil
+	}
+	return expectation, expectedLiterals(expectation.Type)
+}
+
 // tokenOwner returns the innermost node that covers the token at index.
 func (view *SemanticView) tokenOwner(index int) *Node {
 	return view.snapshot.root.tokenOwner(index)
@@ -258,7 +292,8 @@ func (view *SemanticView) countCommas(node *Node, last int) int {
 // cursor is typing, or of the expression that would start there. So it
 // answers after "bag:take(", after "option == " and after "return ", and
 // inside a partly typed "items.pe" or after "items.". It returns false
-// inside a comment, a string or a number, and wherever Expected would.
+// inside a comment or number, inside a string without declared literal
+// choices, and wherever Expected would.
 func (view *SemanticView) ExpectedAt(offset int) (Expectation, bool) {
 	snapshot := view.snapshot
 	if offset < 0 || offset > len(snapshot.source) {
@@ -276,6 +311,12 @@ func (view *SemanticView) ExpectedAt(offset int) (Expectation, bool) {
 	}
 	if touches {
 		switch lexical := snapshot.tokens[touching]; lexical.kind {
+		case TokenString:
+			expectation, choices := view.literalExpectation(touching)
+			if len(choices) > 0 {
+				return expectation, true
+			}
+			return Expectation{}, false
 		case TokenIdentifier:
 			owner := view.tokenOwner(touching)
 			switch {

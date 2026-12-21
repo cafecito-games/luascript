@@ -1,0 +1,55 @@
+[
+  {
+    "title": "Change \"sucess\" to \"success\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 29
+          },
+          "end": {
+            "line": 2,
+            "character": 40
+          }
+        },
+        "severity": 1,
+        "code": "return-type",
+        "source": "luascript",
+        "message": "result 1 of entry \"tick\" must be union(\"success\", \"failure\", \"running\"), got \"sucess\"; did you mean \"success\"?",
+        "data": {
+          "entry": "tick",
+          "expected": [
+            "union(\"success\", \"failure\", \"running\")"
+          ],
+          "actual": [
+            "\"sucess\""
+          ],
+          "index": 0,
+          "suggestion": "success"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/literal-return-correction": [
+          {
+            "range": {
+              "start": {
+                "line": 2,
+                "character": 29
+              },
+              "end": {
+                "line": 2,
+                "character": 40
+              }
+            },
+            "newText": "'success'"
+          }
+        ]
+      }
+    }
+  }
+]

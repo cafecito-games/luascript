@@ -12,13 +12,13 @@ type HoverOptions struct {
 // analysis resolved.
 type Hover struct {
 	Contents MarkupContent `json:"contents"`
-	// Range is the identifier described.
+	// Range is the identifier or string literal described.
 	Range Range `json:"range"`
 }
 
 // Hover describes the identifier a cursor at the byte offset touches: the
 // one it is inside or at the start of, otherwise the one it is directly
-// after.
+// after. On a string with declared literal choices it shows the expected type.
 //
 // The text is, in this order and separated by blank lines: a code block,
 // the declaration's summary, its documentation, the display detail a
@@ -34,7 +34,7 @@ type Hover struct {
 // text the same parts appear unadorned.
 //
 // It returns nil, without an error, when nothing is resolved there: a
-// keyword, a literal, a comment, an unknown name, an unknown member, an
+// keyword, a literal without choices, a comment, an unknown name, an unknown member, an
 // excluded builtin, or a field whose value the analysis does not know.
 //
 // It fails for an offset outside the source or inside a UTF-8 sequence and
@@ -53,6 +53,12 @@ func (view *SemanticView) Hover(offset int, options HoverOptions) (*Hover, error
 		return nil, nil
 	}
 	index, found := snapshot.TokenAt(offset)
+	if found && snapshot.Token(index).Kind == TokenString {
+		if expectation, choices := view.literalExpectation(index); len(choices) > 0 {
+			described := description{code: []string{expectation.Type.String()}}
+			return &Hover{Contents: described.render(format), Range: view.rangeOf(snapshot.Token(index).Span)}, nil
+		}
+	}
 	if !found || snapshot.Token(index).Kind != TokenIdentifier {
 		index, found = snapshot.TokenEndingAt(offset)
 	}
