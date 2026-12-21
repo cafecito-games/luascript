@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,8 +235,21 @@ func distributedBinaries(t testing.TB, dist string) (map[releaseTarget]string, b
 		binaries[target] = path
 	}
 	// The linker flags of .goreleaser.yaml inject an abbreviation of the
-	// commit, whose length GoReleaser takes from git.
-	return binaries, buildIdentity{version: metadata.Version, revision: metadata.Commit}
+	// commit, whose length GoReleaser takes from git, and the commit's own
+	// date, which metadata.json does not hold and the repository does.
+	return binaries, buildIdentity{version: metadata.Version, revision: metadata.Commit, date: commitDate(t, metadata.Commit)}
+}
+
+// commitDate returns when a commit of this repository was made, formatted
+// as GoReleaser's CommitDate is. A dist directory can only be verified from
+// a checkout that holds the commit it was built from.
+func commitDate(t testing.TB, revision string) string {
+	t.Helper()
+	output, err := exec.Command("git", "show", "--no-patch", "--format=%ct", revision+"^{commit}").Output()
+	require.NoError(t, err, "reading the date of commit %s from this checkout", revision)
+	seconds, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	require.NoError(t, err)
+	return time.Unix(seconds, 0).UTC().Format(time.RFC3339)
 }
 
 func readJSONFile(t testing.TB, path string, value any) {
@@ -333,6 +348,7 @@ func TestReleaseBinariesAreSelfContained(t *testing.T) {
 				embeddedCommit = identity.revision[:shortRevisionLength]
 			}
 			for _, embedded := range []string{identity.version, embeddedCommit, identity.date} {
+				require.NotEmpty(t, embedded, "the expected build identity is incomplete")
 				assert.True(t, bytes.Contains(contents, []byte(embedded)), "the binary does not embed %q", embedded)
 			}
 

@@ -1,6 +1,7 @@
 package lsp_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -202,6 +203,10 @@ func FuzzSessionStorm(f *testing.F) {
 			require.ErrorAs(t, err, &failure)
 			switch lsp.ErrorCode(failure.Code) {
 			case lsp.CodeRequestFailed:
+				// The only refusal a storm can earn is the full queue.
+				var overload lsp.OverloadData
+				require.NoError(t, json.Unmarshal(failure.Data, &overload), "%v", failure)
+				require.Equal(t, lsp.OverloadData{Limit: lsp.LimitQueuedRequests, Maximum: options.Limits.MaxQueuedRequests}, overload)
 			case lsp.CodeRequestCancelled:
 				require.True(t, sent.canceled, "a request nobody canceled was answered as canceled")
 			case lsp.CodeInvalidParams:

@@ -196,9 +196,12 @@ For each target it requires:
 - the injected version, commit and date present in the binary as text.
 
 For the target the machine can execute it then runs the binary, and requires
-that `describe --json`, `--version` and the `initialize` result of `luascript
-lsp` report one version and commit, that they are the injected ones, and that
-`-e 'return 1 + 2'` prints 3. `TestBuiltBinaryReplaysThePublishedFixtures`
+that `describe --json` and `--version` report the injected version, commit
+and date, that the `initialize` result of `luascript lsp`, which carries no
+date, reports the same version and commit, and that `-e 'return 1 + 2'` prints
+3. For GoReleaser's binaries the expected version and commit come from
+`dist/metadata.json` and the expected date is that commit's date in the
+checkout, so `-dist` has to be run from a checkout that holds the commit. `TestBuiltBinaryReplaysThePublishedFixtures`
 replays the fixtures and sessions through that same binary. Other targets are
 logged as `not executed`. No emulator is involved anywhere.
 
@@ -230,7 +233,7 @@ with `task verify:release`.
 
 | Target | Built, `CGO_ENABLED=0` | Linkage as inspected | Size | Executed |
 | --- | --- | --- | ---: | --- |
-| `linux/amd64` | yes | ELF amd64, statically linked, no interpreter, no libraries | 6,095,010 bytes | **Yes, natively.** `describe`, `--version` and `lsp` reported the injected version, commit and date, and the binary replayed 26 fixtures and 3 sessions. |
+| `linux/amd64` | yes | ELF amd64, statically linked, no interpreter, no libraries | 6,095,010 bytes | **Yes, natively.** `describe` and `--version` reported the injected version, commit and date, the `initialize` result of `lsp` reported the same version and commit (it carries no date), and the binary replayed 26 fixtures and 3 sessions. |
 | `linux/arm64` | yes | ELF arm64, statically linked, no interpreter, no libraries | 5,636,258 bytes | **No.** This host cannot run it and has no emulator. |
 | `darwin/amd64` | yes | Mach-O amd64, `libSystem.B.dylib`, `libresolv.9.dylib` | 6,169,440 bytes | **No.** This host cannot run it. |
 | `darwin/arm64` | yes | Mach-O arm64, `libSystem.B.dylib`, `libresolv.9.dylib` | 5,681,074 bytes | **No.** This host cannot run it. |
@@ -238,7 +241,8 @@ with `task verify:release`.
 The same four results came from GoReleaser's own snapshot build on this machine
 (`goreleaser release --snapshot --clean`, then `task verify:release -- -dist
 "$PWD/dist"`), where the `linux/amd64` binary reported the snapshot version
-`0.7.1-SNAPSHOT-59c646c` and commit `59c646c`, matching `dist/metadata.json`.
+`0.7.1-SNAPSHOT-59c646c` and commit `59c646c`, matching `dist/metadata.json`,
+and the date of that commit, read from the checkout.
 
 The **Release Snapshot** check of PR Checks repeats this for every pull request
 on an `ubuntu-latest` runner, and the **Release** workflow repeats it on the
