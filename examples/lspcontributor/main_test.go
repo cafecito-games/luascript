@@ -103,3 +103,38 @@ func TestTheContributorAddsToAllFourResults(t *testing.T) {
 
 	require.NoError(t, session.End())
 }
+
+func TestTheHostAdvertisesItsQuickFixHelpCommand(t *testing.T) {
+	server, err := newServer()
+	require.NoError(t, err)
+	session := lsptest.Start(server)
+	t.Cleanup(func() { _ = session.Abort() })
+	result, err := session.Initialize(json.RawMessage(`{
+		"capabilities": {"textDocument": {"codeAction": {
+			"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}},
+			"documentationSupport": true
+		}}}
+	}`))
+	require.NoError(t, err)
+	var initialized struct {
+		Capabilities struct {
+			CodeActionProvider struct {
+				Documentation []struct {
+					Kind    string
+					Command struct {
+						Title, Command string
+						Arguments      []string
+					}
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(result, &initialized))
+	documentation := initialized.Capabilities.CodeActionProvider.Documentation
+	require.Len(t, documentation, 1)
+	assert.Equal(t, "quickfix", documentation[0].Kind)
+	assert.Equal(t, "About LuaScript quick fixes", documentation[0].Command.Title)
+	assert.Equal(t, "questscript.showHelp", documentation[0].Command.Command)
+	assert.Equal(t, []string{quickFixHelp}, documentation[0].Command.Arguments)
+	require.NoError(t, session.End())
+}

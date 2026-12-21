@@ -45,6 +45,11 @@ type Options struct {
 	// contributors a server answers exactly as the analysis does.
 	Contributors []Contributor
 
+	// CodeActionDocumentation advertises host help for action kinds to
+	// clients that support it. NewServer validates and snapshots entries
+	// and their command arguments in registration order.
+	CodeActionDocumentation []CodeActionDocumentation
+
 	// Limits bounds the work of one session. Zero fields take the values
 	// of DefaultLimits.
 	Limits Limits
@@ -225,6 +230,10 @@ func newServer(options Options, features []feature) (*Server, error) {
 	if err := validateContributors(options.Contributors); err != nil {
 		return nil, err
 	}
+	documentation, err := encodeCodeActionDocumentation(options.CodeActionDocumentation)
+	if err != nil {
+		return nil, err
+	}
 	server := &Server{
 		name:                options.Name,
 		version:             options.Version,
@@ -238,7 +247,7 @@ func newServer(options Options, features []feature) (*Server, error) {
 		log:                 &lineLog{output: options.Log},
 	}
 	if len(server.codeActionProviders) > 0 {
-		features = append(features, codeActionFeature())
+		features = append(features, codeActionFeature(documentation))
 	}
 	server.features = features
 	if server.name == "" {

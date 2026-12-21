@@ -9,6 +9,10 @@
 //   - completion of the profile's entry names inside a comment, where the
 //     stock completion offers nothing.
 //
+// It also advertises quick-fix help to supporting editors. The editor
+// registers questscript.showHelp as a command that displays its string
+// argument in a help panel.
+//
 // It imports only the public packages, which is all a host outside this
 // module can import. Run it over stdio with:
 //
@@ -51,6 +55,10 @@ const (
 	codeQuestLiteral analysis.DiagnosticCode = contributorName + ".quest-literal"
 )
 
+const quickFixHelp = "Typo fixes replace one name when LuaScript has a suggestion. " +
+	"Missing-hook fixes insert an empty definition with the declared parameters when the module has one top-level return of a table name and the hook is available and absent. " +
+	"Both require a diagnostic that still matches the current text and document context."
+
 // questLiteralData is the data of a quest-literal diagnostic.
 type questLiteralData struct {
 	Quest string `json:"quest"`
@@ -79,7 +87,14 @@ func newServer() (*lsp.Server, error) {
 		Name:         "questscript",
 		Profile:      profile,
 		Contributors: []lsp.Contributor{questbook()},
-		Log:          os.Stderr,
+		CodeActionDocumentation: []lsp.CodeActionDocumentation{{
+			Kind: lsp.CodeActionQuickFix,
+			Command: lsp.Command{
+				Title: "About LuaScript quick fixes", Command: "questscript.showHelp",
+				Arguments: []any{quickFixHelp},
+			},
+		}},
+		Log: os.Stderr,
 	})
 }
 
