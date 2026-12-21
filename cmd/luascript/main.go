@@ -43,6 +43,7 @@ type options struct {
 	profilePath    string
 	contextPath    string
 	offset         int
+	documentURI    string
 	json           bool
 	luarc          bool
 	definitions    bool
@@ -207,6 +208,9 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		flags.StringVar(&opts.contextPath, "context", "", "Read the document context from a JSON file")
 		if query.Cursor {
 			flags.IntVar(&opts.offset, "offset", 0, "Zero-based UTF-8 byte offset of the cursor; the end of the source is valid")
+		}
+		if query.URI {
+			flags.StringVar(&opts.documentURI, "uri", headless.DefaultURI, "Name of the document in the result; it is never resolved or read")
 		}
 		flags.Usage = func() {
 			fmt.Fprintln(flagOutput, usageText(command, legacy))

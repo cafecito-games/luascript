@@ -1,0 +1,49 @@
+[
+  {
+    "title": "Change \"tkae\" to \"take\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 37
+          },
+          "end": {
+            "line": 2,
+            "character": 41
+          }
+        },
+        "severity": 1,
+        "code": "unknown-member",
+        "source": "luascript",
+        "message": "\"tkae\" is not a member of Bag; did you mean \"take\"?",
+        "data": {
+          "name": "tkae",
+          "receiver": "Bag",
+          "suggestion": "take"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/code-action-emoji-before-typo-crlf": [
+          {
+            "range": {
+              "start": {
+                "line": 2,
+                "character": 37
+              },
+              "end": {
+                "line": 2,
+                "character": 41
+              }
+            },
+            "newText": "take"
+          }
+        ]
+      }
+    }
+  }
+]

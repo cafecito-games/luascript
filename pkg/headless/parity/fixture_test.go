@@ -233,6 +233,20 @@ func TestInterfacesPassTheFixtureToTheCommandLine(t *testing.T) {
 	assert.NotContains(t, seen, "--offset")
 	assert.Equal(t, "diagnose", seen[0])
 
+	replace("case/case.json", `{"schema_version":1,"query":"code-actions","expected":"expected.json"}`)(files)
+	replace("case/source.lua", "return ▮1")(files)
+	named, err := parity.Load(files, "case")
+	require.NoError(t, err)
+	assert.Equal(t, "luascript-fixture:/case", named.URI())
+	_, err = parity.CommandLine(func(arguments []string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+		seen = arguments
+		_, _ = io.WriteString(stdout, "[]\n")
+		return 0, nil
+	}).Answer(named)
+	require.NoError(t, err)
+	require.Len(t, seen, 11)
+	assert.Equal(t, []string{"--offset", "7", "--uri", "luascript-fixture:/case", "-"}, seen[6:], "a result that names the document is given the fixture's URI")
+
 	_, err = parity.StdioServer(func(arguments []string, _ io.Reader, _, _ io.Writer) (int, error) {
 		seen = arguments
 		return 0, nil

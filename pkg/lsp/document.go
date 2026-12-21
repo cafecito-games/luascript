@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,11 @@ type snapshot struct {
 	options analysis.DiagnoseOptions
 	// overLimit is the only diagnostic of text that was not retained.
 	overLimit *analysis.Diagnostic
+	// current ends when the document gets a newer snapshot or closes and
+	// when the session abandons its work: from then on a diagnostic pass
+	// over the snapshot cannot be published.
+	current   context.Context
+	supersede context.CancelFunc
 
 	once      sync.Once
 	diagnosis *analysis.Diagnosis
@@ -104,6 +110,10 @@ func (session *session) replaceSnapshot(document *document, text *string) {
 			MaxDepth:       session.limits.MaxSyntaxDepth,
 			Semantic:       session.limits.Semantic,
 		},
+	}
+	next.current, next.supersede = context.WithCancel(session.context)
+	if previous := document.snapshot; previous != nil {
+		previous.supersede()
 	}
 	if previous := document.snapshot; text == nil && previous != nil {
 		next.text, next.overLimit = previous.text, previous.overLimit
@@ -271,6 +281,7 @@ func (session *session) didClose(params json.RawMessage) error {
 	closed, open := session.documents[uri]
 	if open {
 		session.openBytes -= closed.retainedBytes
+		closed.snapshot.supersede()
 		delete(session.documents, uri)
 		delete(session.pending, uri)
 	}

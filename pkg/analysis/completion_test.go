@@ -696,3 +696,31 @@ func FuzzCompletionHoverAndSignatureHelp(f *testing.F) {
 		require.NoError(t, err)
 	})
 }
+
+func TestCompletionRangeIsTheRangeEveryItemReplaces(t *testing.T) {
+	context := exampleContext(t)
+	for _, source := range []string{
+		optionHook("ctx.pla▮yer"),
+		optionHook("ctx.player.▮"),
+		optionHook("local note = \"𝄞\" ctx.▮player"),
+	} {
+		view, offset := analyzeSource(t, context, source)
+		list, err := view.Completion(offset, CompletionOptions{})
+		require.NoError(t, err)
+		require.NotEmpty(t, list.Items)
+		replaced, err := view.CompletionRange(offset)
+		require.NoError(t, err)
+		assert.Equal(t, list.Items[0].TextEdit.Range, replaced)
+	}
+
+	view, offset := analyzeSource(t, context, optionHook("local note = \"wo▮lf\""))
+	replaced, err := view.CompletionRange(offset)
+	require.NoError(t, err)
+	assert.Equal(t, replaced.Start, replaced.End, "nothing is replaced inside a string")
+	position, err := view.Syntax().SourceMap().OffsetToPosition(offset)
+	require.NoError(t, err)
+	assert.Equal(t, position, replaced.Start)
+
+	_, err = view.CompletionRange(len(view.Syntax().Source()) + 1)
+	assert.Error(t, err)
+}
