@@ -179,6 +179,26 @@ func TestCompletionOffersStringMethodsByAccessStyle(t *testing.T) {
 	assert.Empty(t, completeAt(t, context, "string:▮", CompletionOptions{}).Items)
 }
 
+func TestCompletionHidesAliasesOfForbiddenFunctionGlobals(t *testing.T) {
+	declared := exampleContext(t).Profile().Profile()
+	declared.Globals["save"] = Global{Type: OptionalType(FunctionType(Signature{})), Effects: []string{"mutates-player"}}
+	declared.Globals["store"] = Global{Type: FunctionType(Signature{}), Effects: []string{"mutates-player"}}
+	profile, err := ValidateProfile(declared)
+	require.NoError(t, err)
+	context, err := profile.ValidateContext(exampleContext(t).Context())
+	require.NoError(t, err)
+
+	body := "local persist = save\nlocal keep = store\n▮"
+	forbidden := completionLabels(completeAt(t, context, noticeHook(body), CompletionOptions{}))
+	for _, hidden := range []string{"persist", "keep", "save", "store"} {
+		assert.NotContains(t, forbidden, hidden)
+	}
+	permitted := completionLabels(completeAt(t, context, optionHook(body), CompletionOptions{}))
+	for _, offered := range []string{"persist", "keep", "save", "store"} {
+		assert.Contains(t, permitted, offered)
+	}
+}
+
 func TestCompletionSkipsTableKeysThatAreNotIdentifiers(t *testing.T) {
 	context := exampleContext(t)
 	source := "local t = {[\"full name\"] = 1, [\"end\"] = 2, [\"global\"] = 3, size = 4}\nreturn t.▮"

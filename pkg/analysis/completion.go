@@ -624,7 +624,7 @@ func (request *completionRequest) bindingItem(binding *Binding) (CompletionItem,
 	if callee := value.member; callee != nil && !request.offered(callee) {
 		switch {
 		case value.kind == ValueMethod, value.kind == ValueBuiltin,
-			value.kind == ValueTyped && value.declared.Kind() == TypeKindFunction:
+			value.kind == ValueTyped && functionSignature(value.declared) != nil:
 			return CompletionItem{}, false
 		}
 	}
