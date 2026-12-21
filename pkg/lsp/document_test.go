@@ -530,3 +530,59 @@ func TestChangingContextReselectsAnEntryVariant(t *testing.T) {
 	check()
 	require.NoError(t, session.End())
 }
+
+func TestKeyedQueriesRefreshForOneDocumentAtTheSameVersion(t *testing.T) {
+	profile, err := analysis.LoadProfile([]byte(`{
+		"schema_version":1,
+		"key_sets":{"private":{"fallback":"closed"}},
+		"globals":{
+			"get":{"type":{"function":{
+				"params":[{"name":"k","type":{"key":"private"}}],
+				"returns":[{"optional":{"value_of":"k"}}]
+			}}},
+			"set":{"type":{"function":{
+				"params":[{"name":"k","type":{"key":"private"}},{"name":"v","type":{"value_of":"k"}}]
+			}}}
+		}
+	}`))
+	require.NoError(t, err)
+	session := start(t, newServer(t, lsp.Options{Profile: profile, Limits: immediate()}))
+	_, err = session.Initialize(snippetClient(json.RawMessage(`{"schema_version":1,"keys":{"private":{"steps":"integer"}}}`)))
+	require.NoError(t, err)
+
+	const marked = `local n = get("st▮eps"); set("steps", 2); return n`
+	check := func(uri, valueType string, choices ...string) {
+		t.Helper()
+		_, position := cursor(t, uri, marked)
+		items, err := session.Call("textDocument/completion", position)
+		require.NoError(t, err)
+		assert.Equal(t, choices, completionLabels(t, items))
+		_, name := cursor(t, uri, strings.Replace(marked, "▮", "", 1)+"▮")
+		hover, err := session.Call("textDocument/hover", name)
+		require.NoError(t, err)
+		assert.Contains(t, string(hover), "optional("+valueType+")")
+	}
+	for _, uri := range []string{wolfURI, bearURI} {
+		source, _ := cursor(t, uri, marked)
+		require.NoError(t, session.Open(uri, 7, source))
+		published, err := session.DiagnosticsAt(uri, 7)
+		require.NoError(t, err)
+		assert.Empty(t, published.Diagnostics)
+		check(uri, "integer", `"steps"`)
+	}
+	require.NoError(t, session.SetContext(wolfURI, json.RawMessage(`{"schema_version":1,"keys":{"private":{"steps":"boolean","active":"string"}}}`)))
+	published, err := session.DiagnosticsAt(wolfURI, 7)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"argument-type"}, diagnosticCodes(t, published))
+	check(wolfURI, "boolean", `"active"`, `"steps"`)
+
+	require.NoError(t, session.SetContext(wolfURI, json.RawMessage(`{"schema_version":1,"keys":{"private":{"steps":"Missing"}}}`)))
+	check(wolfURI, "boolean", `"active"`, `"steps"`)
+	check(bearURI, "integer", `"steps"`)
+	require.NoError(t, session.End())
+	rejections := showMessages(t, session.Received())
+	require.Len(t, rejections, 1)
+	assert.Contains(t, rejections[0], "$.keys.private.steps")
+	assert.Len(t, publications(t, session.Received(), wolfURI), 2)
+	assert.Len(t, publications(t, session.Received(), bearURI), 1)
+}

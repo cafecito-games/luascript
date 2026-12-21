@@ -5,7 +5,7 @@
 //
 // # Profiles
 //
-// A [Profile] declares a host's API: symbol sets, globals, named object types
+// A [Profile] declares a host's API: symbol sets, key sets, globals, object types
 // with fields and methods, the entries a chunk may define, compile options and
 // the builtins to hide from analysis. It is static for a server session. A Go
 // host builds the value directly; the stock binary reads the same contract as
@@ -27,8 +27,8 @@
 // # Document contexts
 //
 // A [DocumentContext] is the per-document state an editor owns: the active
-// condition values, each symbol set's members and extra fields at a field
-// path. A context only has meaning against a profile, so it is validated by
+// condition values, symbol set members, typed keys and extra fields at a
+// field path. A context only has meaning against a profile, so it is validated by
 // [ValidatedProfile.ValidateContext] into an immutable [ValidatedContext].
 //
 // Globals, fields, methods, symbol sets and module entries accept [When]

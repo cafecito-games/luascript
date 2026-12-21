@@ -39,6 +39,20 @@
       "propertyNames": {"$ref": "#/$defs/identifier"},
       "additionalProperties": {"$ref": "#/$defs/symbol_set"}
     },
+    "key_sets": {
+      "description": "Collections of string keys supplied by each document.",
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fallback"],
+        "properties": {
+          "fallback": {"enum": ["closed", "dynamic"]}
+        }
+      }
+    },
     "globals": {
       "type": "object",
       "propertyNames": {"$ref": "#/$defs/identifier"},
@@ -128,6 +142,9 @@
             "set": {"type": "string", "minLength": 1},
             "symbol": {"type": "string", "minLength": 1},
             "literal": {"type": "string"},
+            "dynamic": {"const": true, "description": "Any non-nil value."},
+            "key": {"$ref": "#/$defs/identifier", "description": "Key set of a required function or method parameter."},
+            "value_of": {"$ref": "#/$defs/identifier", "description": "Earlier key parameter selecting this parameter or result type."},
             "optional": {"$ref": "#/$defs/type"},
             "list": {"$ref": "#/$defs/type"},
             "union": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/type"}},

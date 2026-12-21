@@ -378,7 +378,7 @@ func TestHostSurfaceRejectsWhatItCannotRepresent(t *testing.T) {
 			name:   "any",
 			mutate: func(surface *luascript.HostSurface) { surface.Fields[1].Type = "any" },
 			path:   "$.fields[1].type",
-			reason: `type "any" accepts every value; a profile has no any type and nothing is widened to one`,
+			reason: `type "any" accepts every value; declare optional(dynamic()) explicitly in the profile`,
 		},
 		{
 			name:   "untyped table",

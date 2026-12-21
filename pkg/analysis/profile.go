@@ -31,6 +31,7 @@ type Profile struct {
 	Compile       ProfileCompile            `json:"compile"`
 	Sandbox       ProfileSandbox            `json:"sandbox,omitzero"`
 	SymbolSets    map[string]SymbolSet      `json:"symbol_sets,omitempty"`
+	KeySets       map[string]KeySet         `json:"key_sets,omitempty"`
 	Globals       map[string]Global         `json:"globals,omitempty"`
 	Types         map[string]TypeDefinition `json:"types,omitempty"`
 	// Chunk is the entry contract. A nil Chunk imposes none.
@@ -65,6 +66,20 @@ type SymbolSet struct {
 	When      When     `json:"when,omitempty"`
 	AnyOf     AnyOf    `json:"any_of,omitempty"`
 }
+
+// KeySet declares a collection of string keys. DocumentContext.Keys maps
+// each declared key to its non-nil value type.
+type KeySet struct {
+	// Fallback must be KeyFallbackClosed or KeyFallbackDynamic.
+	Fallback string `json:"fallback"`
+}
+
+const (
+	// KeyFallbackClosed rejects an undeclared key.
+	KeyFallbackClosed = "closed"
+	// KeyFallbackDynamic admits undeclared keys with DynamicType values.
+	KeyFallbackDynamic = "dynamic"
+)
 
 // Symbol is one member of a symbol set.
 type Symbol struct {
@@ -228,6 +243,7 @@ const profileDocument = "profile"
 func cloneProfile(profile Profile) Profile {
 	clone := profile
 	clone.Sandbox.Exclude = slices.Clone(profile.Sandbox.Exclude)
+	clone.KeySets = maps.Clone(profile.KeySets)
 	clone.SymbolSets = cloneMap(profile.SymbolSets, cloneSymbolSet)
 	clone.Globals = cloneMap(profile.Globals, func(global Global) Global {
 		return Global(cloneField(Field(global)))
@@ -320,7 +336,7 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 		return Profile{}, err
 	}
 	members, err := reader.object(root, rootPath,
-		"schema_version", "compile", "sandbox", "symbol_sets", "globals", "types", "chunk")
+		"schema_version", "compile", "sandbox", "symbol_sets", "key_sets", "globals", "types", "chunk")
 	if err != nil {
 		return Profile{}, err
 	}
@@ -360,6 +376,9 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 	}
 
 	if profile.SymbolSets, err = decodeMap(reader, members, rootPath, "symbol_sets", reader.symbolSet); err != nil {
+		return Profile{}, err
+	}
+	if profile.KeySets, err = decodeMap(reader, members, rootPath, "key_sets", reader.keySet); err != nil {
 		return Profile{}, err
 	}
 	if profile.Globals, err = decodeMap(reader, members, rootPath, "globals", reader.global); err != nil {
@@ -444,6 +463,15 @@ func decodeList[V any](reader decoder, node *jsonNode, path string, decodeValue 
 
 func (reader decoder) entryVariants(node *jsonNode, path string) ([]Entry, error) {
 	return decodeList(reader, node, path, reader.entry)
+}
+
+func (reader decoder) keySet(node *jsonNode, path string) (KeySet, error) {
+	members, err := reader.object(node, path, "fallback")
+	if err != nil {
+		return KeySet{}, err
+	}
+	fallback, err := reader.requiredText(members, path, "fallback")
+	return KeySet{Fallback: fallback}, err
 }
 
 func (reader decoder) symbolSet(node *jsonNode, path string) (SymbolSet, error) {

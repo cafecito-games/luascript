@@ -49,13 +49,20 @@ const (
 	TypeKindList
 	// TypeKindLiteral is one exact Lua string value.
 	TypeKindLiteral
+	// TypeKindDynamic accepts any non-nil Lua value.
+	TypeKindDynamic
+	// TypeKindKey is a string parameter naming a key in a document.
+	TypeKindKey
+	// TypeKindValueOf depends on a key parameter in the same signature.
+	TypeKindValueOf
 )
 
 // Type is a profile type expression. Exactly one field is set.
 //
 // In JSON a primitive or named type is a string and every other form is an
 // object with a single key: {"set":"items"}, {"symbol":"items"}, {"literal":"ready"},
-// {"optional":"Player"}, {"union":["integer","string"]}, {"list":"Player"} or
+// {"optional":"Player"}, {"union":["integer","string"]}, {"list":"Player"},
+// {"dynamic":true}, {"key":"private"}, {"value_of":"name"} or
 // {"function":{"params":[],"returns":["boolean"]}}.
 type Type struct {
 	// Name is a primitive type name or the name of a declared object type.
@@ -75,6 +82,12 @@ type Type struct {
 	List *Type
 	// Literal holds an exact UTF-8 string, including the empty string.
 	Literal *string
+	// Dynamic admits any non-nil value. Wrap it in Optional to admit nil.
+	Dynamic bool
+	// Key names a key set for a required string parameter.
+	Key string
+	// ValueOf names the earlier key parameter that selects this type.
+	ValueOf string
 }
 
 // NamedType returns the primitive or named object type called name.
@@ -89,6 +102,17 @@ func SymbolType(set string) Type { return Type{Symbol: set} }
 // LiteralType returns the type of the exact Lua string value. Use UnionType
 // with several literal types to declare a finite set of allowed strings.
 func LiteralType(value string) Type { return Type{Literal: &value} }
+
+// DynamicType accepts any non-nil Lua value. OptionalType(DynamicType())
+// also accepts nil.
+func DynamicType() Type { return Type{Dynamic: true} }
+
+// KeyType declares a required string parameter selecting a key in set.
+func KeyType(set string) Type { return Type{Key: set} }
+
+// ValueOfType declares a parameter or result whose type the named key
+// parameter selects. Use OptionalType around it to admit nil at this slot.
+func ValueOfType(parameter string) Type { return Type{ValueOf: parameter} }
 
 // OptionalType returns the type of a value that is either element or nil.
 func OptionalType(element Type) Type { return Type{Optional: &element} }
@@ -121,6 +145,18 @@ func (expression Type) Kind() TypeKind {
 	}
 	if expression.Literal != nil {
 		kind = TypeKindLiteral
+		forms++
+	}
+	if expression.Dynamic {
+		kind = TypeKindDynamic
+		forms++
+	}
+	if expression.Key != "" {
+		kind = TypeKindKey
+		forms++
+	}
+	if expression.ValueOf != "" {
+		kind = TypeKindValueOf
 		forms++
 	}
 	if expression.Optional != nil {
@@ -167,6 +203,12 @@ func (expression Type) render(builder *strings.Builder, depth int) {
 		builder.WriteString("symbol(" + strconv.Quote(expression.Symbol) + ")")
 	case TypeKindLiteral:
 		luastrings.WriteQuoted(builder, *expression.Literal, '"')
+	case TypeKindDynamic:
+		builder.WriteString("dynamic()")
+	case TypeKindKey:
+		builder.WriteString("key(" + strconv.Quote(expression.Key) + ")")
+	case TypeKindValueOf:
+		builder.WriteString("value_of(" + strconv.Quote(expression.ValueOf) + ")")
 	case TypeKindOptional:
 		builder.WriteString("optional(")
 		expression.Optional.render(builder, depth+1)
@@ -225,6 +267,12 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 		return json.Marshal(map[string]string{"symbol": expression.Symbol})
 	case TypeKindLiteral:
 		return json.Marshal(map[string]string{"literal": *expression.Literal})
+	case TypeKindDynamic:
+		return json.Marshal(map[string]bool{"dynamic": true})
+	case TypeKindKey:
+		return json.Marshal(map[string]string{"key": expression.Key})
+	case TypeKindValueOf:
+		return json.Marshal(map[string]string{"value_of": expression.ValueOf})
 	case TypeKindOptional:
 		return json.Marshal(map[string]*Type{"optional": expression.Optional})
 	case TypeKindUnion:
@@ -238,7 +286,8 @@ func (expression Type) MarshalJSON() ([]byte, error) {
 	}
 }
 
-const invalidTypeFormReason = "a type must set exactly one of a name, set, symbol, literal, optional, union, list or function"
+const typeForms = "set, symbol, literal, dynamic, key, value_of, optional, union, list or function"
+const invalidTypeFormReason = "a type must set exactly one of a name, " + typeForms
 
 // Signature is the ordered parameters and results of a function value.
 type Signature struct {
@@ -358,7 +407,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		return Type{}, reader.fail(path, "a type must be a type name or an object with a single key")
 	}
 	if len(node.members) != 1 {
-		return Type{}, reader.fail(path, "a type object must have exactly one of set, symbol, literal, optional, union, list or function")
+		return Type{}, reader.fail(path, "a type object must have exactly one of "+typeForms)
 	}
 	member := node.members[0]
 	valuePath := memberPath(path, member.key)
@@ -372,6 +421,25 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 	case "literal":
 		value, err := reader.text(member.value, valuePath)
 		return LiteralType(value), err
+	case "dynamic":
+		if value, err := reader.boolean(member.value, valuePath); err != nil {
+			return Type{}, err
+		} else if !value {
+			return Type{}, reader.fail(valuePath, "dynamic must be true")
+		}
+		return DynamicType(), nil
+	case "key", "value_of":
+		name, err := reader.text(member.value, valuePath)
+		if err != nil {
+			return Type{}, err
+		}
+		if name == "" {
+			return Type{}, reader.fail(valuePath, "a reference must not be empty")
+		}
+		if member.key == "key" {
+			return KeyType(name), nil
+		}
+		return ValueOfType(name), nil
 	case "optional":
 		element, err := reader.typeExpression(member.value, valuePath)
 		if err != nil {
@@ -401,7 +469,7 @@ func (reader decoder) typeExpression(node *jsonNode, path string) (Type, error) 
 		}
 		return Type{Function: &signature}, nil
 	default:
-		return Type{}, reader.fail(valuePath, "unknown type form; expected set, symbol, literal, optional, union, list or function")
+		return Type{}, reader.fail(valuePath, "unknown type form; expected "+typeForms)
 	}
 }
 

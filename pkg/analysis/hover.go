@@ -54,8 +54,14 @@ func (view *SemanticView) Hover(offset int, options HoverOptions) (*Hover, error
 	}
 	index, found := snapshot.TokenAt(offset)
 	if found && snapshot.Token(index).Kind == TokenString {
-		if expectation, choices := view.literalExpectation(index); len(choices) > 0 {
+		expectation, choices := view.literalExpectation(index)
+		if len(choices) > 0 || expectation.Type.Key != "" {
 			described := description{code: []string{expectation.Type.String()}}
+			if key := snapshot.tokens[index].decoded; key != nil && expectation.Type.Key != "" {
+				if value, ok := view.context.keyType(expectation.Type.Key, *key); ok {
+					described.code = append(described.code, LiteralType(*key).String()+": "+value.String())
+				}
+			}
 			return &Hover{Contents: described.render(format), Range: view.rangeOf(snapshot.Token(index).Span)}, nil
 		}
 	}

@@ -722,6 +722,47 @@ trailing parameters. The entry can specify `forbid_effects`, including effects
 reached through helpers. For a returned table use `"module"` and named
 `entries`. Omit `chunk` to impose no entry contract.
 
+### Checking document keys and values
+
+A profile can describe calls such as `world.state.get("steps")` even when each
+document has different keys. The [example profile](pkg/headless/parity/fixtures/v1/typed-state/profile.json)
+declares a closed key set called `private`. Both `get` and `set` take a
+parameter named `key` with type `{"key":"private"}`. The [document context](pkg/headless/parity/fixtures/v1/typed-state/context.json)
+supplies the concrete types.
+
+```json
+{
+  "schema_version": 1,
+  "keys": {"private": {"steps": "integer"}},
+  "fields": {"Args": {"threshold": {"type": "integer"}}}
+}
+```
+
+The result of `get` has type `{"optional":{"value_of":"key"}}`, so a read of
+`"steps"` yields an integer or `nil`. The second argument of `set` has type
+`{"value_of":"key"}` and requires an integer for that key. Wrap the write
+type in `optional` if `nil` clears a value. A computed key whose value is
+unknown cannot select a particular declared type.
+
+The [Lua source](pkg/headless/parity/fixtures/v1/typed-state/source.lua)
+returns a function directly. It reads a list of records, checks the first
+element, updates the counter and returns one of three status strings.
+From the repository root, run both examples against the same profile and
+context.
+
+```sh
+fixtures=pkg/headless/parity/fixtures/v1
+for example in typed-state typed-state-errors; do
+  go run ./cmd/luascript diagnose --json \
+    --profile "$fixtures/typed-state/profile.json" \
+    --context "$fixtures/typed-state/context.json" \
+    "$fixtures/$example/source.lua"
+done
+```
+
+The first result is `[]`. The second reports a misspelled key, a string
+written to an integer key, two misspelled fields and an invalid status.
+
 ### Converting an existing `HostSurface`
 
 A typed profile authored directly is the authoritative interface, and what a
@@ -733,7 +774,7 @@ new integration should write. A Go host that already describes its API as a
 profile, err := analysis.ProfileFromHostSurface(surface)
 if err != nil {
 	// *analysis.ValidationError, for example:
-	// host surface: $.handles[1].methods[0].returns[0].type: type "list<integer>": a list has no version 1 counterpart
+	// host surface: $.handles[1].methods[0].returns[0].type: type "list<integer>": host surface lists are unsupported by conversion; declare the list in the profile
 }
 // Add symbol sets, conditions, effects, and the entry contract, then:
 validated, err := analysis.ValidateProfile(profile)
@@ -795,8 +836,9 @@ has source `luascript`, a stable code, and a data object for tooling:
 | `unknown-member` | a name a known receiver does not declare | `name`, `receiver`, `suggestion` |
 | `unknown-symbol` | a name that is no member of a symbol set | `set`, `name`, `suggestion` |
 | `unavailable` | a declaration whose gate fails, or an excluded builtin | `name`, then `failed` or `excluded` and `exclusion` |
-| `argument-count`, `argument-type` | a call that does not fit a host signature | `expected`, `actual`, `callee`, plus `argument` and `parameter` |
-| `return-type` | an entry function that returns the wrong values or ends without returning | `entry`, `expected`, `actual`, `index` |
+| `argument-count`, `argument-type` | a call that does not fit a host signature | `expected`, `actual`, `callee`, `argument`, `parameter`, and optional `suggestion` |
+| `comparison-type` | a known string outside the declared choices in an equality comparison | `expected`, `actual`, `suggestion` |
+| `return-type` | an entry function that returns the wrong values or ends without returning | `entry`, `expected`, `actual`, `index`, and optional `suggestion` |
 | `chunk-shape` | a chunk that violates its declared return shape, or a non-function module entry | `expected`, `actual`, `entry` |
 | `missing-entry` | a required, available entry the module lacks | `entry` |
 | `analysis-limit` | an exhausted analysis budget | `limit`, `maximum` |
@@ -827,13 +869,14 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
 ```
 
 - **Completion** lists dot members after `.` and methods after `:`. Elsewhere it
-  lists the symbols the position expects first, such as `items.pelt` inside
-  `bag:take(`, then the bindings in scope from the nearest outward, host
-  globals, sandbox globals, and keywords. Each item replaces the whole
-  identifier under the cursor and carries `sortText`, `kind`, `labelDetails`,
-  and inline documentation. A declaration is left out when its gate
-  fails, the profile excludes it, a local shadows it, or calling it there would
-  be a `forbidden-effect`. After `function npc.` it lists only the available
+  ranks expected quoted strings, document keys and symbols such as
+  `items.pelt` inside `bag:take(` ahead of local bindings, host globals,
+  sandbox globals and keywords. Inside a quoted string, only relevant
+  string choices appear. An edit replaces the identifier or quoted string
+  under the cursor. In an unfinished string it stops at the cursor.
+  A declaration is left out when its gate fails, the profile excludes it,
+  a local shadows it, or calling it there would be a `forbidden-effect`.
+  After `function npc.` it lists only the available
   entries the module does not define yet, as a snippet with the name,
   parameters, a body tab stop, and `end`, or as the same plain text without
   `SnippetSupport`. `isIncomplete` is set when `MaxItems` cut the list or an
@@ -848,7 +891,8 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
   range and text. The preview must use that same range and extend that text.
 - **Hover** returns Markdown or plain text with the typed signature, summary,
   documentation, document detail, and failed conditions of the name under the
-  cursor, plus the range of that identifier. It is `nil`, which encodes as
+  cursor, plus the range of that identifier. On a string it can show the
+  expected choices or the document key's type. It is `nil`, which encodes as
   `null`, when the name is unresolved.
 - **Signature help** selects the innermost call and the zero-based active
   parameter. A colon call lists no `self`, a method called with a dot lists it
@@ -1132,6 +1176,9 @@ the client sends in `context.diagnostics`:
 - `unknown-global`, `unknown-member`, and `unknown-symbol` with a suggestion:
   replace the mistaken name, and nothing else, with the suggestion. A
   diagnostic without a suggestion gets no action.
+- For `argument-type`, `comparison-type` and `return-type`, a direct string
+  literal with a unique correction gets a replacement including its quotes.
+  This also applies to misspelled keys in a closed set.
 - `missing-entry`: insert an empty definition of the entry, with the
   parameters the profile declares, directly before the statement that returns
   the module. This needs exactly one top-level `return <name>` of the module

@@ -1,0 +1,95 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 13
+      },
+      "end": {
+        "line": 3,
+        "character": 18
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 2 (\"value\") of State.set must be optional(integer), got string",
+    "data": {
+      "expected": "optional(integer)",
+      "actual": "string",
+      "argument": 1,
+      "parameter": "value",
+      "callee": "State.set"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 4
+      },
+      "end": {
+        "line": 4,
+        "character": 11
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 1 (\"name\") of State.set must be key(\"private\"), got \"sptes\"; did you mean \"steps\"?",
+    "data": {
+      "expected": "key(\"private\")",
+      "actual": "\"sptes\"",
+      "argument": 0,
+      "parameter": "name",
+      "callee": "State.set",
+      "suggestion": "steps"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 5,
+        "character": 21
+      },
+      "end": {
+        "line": 5,
+        "character": 26
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 2 (\"data\") of share must be integer, got boolean",
+    "data": {
+      "expected": "integer",
+      "actual": "boolean",
+      "argument": 1,
+      "parameter": "data",
+      "callee": "share"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 8,
+        "character": 5
+      },
+      "end": {
+        "line": 8,
+        "character": 6
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 1 (\"event\") of emit must be string, got integer",
+    "data": {
+      "expected": "string",
+      "actual": "integer",
+      "argument": 0,
+      "parameter": "event",
+      "callee": "emit"
+    }
+  }
+]

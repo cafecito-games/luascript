@@ -215,13 +215,13 @@ func describeValue(value Value) string {
 // describeMismatch reports a known string by value only when the contract
 // constrains it by value. A fix can replace a literal inside parentheses,
 // but must never rewrite an alias or a call to the suggested string.
-func describeMismatch(node *Node, value Value, expected Type) (span Span, actual, suggestion string) {
+func (view *SemanticView) describeMismatch(node *Node, value Value, expected Type) (span Span, actual, suggestion string) {
 	text, known := value.StringLiteral()
 	if !known {
 		return node.span, describeValue(value), ""
 	}
-	choices := expectedLiterals(expected)
-	if len(choices) == 0 {
+	choices := view.expectedLiterals(expected)
+	if len(choices) == 0 && expected.Key == "" {
 		return node.span, describeValue(value), ""
 	}
 	actual = LiteralType(text).String()
@@ -248,11 +248,11 @@ func (reporter *contractReporter) comparison(node *Node) {
 	if value.literal == nil {
 		left, value, other = right, other, value
 	}
-	if value.literal == nil || other.kind != ValueTyped || len(expectedLiterals(other.declared)) == 0 ||
+	if value.literal == nil || other.kind != ValueTyped || len(reporter.view.expectedLiterals(other.declared)) == 0 ||
 		assignability(value, other.declared) != verdictMismatch {
 		return
 	}
-	span, actual, suggestion := describeMismatch(left, value, other.declared)
+	span, actual, suggestion := reporter.view.describeMismatch(left, value, other.declared)
 	expected := other.declared.String()
 	message := fmt.Sprintf("comparison expects %s, got %s", expected, actual)
 	reporter.report(span, CodeComparisonType, withSuggestion(message, suggestion),
@@ -361,11 +361,11 @@ func (reporter *contractReporter) call(node *Node) {
 		for extra, value := range values {
 			position := index + extra
 			expectation, expected := view.expectedArgument(node, position)
-			if !expected || assignability(value, expectation.Type) != verdictMismatch {
+			if !expected || !view.argumentMismatch(value, expectation.Type) {
 				continue
 			}
 			parameter := strconv.Quote(expectation.Parameter)
-			span, actual, suggestion := describeMismatch(argument, value, expectation.Type)
+			span, actual, suggestion := view.describeMismatch(argument, value, expectation.Type)
 			message := fmt.Sprintf("argument %d (%s) of %s must be %s, got %s", position+1, parameter, callee, expectation.Type, actual)
 			reporter.report(span, CodeArgumentType, withSuggestion(message, suggestion),
 				ArgumentTypeData{
@@ -374,6 +374,17 @@ func (reporter *contractReporter) call(node *Node) {
 				})
 		}
 	}
+}
+
+func (view *SemanticView) argumentMismatch(value Value, expected Type) bool {
+	if expected.Key != "" {
+		if key, known := value.StringLiteral(); known {
+			_, accepted := view.context.keyType(expected.Key, key)
+			return !accepted
+		}
+		expected = NamedType(TypeString)
+	}
+	return assignability(value, expected) == verdictMismatch
 }
 
 func (reporter *contractReporter) argumentCount(list *Node, arguments []*Node, parameters []Parameter, offset, actual int, open bool, callee string) {
@@ -455,7 +466,7 @@ func (reporter *contractReporter) chunk() {
 			if view.definitelyNotFunction(value) {
 				reporter.chunkShape(first.span, describeValue(value))
 			}
-		} else if module.Status == ModuleNotTable && value.Known() && value.kind != ValueTable {
+		} else if module.Status == ModuleNotTable && value.Known() && !value.declared.dynamicShape() && value.kind != ValueTable {
 			reporter.chunkShape(first.span, describeValue(value))
 		}
 	}
@@ -578,7 +589,7 @@ func (reporter *contractReporter) entryReturns(entry EntryBinding) {
 				continue
 			}
 			index := position
-			span, actual, suggestion := describeMismatch(nodes[min(position, len(nodes)-1)], value, declared[position])
+			span, actual, suggestion := view.describeMismatch(nodes[min(position, len(nodes)-1)], value, declared[position])
 			results := describeValues(values, open)
 			results[position] = actual
 			message := fmt.Sprintf("result %d of entry %s must be %s, got %s", position+1, quoted, declared[position], actual)
@@ -630,6 +641,8 @@ func assignability(value Value, expected Type) verdict {
 // in for a host object is the host's business, so that stays unknown.
 func documentValueAssignability(isTable bool, expected Type) verdict {
 	switch expected.Kind() {
+	case TypeKindDynamic:
+		return verdictCompatible
 	case TypeKindOptional:
 		return documentValueAssignability(isTable, *expected.Optional)
 	case TypeKindUnion:
@@ -715,6 +728,16 @@ func typeAssignability(actual, expected Type) verdict {
 		// The value may be nil, which expected does not accept, or its
 		// element. Only an element that is rejected too proves a mismatch.
 		if expected.Name != TypeNil && typeAssignability(*actual.Optional, expected) == verdictMismatch {
+			return verdictMismatch
+		}
+		return verdictUnknown
+	case expected.Dynamic:
+		if actual.Name == TypeNil {
+			return verdictMismatch
+		}
+		return verdictCompatible
+	case actual.Dynamic:
+		if expected.Name == TypeNil {
 			return verdictMismatch
 		}
 		return verdictUnknown

@@ -155,7 +155,7 @@ func (reporter *contractReporter) callOutcome(expression *Node) flowOutcome {
 		return flowMaybe
 	}
 	call, ok := reporter.view.CallOf(expression)
-	if !ok || !call.Callee.Known() {
+	if !ok || !call.Callee.Known() || call.Callee.declared.dynamicShape() {
 		return flowMaybe
 	}
 	switch {

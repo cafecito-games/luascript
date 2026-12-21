@@ -209,15 +209,15 @@ func (state *inference) resolveModule() Module {
 			continue
 		}
 		value := state.values[first]
-		switch value.kind {
-		case ValueTable:
+		switch {
+		case value.kind == ValueTable:
 			if !slices.Contains(returned, value.table) {
 				returned = append(returned, value.table)
 			}
 			if statement.incomplete {
 				provisional = true
 			}
-		case ValueUnknown, valueUnset:
+		case !value.Known() || value.declared.dynamicShape():
 			if statement.incomplete {
 				open = true
 			} else {
@@ -321,11 +321,11 @@ func bindEntry(table *Table, binding EntryBinding) EntryBinding {
 		binding.Status = EntryAmbiguous
 		return binding
 	}
-	switch value := field.values[0]; value.kind {
-	case ValueFunction:
+	switch value := field.values[0]; {
+	case value.kind == ValueFunction:
 		binding.Status = EntryBound
 		binding.Function = value.function
-	case ValueUnknown, valueUnset:
+	case !value.Known() || value.declared.dynamicShape():
 		binding.Status = EntryUnknown
 	default:
 		binding.Status = EntryNotFunction

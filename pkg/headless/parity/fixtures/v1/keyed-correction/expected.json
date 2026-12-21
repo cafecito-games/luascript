@@ -1,0 +1,52 @@
+[
+  {
+    "title": "Change \"sptes\" to \"steps\"",
+    "kind": "quickfix",
+    "diagnostics": [
+      {
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 14
+          },
+          "end": {
+            "line": 0,
+            "character": 21
+          }
+        },
+        "severity": 1,
+        "code": "argument-type",
+        "source": "luascript",
+        "message": "argument 1 (\"name\") of State.get must be key(\"private\"), got \"sptes\"; did you mean \"steps\"?",
+        "data": {
+          "expected": "key(\"private\")",
+          "actual": "\"sptes\"",
+          "argument": 0,
+          "parameter": "name",
+          "callee": "State.get",
+          "suggestion": "steps"
+        }
+      }
+    ],
+    "isPreferred": true,
+    "edit": {
+      "changes": {
+        "luascript-fixture:/keyed-correction": [
+          {
+            "range": {
+              "start": {
+                "line": 0,
+                "character": 14
+              },
+              "end": {
+                "line": 0,
+                "character": 21
+              }
+            },
+            "newText": "'steps'"
+          }
+        ]
+      }
+    }
+  }
+]

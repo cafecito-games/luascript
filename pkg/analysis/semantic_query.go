@@ -188,7 +188,17 @@ func (view *SemanticView) expectedArgument(call *Node, index int) (Expectation, 
 		}
 		position = len(parameters) - 1
 	}
-	expectation.Type = cloneType(parameters[position].Type)
+	expression := parameters[position].Type
+	keyType := record.keyType
+	if record.computedKey {
+		// The value type is unknown, but the nil policy is independent
+		// of the key. An invalid key, in contrast, gets no further errors.
+		keyType = new(DynamicType())
+	}
+	if expression.dependsOnKey() && keyType == nil {
+		return Expectation{}, false
+	}
+	expectation.Type = cloneType(expression.substituteKey(keyType))
 	expectation.Parameter = parameters[position].Name
 	return expectation, true
 }
@@ -228,9 +238,13 @@ func (view *SemanticView) expectedComparison(comparison, other *Node) (Expectati
 	return Expectation{Kind: ExpectedComparison, Type: expected, Node: comparison}, true
 }
 
-// expectedLiterals lists string choices once each, in declaration order.
+// expectedLiterals lists string choices once each, in declaration order
+// for literal types and sorted order for document keys.
 // A nested union or optional can name the same choice more than once.
-func expectedLiterals(expected Type) []string {
+func (view *SemanticView) expectedLiterals(expected Type) []string {
+	if expected.Key != "" {
+		return view.context.keyNames[expected.Key]
+	}
 	var choices []string
 	seen := make(map[string]bool)
 	var collect func(Type)
@@ -259,7 +273,7 @@ func (view *SemanticView) literalExpectation(index int) (Expectation, []string) 
 	if !ok {
 		return Expectation{}, nil
 	}
-	return expectation, expectedLiterals(expectation.Type)
+	return expectation, view.expectedLiterals(expectation.Type)
 }
 
 // tokenOwner returns the innermost node that covers the token at index.
