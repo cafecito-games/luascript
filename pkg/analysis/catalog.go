@@ -3,6 +3,7 @@ package analysis
 import (
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,9 +223,7 @@ func (catalog *Catalog) Exclude(paths ...string) (*Catalog, error) {
 	narrowed.excluded = slices.Compact(narrowed.excluded)
 
 	narrowed.removed = make(map[string]string, len(catalog.removed)+len(paths))
-	for path, exclusion := range catalog.removed {
-		narrowed.removed[path] = exclusion
-	}
+	maps.Copy(narrowed.removed, catalog.removed)
 	isExcluded := func(path string) bool {
 		_, found := slices.BinarySearch(narrowed.excluded, path)
 		return found
