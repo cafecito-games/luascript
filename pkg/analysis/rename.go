@@ -168,8 +168,9 @@ func (view *SemanticView) checkNewName(name string) error {
 // checkEveryUseIsPlaced rejects a document that spells either name where
 // the name resolution does not account for it. Text the parser left
 // unparsed or skipped could hold a use the edit would miss or one it would
-// capture, and a global declaration changes what a name means in a way the
-// resolution of locals does not model.
+// capture. A global declaration of either name is refused as well: it
+// changes what the name means for part of a block, and the rename stays out
+// of a document that mixes the two meanings of one spelling.
 func (view *SemanticView) checkEveryUseIsPlaced(oldName, newName string) error {
 	snapshot := view.snapshot
 	for index := 0; index < snapshot.significantCount; index++ {

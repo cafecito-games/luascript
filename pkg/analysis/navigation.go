@@ -151,7 +151,7 @@ func assigns(name *Node) bool {
 	case NodeAssignmentStatement:
 		return true
 	case NodeFunctionStatement:
-		return presentChild(parent, RoleMethod) == nil
+		return parent.ChildWithRole(RoleMethod) == nil
 	}
 	return false
 }
