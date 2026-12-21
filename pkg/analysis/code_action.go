@@ -167,7 +167,8 @@ func sameDiagnostic(held, current Diagnostic) bool {
 
 // sameDiagnosticData compares the data a client holds with current data as
 // JSON values. Absent data, which a client that does not keep data sends,
-// is no difference. Data that does not encode or decode is one.
+// is no difference. Data that is present and differs is one, a JSON null
+// included, and so is data that does not encode or decode.
 func sameDiagnosticData(held, current any) bool {
 	if held == nil {
 		return true
@@ -175,9 +176,6 @@ func sameDiagnosticData(held, current any) bool {
 	heldValue, err := jsonValue(held)
 	if err != nil {
 		return false
-	}
-	if heldValue == nil {
-		return true
 	}
 	currentValue, err := jsonValue(current)
 	return err == nil && reflect.DeepEqual(heldValue, currentValue)

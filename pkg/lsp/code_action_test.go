@@ -205,6 +205,7 @@ func TestStaleDiagnosticsGetNoQuickFix(t *testing.T) {
 		})), "the client cannot choose the replacement")
 		assert.Empty(t, quickFixes(t, session, wolfURI, source, resend(func(sent map[string]any) { sent["code"] = "unknown-member" })))
 		assert.Empty(t, quickFixes(t, session, wolfURI, source, resend(func(sent map[string]any) { sent["source"] = "another server" })))
+		assert.Empty(t, quickFixes(t, session, wolfURI, source, resend(func(sent map[string]any) { sent["data"] = nil })), "null data is not the published data")
 		withoutData := quickFixes(t, session, wolfURI, source, resend(func(sent map[string]any) { delete(sent, "data") }))
 		require.Len(t, withoutData, 1, "a client that drops data still names a current diagnostic")
 		assert.JSONEq(t, string(published.Diagnostics[0]), string(withoutData[0].Diagnostics[0]))

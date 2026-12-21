@@ -291,6 +291,8 @@ func TestStaleDiagnosticsGetNoAction(t *testing.T) {
 		assert.Len(t, ask(echoed), 1)
 		echoed.Data = json.RawMessage(`{"name":"plaier","receiver":"Context","suggestion":"params"}`)
 		assert.Empty(t, ask(echoed))
+		echoed.Data = json.RawMessage(`null`)
+		assert.Empty(t, ask(echoed), "null is data that differs, not absent data")
 		echoed.Data = json.RawMessage(`{"name":"plaier"`)
 		assert.Empty(t, ask(echoed))
 	})
