@@ -245,8 +245,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
           args: release --snapshot --clean
+
+      # The snapshot holds the binaries a release would publish. Each of the
+      # four targets has to be free of cgo and of libraries the operating
+      # system does not ship, and the one this runner can execute has to
+      # report the snapshot's version and commit and replay the published
+      # fixtures and recorded sessions. docs/release-verification.md describes
+      # what this does and does not prove.
+      - name: Verify release binaries
+        run: task verify:release -- -dist "$PWD/dist"

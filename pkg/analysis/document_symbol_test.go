@@ -127,3 +127,47 @@ func TestDocumentSymbolsEncodeAsAnArrayWhenEmpty(t *testing.T) {
 		assert.Equal(t, "[]", string(encoded), "%q", source)
 	}
 }
+
+func TestDocumentSymbolsOutlineFunctionsStoredUnderStringKeys(t *testing.T) {
+	source := strings.Join([]string{
+		"local hooks = {}",
+		`hooks["on_option_chosen"] = function(context, choice) end`,
+		`hooks['helper'] = function() end`,
+		`local key = "on_notice"`,
+		`local other = { ["listed"] = function(first) end, [key] = function() end }`,
+		"other[key] = function(context) end",
+		"other[1] = function() end",
+		`other["a" .. "b"] = function() end`,
+		`other["escaped\\n"] = function() end`,
+		"other[ [[long]] ] = function() end",
+		"return hooks",
+	}, "\n")
+	view, _ := analyzeSource(t, exampleContext(t), source)
+	require.Equal(t, EntryBound, view.Module().Entries[1].Status)
+	symbols := view.DocumentSymbols()
+	// A computed key names nothing the outline could show.
+	assert.Equal(t, []string{
+		`hooks["on_option_chosen"] | entry on_option_chosen (context, choice) | function`,
+		`hooks['helper'] | () | function`,
+		`listed | (first) | function`,
+	}, outlineOf(symbols))
+	assert.Equal(t, spanRange(1, 0, 1, 57), symbols[0].Range)
+	assert.Equal(t, cursorRange(1, 7, 23), symbols[0].SelectionRange, "the selection is the key without its quotes")
+	assert.Equal(t, []string{"on_option_chosen"}, symbols[0].Entries)
+	assert.Equal(t, cursorRange(2, 7, 13), symbols[1].SelectionRange)
+	assert.Equal(t, spanRange(4, 16, 4, 48), symbols[2].Range)
+	assert.Equal(t, cursorRange(4, 18, 24), symbols[2].SelectionRange)
+}
+
+func TestDocumentSymbolsLeaveOutAMethodWithoutItsName(t *testing.T) {
+	for _, source := range []string{
+		"local npc = {}\nfunction npc:",
+		"local npc = {}\nfunction npc:\nreturn npc",
+		"local npc = {}\nfunction npc:(delta) end\nreturn npc",
+		"local npc = {}\nfunction npc.inner:",
+	} {
+		view, _ := analyzeSource(t, exampleContext(t), source)
+		require.False(t, view.Syntax().Complete(), "%q", source)
+		assert.Empty(t, view.DocumentSymbols(), "%q", source)
+	}
+}

@@ -1,0 +1,981 @@
+{
+  "exit_code": 0,
+  "responses": {
+    "1": {
+      "initialized": true
+    },
+    "10": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "11": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "12": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "13": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "14": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "15": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "16": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "17": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "18": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "19": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "2": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "20": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "21": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "22": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    },
+    "23": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "24": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    },
+    "25": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "26": {
+      "result": {
+        "isIncomplete": false,
+        "items": []
+      }
+    },
+    "27": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "28": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "29": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "3": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "30": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "31": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "32": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "33": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "34": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "35": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 3,
+                  "character": 16
+                },
+                "end": {
+                  "line": 3,
+                  "character": 21
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "36": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 5
+          },
+          "end": {
+            "line": 3,
+            "character": 9
+          }
+        }
+      }
+    },
+    "37": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "38": {
+      "result": null
+    },
+    "4": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "5": {
+      "result": {
+        "signatures": [
+          {
+            "label": "bag:take(item, count)",
+            "documentation": {
+              "kind": "markdown",
+              "value": "Remove items from the bag."
+            },
+            "parameters": [
+              {
+                "label": [
+                  9,
+                  13
+                ]
+              },
+              {
+                "label": [
+                  15,
+                  20
+                ]
+              }
+            ]
+          }
+        ],
+        "activeSignature": 0,
+        "activeParameter": 1
+      }
+    },
+    "6": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "7": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    },
+    "8": {
+      "result": {
+        "isIncomplete": false,
+        "items": [
+          {
+            "label": "pelt",
+            "labelDetails": {
+              "description": "Wolf Pelt"
+            },
+            "kind": 20,
+            "detail": "Wolf Pelt",
+            "documentation": {
+              "kind": "markdown",
+              "value": "A quest item."
+            },
+            "sortText": "00000",
+            "insertTextFormat": 1,
+            "textEdit": {
+              "range": {
+                "start": {
+                  "line": 4,
+                  "character": 16
+                },
+                "end": {
+                  "line": 4,
+                  "character": 20
+                }
+              },
+              "newText": "pelt"
+            }
+          }
+        ]
+      }
+    },
+    "9": {
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "```lua\nbag:take(item, count)\nBag:take(item: symbol(\"items\"), count: integer) -\u003e ()\n```\n\nRemove items from the bag."
+        },
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 5
+          },
+          "end": {
+            "line": 4,
+            "character": 9
+          }
+        }
+      }
+    }
+  },
+  "refusals": [],
+  "shown": [],
+  "diagnostics": {
+    "untitled:Untitled-1": {
+      "uri": "untitled:Untitled-1",
+      "version": 12,
+      "diagnostics": [
+        {
+          "range": {
+            "start": {
+              "line": 3,
+              "character": 16
+            },
+            "end": {
+              "line": 3,
+              "character": 21
+            }
+          },
+          "severity": 1,
+          "code": "unknown-symbol",
+          "source": "luascript",
+          "message": "\"nope2\" is not a symbol of set \"items\"",
+          "data": {
+            "set": "items",
+            "name": "nope2"
+          }
+        }
+      ]
+    },
+    "uzirworld-script:/bear-hunt": {
+      "uri": "uzirworld-script:/bear-hunt",
+      "version": 12,
+      "diagnostics": [
+        {
+          "range": {
+            "start": {
+              "line": 3,
+              "character": 16
+            },
+            "end": {
+              "line": 3,
+              "character": 21
+            }
+          },
+          "severity": 1,
+          "code": "unknown-symbol",
+          "source": "luascript",
+          "message": "\"nope1\" is not a symbol of set \"items\"",
+          "data": {
+            "set": "items",
+            "name": "nope1"
+          }
+        }
+      ]
+    },
+    "uzirworld-script:/wolf-hunt": {
+      "uri": "uzirworld-script:/wolf-hunt",
+      "version": 12,
+      "diagnostics": [
+        {
+          "range": {
+            "start": {
+              "line": 3,
+              "character": 16
+            },
+            "end": {
+              "line": 3,
+              "character": 21
+            }
+          },
+          "severity": 1,
+          "code": "unknown-symbol",
+          "source": "luascript",
+          "message": "\"nope0\" is not a symbol of set \"items\"",
+          "data": {
+            "set": "items",
+            "name": "nope0"
+          }
+        }
+      ]
+    }
+  }
+}

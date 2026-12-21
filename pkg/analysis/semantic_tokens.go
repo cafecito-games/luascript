@@ -250,12 +250,16 @@ func (view *SemanticView) newTokenClassifier() *tokenClassifier {
 // declared name of a local or global function, and for a function
 // expression the table field, local or assignment target it is directly
 // stored under. It returns nil for the chunk, for an anonymous function and
-// where the source lacks the name.
+// where the source lacks the name, which includes a method whose name is
+// still missing after its colon: the receiver before it is not the name.
 func functionNameNode(function *Function) *Node {
 	node := function.node
 	switch node.kind {
 	case NodeFunctionStatement:
-		if method := presentChild(node, RoleMethod); method != nil {
+		if method := node.ChildWithRole(RoleMethod); method != nil {
+			if method.Missing() {
+				return nil
+			}
 			return method
 		}
 		return lastName(presentChild(node, RoleTarget))

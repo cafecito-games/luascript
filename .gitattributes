@@ -1,2 +1,6 @@
 # Golden fixtures are compared byte for byte, CRLF sources included.
 pkg/headless/parity/fixtures/** -text
+# The latency corpus is measured at an exact byte size, and recorded sessions
+# are framed line by line.
+cmd/luascript/testdata/latency/** -text
+cmd/luascript/testdata/transcripts/** -text

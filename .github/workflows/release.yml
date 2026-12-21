@@ -172,3 +172,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Records the linkage and build identity of the binaries that were just
+      # published, in this run's log. PR Checks runs the same verification on a
+      # snapshot of every commit before it reaches main, so a failure here
+      # means the published binaries differ from what was reviewed.
+      - name: Verify published binaries
+        run: task verify:release -- -dist "$PWD/dist"

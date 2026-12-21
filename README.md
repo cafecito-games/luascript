@@ -1157,7 +1157,14 @@ task test        # Run unit tests
 task test:race   # Run unit tests with the race detector
 task bench       # Run benchmarks, including the 100-mob tick benchmark
 task build       # Build all packages with CGO_ENABLED=0
+task verify:release  # Cross-build the release targets, inspect linkage, smoke test the native binary
+task bench:latency   # Language server p50/p95 latency on the 16 KiB corpus
+task fuzz            # Run every editor fuzz target for FUZZTIME each
 ```
+
+[Release verification](docs/release-verification.md) describes what these
+prove about a release, the results recorded so far, and what is still to be
+measured on other hardware.
 
 Releases are cut by running the **Release** workflow from the Actions tab. It
 asks for a `patch`, `minor`, or `major` increment, derives the next version from

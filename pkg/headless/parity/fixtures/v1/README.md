@@ -160,12 +160,16 @@ that declares the label `pelt` in all four symbol sets.
 | `document-symbols-entries-and-locals` | document-symbols | Entry functions, local functions, a method and nested functions |
 | `document-symbols-missing-end` | document-symbols | The outline of the same incomplete source: an unterminated entry and a function without a name |
 | `document-symbols-none` | document-symbols | No named function: `[]` |
+| `document-symbols-string-key-entry` | document-symbols | An entry assigned under a string key and a constructor field with a string key are outlined; computed keys are not |
+| `document-symbols-unnamed-method` | document-symbols | `function npc:` without its method name is not a function named `npc`: `[]` |
 | `definition-shadowed-local` | definition | The inner of two locals of one spelling, without its `<const>` attribute |
 | `definition-upvalue` | definition | A local read from a nested function |
 | `definition-host-global-null` | definition | The client owns host declarations: `null` |
+| `definition-declared-global-null` | definition | A name read under `global x` is the global, not the outer local of that spelling: `null` |
 | `references-outer-local` | references | The outer local only, not the parameter, the inner local, the field, the string or the comment of the same spelling |
 | `references-with-declaration` | references | The same with `includeDeclaration` |
 | `references-parameter-explicitly-without-declaration` | references | `includeDeclaration` stated as `false` |
+| `references-stop-at-declared-global` | references | An outer local, without the read of the same spelling under `global x` in a nested function |
 | `references-symbol-at-cursor` | references | A symbol under the cursor lists what `symbol-references` lists |
 | `highlight-reads-and-writes` | highlight | Declaration and assignment are writes, the rest reads |
 | `highlight-symbol-at-cursor` | highlight | A symbol reached through a local alias of its set |

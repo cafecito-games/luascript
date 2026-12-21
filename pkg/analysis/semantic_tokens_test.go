@@ -238,3 +238,18 @@ func TestSemanticTokensAreDeterministic(t *testing.T) {
 	assert.Equal(t, first.SemanticTokens(), second.SemanticTokens())
 	assert.Equal(t, first.ClassifyTokens(), second.ClassifyTokens())
 }
+
+func TestSemanticTokensDoNotDeclareAFunctionOnTheReceiverOfAnUnnamedMethod(t *testing.T) {
+	source := "local npc = {}\nfunction npc:"
+	view, _ := analyzeSource(t, exampleContext(t), source)
+	assert.Equal(t, []string{
+		"local keyword", "npc variable declaration", "= operator", "function keyword", "npc variable",
+	}, classifiedTexts(view))
+
+	// The receiver is read, not assigned, so the local keeps its table.
+	highlights, err := view.DocumentHighlights(strings.LastIndex(source, "npc"))
+	require.NoError(t, err)
+	require.Len(t, highlights, 2)
+	assert.Equal(t, HighlightRead, highlights[1].Kind)
+	assert.False(t, view.Bindings()[0].Reassigned())
+}

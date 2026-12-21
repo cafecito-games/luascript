@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -254,27 +252,29 @@ func TestContextChangeMatchesDiagnoseForEachDocument(t *testing.T) {
 	assert.Equal(t, "[]", final[keptURI])
 }
 
-// The binary a user installs answers the fixtures from separate processes
-// exactly as the code does in this one.
+// The binary a user installs answers the fixtures and the recorded sessions
+// from separate processes exactly as the code does in this one. It is a
+// release build for this machine, or the binary named by -luascript.
 func TestBuiltBinaryReplaysThePublishedFixtures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the command line")
 	}
-	name := "luascript"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	binary := filepath.Join(t.TempDir(), name)
-	build := exec.Command("go", "build", "-o", binary, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	output, err := build.CombinedOutput()
-	require.NoError(t, err, string(output))
+	binary, _ := nativeBinary(t)
 
 	launch := parity.Binary(binary)
 	for _, fixture := range publishedFixtures(t) {
 		t.Run(fixture.Name, func(t *testing.T) {
 			t.Parallel()
 			require.NoError(t, parity.Verify(fixture, parity.CommandLine(launch), parity.StdioServer(launch)))
+		})
+	}
+	for _, recorded := range loadRecordings(t) {
+		t.Run("session "+recorded.name, func(t *testing.T) {
+			t.Parallel()
+			for range 3 {
+				recorded.verify(t, recorded.replay(t, launch, recorded.input(false)), false)
+				recorded.verify(t, recorded.replay(t, launch, recorded.input(true)), true)
+			}
 		})
 	}
 

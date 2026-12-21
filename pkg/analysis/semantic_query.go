@@ -33,8 +33,9 @@ type VisibleBinding struct {
 
 // VisibleAt returns the bindings in scope for a cursor at the byte offset,
 // nearest first: the innermost scope before the scopes around it, and a
-// later declaration before an earlier one. A shadowed binding is omitted.
-// It returns nil when offset is outside the source.
+// later declaration before an earlier one. A shadowed binding is omitted,
+// and so is one whose name a global declaration in effect at the offset
+// hides. It returns nil when offset is outside the source.
 func (view *SemanticView) VisibleAt(offset int) []VisibleBinding {
 	innermost := view.ScopeAt(offset)
 	if innermost == nil {
@@ -43,13 +44,31 @@ func (view *SemanticView) VisibleAt(offset int) []VisibleBinding {
 	var visible []VisibleBinding
 	seen := make(map[string]bool)
 	for scope := innermost; scope != nil; scope = scope.parent {
+		// A name is the global from its latest global declaration in
+		// effect, unless the scope declares a local of that name after it.
+		var declaredGlobal map[string]int
+		for _, declared := range scope.globals {
+			if declared.visibleFrom > offset {
+				continue
+			}
+			if declaredGlobal == nil {
+				declaredGlobal = make(map[string]int)
+			}
+			declaredGlobal[declared.name] = declared.visibleFrom
+		}
 		for index := len(scope.bindings) - 1; index >= 0; index-- {
 			binding := scope.bindings[index]
 			if binding.visibleFrom > offset || seen[binding.name] {
 				continue
 			}
+			if from, hidden := declaredGlobal[binding.name]; hidden && from > binding.visibleFrom {
+				continue
+			}
 			seen[binding.name] = true
 			visible = append(visible, VisibleBinding{Binding: binding, Upvalue: binding.function != innermost.function})
+		}
+		for name := range declaredGlobal {
+			seen[name] = true
 		}
 	}
 	return visible
