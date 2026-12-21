@@ -1,0 +1,18 @@
+[
+  {
+    "insertText": {
+      "kind": "snippet",
+      "value": "take(${1:item}, ${2:count})"
+    },
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 35
+      },
+      "end": {
+        "line": 2,
+        "character": 39
+      }
+    }
+  }
+]

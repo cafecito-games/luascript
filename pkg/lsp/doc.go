@@ -1,5 +1,6 @@
 // Package lsp serves the LuaScript analysis over the Language Server
-// Protocol 3.17. A [Server] is configured once, for one host profile, and
+// Protocol 3.17, with selected features negotiated from 3.18. A [Server]
+// is configured once, for one host profile, and
 // every [Server.Serve] call runs an independent session over two streams:
 //
 //	server, err := lsp.NewServer(lsp.Options{Profile: profile, Version: version, Commit: commit})
@@ -39,6 +40,11 @@
 // definition, references, document highlight and rename, and in the
 // experimental object symbolReferencesProvider for [MethodSymbolReferences]
 // and symbolAtPositionProvider for [MethodSymbolAtPosition].
+//
+// A client that announces textDocument.inlineCompletion receives the
+// inlineCompletionProvider capability. An explicit inline completion can
+// return multiple previews. An automatic request returns at most one, and
+// only when the prefix has a single match.
 //
 // A profile is fixed for the server. When the host could not obtain one it
 // passes [Options.ProfileError] instead, and initialize fails with
@@ -118,9 +124,13 @@
 //	Semantic            analysis  analysis-limit warning
 //	MaxWorkers          4         requests wait in the queue
 //	MaxQueuedRequests   64        the request fails with CodeRequestFailed
-//	MaxCompletionItems  1000      the list is cut and isIncomplete is set
+//	MaxCompletionItems  1000      the lists are cut, with isIncomplete for ordinary completion
 //	MaxDiagnostics      1000      the set is cut with an analysis-limit warning
-//	MaxResultBytes      4 MiB     as above; other results fail with CodeRequestFailed
+//	MaxResultBytes      4 MiB     inline lists keep a fitting prefix, other results as below
+//
+// Completion lists and diagnostic sets are shortened to fit MaxResultBytes.
+// A single oversized inline item at the start of a list and any other
+// oversized result fail with [CodeRequestFailed].
 //
 // A format request whose edits would grow the text over MaxSourceBytes
 // fails with [CodeRequestFailed] and [LimitSourceBytes], and returns none

@@ -54,7 +54,8 @@ type clientCapabilities struct {
 				DocumentationFormat []analysis.MarkupKind `json:"documentationFormat"`
 			} `json:"completionItem"`
 		} `json:"completion"`
-		Hover struct {
+		InlineCompletion *inlineCompletionClientCapabilities `json:"inlineCompletion"`
+		Hover            struct {
 			ContentFormat []analysis.MarkupKind `json:"contentFormat"`
 		} `json:"hover"`
 		SignatureHelp struct {
@@ -90,10 +91,11 @@ type clientCapabilities struct {
 // clientSettings is what the client negotiated at initialize, already
 // mapped onto the options of the analysis queries.
 type clientSettings struct {
-	completion    analysis.CompletionOptions
-	hover         analysis.HoverOptions
-	signatureHelp analysis.SignatureHelpOptions
-	inlayHints    analysis.InlayHintOptions
+	completion       analysis.CompletionOptions
+	inlineCompletion bool
+	hover            analysis.HoverOptions
+	signatureHelp    analysis.SignatureHelpOptions
+	inlayHints       analysis.InlayHintOptions
 	// noActiveParameter reports that the client reads a null
 	// activeParameter as no parameter being active.
 	noActiveParameter bool
@@ -121,7 +123,8 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 			DocumentationFormat: preferredMarkup(document.Completion.CompletionItem.DocumentationFormat),
 			MaxItems:            session.limits.MaxCompletionItems,
 		},
-		hover: analysis.HoverOptions{ContentFormat: preferredMarkup(document.Hover.ContentFormat)},
+		inlineCompletion: document.InlineCompletion != nil,
+		hover:            analysis.HoverOptions{ContentFormat: preferredMarkup(document.Hover.ContentFormat)},
 		signatureHelp: analysis.SignatureHelpOptions{
 			DocumentationFormat: preferredMarkup(document.SignatureHelp.SignatureInformation.DocumentationFormat),
 			LabelOffsetSupport:  document.SignatureHelp.SignatureInformation.ParameterInformation.LabelOffsetSupport,

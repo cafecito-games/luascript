@@ -18,6 +18,7 @@ layout; in short:
 | Query | Cursor marker | Names the document | `arguments` |
 |---|---|---|---|
 | `complete`, `hover`, `signature-help` | one | no | none |
+| `inline-completion` | one, optionally followed by the start and end of the selected range | no | `triggerKind` (1 for explicit or 2 for automatic, required), `selectedText` (string, required with the selected range) |
 | `diagnose` | none | no | none |
 | `code-actions` | one | yes | none |
 | `semantic-tokens`, `document-symbols` | none | no | none |
@@ -94,7 +95,8 @@ the source under and the `--uri` of the command line. It is an opaque name that
 nothing reads.
 
 A language server gets the same result when its client announces snippet
-support, Markdown, parameter label offsets, nested symbols and rename preparation
+support, inline completions, Markdown, parameter label offsets, nested symbols
+and rename preparation
 (`headless.ClientCapabilities()`), opens the source, and pushes the context with
 `luascript/setDocumentContext`. A `diagnose` fixture expects the `diagnostics`
 array of the last publication for the document.

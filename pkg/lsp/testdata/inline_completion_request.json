@@ -1,0 +1,30 @@
+{
+  "id": 900,
+  "jsonrpc": "2.0",
+  "method": "textDocument/inlineCompletion",
+  "params": {
+    "context": {
+      "selectedCompletionInfo": {
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 30
+          },
+          "end": {
+            "line": 2,
+            "character": 34
+          }
+        },
+        "text": "take"
+      },
+      "triggerKind": 2
+    },
+    "position": {
+      "line": 2,
+      "character": 32
+    },
+    "textDocument": {
+      "uri": "uzirworld-script:/wolf-hunt"
+    }
+  }
+}

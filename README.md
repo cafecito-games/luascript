@@ -767,6 +767,14 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
   parameters, a body tab stop, and `end`, or as the same plain text without
   `SnippetSupport`. `isIncomplete` is set when `MaxItems` cut the list or an
   analysis budget ran out.
+- **Inline completion** previews continuations with
+  `view.InlineCompletion(offset, analysis.InlineCompletionOptions{TriggerKind: analysis.InlineCompletionInvoked})`.
+  It uses the same eligible candidates and can insert a missing hook body, a
+  host call with editable argument placeholders, or a symbol of the expected
+  set. The replacement is on one line and covers the identifier at the cursor.
+  The inserted text extends the identifier, including any suffix already typed,
+  and keeps any existing call arguments. A selected completion supplies a byte
+  range and text. The preview must use that same range and extend that text.
 - **Hover** returns Markdown or plain text with the typed signature, summary,
   documentation, document detail, and failed conditions of the name under the
   cursor, plus the range of that identifier. It is `nil`, which encodes as
@@ -946,11 +954,21 @@ of a document is whatever the client last sent. Logs go to stderr.
   style that only changes spaces and tabs between tokens, and returns no edits
   for incomplete source. [docs/formatting.md](docs/formatting.md) documents
   the style and every rule.
+- **Inline completion.** A client that sends `textDocument.inlineCompletion: {}`
+  at initialize gets `inlineCompletionProvider` and can request
+  `textDocument/inlineCompletion`. An explicit request uses
+  `context.triggerKind: 1` and can return several previews in completion order.
+  An automatic request uses `context.triggerKind: 2` and returns a preview only
+  when one candidate matches, before the count limit is applied. A request may
+  include `context.selectedCompletionInfo: {range, text}` to extend the current
+  selection. Ranges use UTF-16 positions. Malformed contexts and selection
+  ranges fail with `InvalidParams`. Inline snippets use the inline capability
+  independently of ordinary completion's snippet setting.
 - **Requests** are answered from the text and context their document had when
   the request arrived. `$/cancelRequest` answers a waiting or running request
   with `RequestCancelled`. Each request gets exactly one response.
 
-Every queue and result is bounded, and nothing is truncated silently. The
+Every queue and result is bounded. The
 defaults are `lsp.DefaultLimits()`, and a Go host changes them through
 `lsp.Options.Limits`.
 
@@ -965,9 +983,9 @@ defaults are `lsp.DefaultLimits()`, and a Go host changes them through
 | `MaxSyntaxDepth`, `Semantic` | The `pkg/analysis` defaults | An `analysis-limit` warning next to what was still proved |
 | `MaxWorkers` | 4, plus one for diagnostics | Requests wait in the queue |
 | `MaxQueuedRequests` | 64 | The request fails at once with `RequestFailed` |
-| `MaxCompletionItems` | 1000 | The list is cut and `isIncomplete` is set |
+| `MaxCompletionItems` | 1000 | Completion lists are cut and `isIncomplete` is set. Explicit inline results keep their first items. |
 | `MaxDiagnostics` | 1000 | The set is cut and gains an `analysis-limit` warning |
-| `MaxResultBytes` | 4 MiB | Completion lists and diagnostic sets are cut as above. Any other result fails with `RequestFailed`. |
+| `MaxResultBytes` | 4 MiB | Completion lists and diagnostic sets are cut as above. Inline results keep the longest prefix that fits. An oversized first inline item or other result fails with `RequestFailed`. |
 
 A rejected notification has no response, so the server reports it with a
 `window/showMessage` error of at most 1024 bytes and leaves the document as it
@@ -1058,6 +1076,7 @@ The same queries run without a server, a URI, or an open document:
 
 ```sh
 luascript complete --json --profile p.json --context c.json --offset 42 hook.lua
+luascript inline-completion --profile p.json --context c.json --offset 42 --trigger-kind 1 hook.lua
 luascript hover --json --profile p.json --context c.json --offset 42 hook.lua
 luascript signature-help --json --profile p.json --context c.json --offset 42 hook.lua
 luascript diagnose --json --profile p.json --context c.json hook.lua
@@ -1086,10 +1105,16 @@ Standard output is the raw result on one line and nothing else: the LSP
 `CompletionList`, `Hover`, or `SignatureHelp` (`null` when there is none), or the
 ordered diagnostics array (`[]` when there are none). It is byte for byte the
 `result` or `diagnostics` that `luascript lsp` sends a client that supports
-snippets, Markdown, parameter label offsets, nested document symbols, and
-rename preparation. That client does not ask for related diagnostic information
+snippets, inline completions, Markdown, parameter label offsets, nested
+document symbols, and rename preparation. That client does not ask for related diagnostic information
 or versioned document changes.
 JSON is the only output, so `--json` is optional.
+
+`inline-completion` prints an array of inline items (`[]` when there is no
+preview). Pass `--trigger-kind 1` for an explicit request or `--trigger-kind 2`
+for an automatic request. To preview an extension of a selected completion,
+pass `--selected-start` and `--selected-end` as byte offsets together with
+`--selected-text`.
 
 The other queries print `SemanticTokens`, a `DocumentSymbol` array, a
 `Location` or `null`, a `Location` array, a `DocumentHighlight` array, and a
