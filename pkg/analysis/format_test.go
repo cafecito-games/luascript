@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -313,8 +312,8 @@ func requireSafeFormat(t testing.TB, source string, reservedGlobal, compile bool
 		after, afterErr := compiledCode(result, reservedGlobal)
 		if beforeErr != nil {
 			var expected, actual *compiler.Error
-			require.True(t, errors.As(beforeErr, &expected), "%v", beforeErr)
-			require.True(t, errors.As(afterErr, &actual), "the formatted text must fail like the original: %v", afterErr)
+			require.ErrorAs(t, beforeErr, &expected)
+			require.ErrorAs(t, afterErr, &actual, "the formatted text must fail like the original")
 			require.Equal(t, expected.Line, actual.Line)
 			require.Equal(t, expected.Message, actual.Message)
 			continue

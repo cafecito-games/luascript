@@ -1,5 +1,7 @@
 package analysis
 
+import "slices"
+
 // layoutPlan is what the layout of a document reads off its syntax tree:
 // where blocks open and close, where statements start and end, and which
 // tokens sit tight against a neighbor.
@@ -105,13 +107,7 @@ func (plan *layoutPlan) isPunctuation(index int, anyOf ...string) bool {
 	if plan.snapshot.tokens[index].kind != TokenPunctuation {
 		return false
 	}
-	text := plan.snapshot.tokenText(index)
-	for _, candidate := range anyOf {
-		if text == candidate {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(anyOf, plan.snapshot.tokenText(index))
 }
 
 func (plan *layoutPlan) opensBracket(index int) bool {
