@@ -71,14 +71,17 @@ func defineQueryArguments(flags *flag.FlagSet, query headless.Query) {
 		case headless.ArgumentInteger, headless.ArgumentOffset:
 			flags.Int(argument.Flag, 0, argument.Summary)
 		case headless.ArgumentOffsets:
-			flags.Var(&offsetList{}, argument.Flag, argument.Summary)
+			flags.Var(&offsetList{allowEmpty: !argument.Required}, argument.Flag, argument.Summary)
 		}
 	}
 }
 
 // offsetList is the value of a flag that takes byte offsets separated by
 // commas. A flag given again replaces the list.
-type offsetList struct{ offsets []int }
+type offsetList struct {
+	offsets    []int
+	allowEmpty bool
+}
 
 func (list *offsetList) String() string {
 	written := make([]string, len(list.offsets))
@@ -89,6 +92,10 @@ func (list *offsetList) String() string {
 }
 
 func (list *offsetList) Set(text string) error {
+	if text == "" && list.allowEmpty {
+		list.offsets = []int{}
+		return nil
+	}
 	parts := strings.Split(text, ",")
 	offsets := make([]int, len(parts))
 	for index, part := range parts {

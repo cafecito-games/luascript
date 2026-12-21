@@ -12,6 +12,7 @@ const (
 	methodInlayHint        = "textDocument/inlayHint"
 	methodFormatting       = "textDocument/formatting"
 	methodRangeFormatting  = "textDocument/rangeFormatting"
+	methodRangesFormatting = "textDocument/rangesFormatting"
 	methodOnTypeFormatting = "textDocument/onTypeFormatting"
 )
 
@@ -180,21 +181,79 @@ func formattingFeature() feature {
 
 func rangeFormattingFeature() feature {
 	return feature{
-		advertise: func(capabilities map[string]any) { capabilities["documentRangeFormattingProvider"] = true },
-		requests: map[string]prepareFunc{methodRangeFormatting: withParams(func(extra *formattingParams) (prepareFunc, *ResponseError) {
-			options, failure := extra.Options.value()
-			if failure != nil {
-				return nil, failure
+		advertiseForClient: func(capabilities map[string]any, client clientSettings) {
+			if client.rangesFormatting {
+				capabilities["documentRangeFormattingProvider"] = map[string]any{"rangesSupport": true}
+				return
 			}
-			return atDocument(rangeDocumentURI, func(query documentQuery, params *rangeParams) (any, error) {
-				span, failure := params.span(query.view.Syntax())
+			capabilities["documentRangeFormattingProvider"] = true
+		},
+		requests: map[string]prepareFunc{
+			methodRangesFormatting: prepareRangesFormatting(),
+			methodRangeFormatting: withParams(func(extra *formattingParams) (prepareFunc, *ResponseError) {
+				options, failure := extra.Options.value()
 				if failure != nil {
 					return nil, failure
 				}
-				return formatted(query.view.Syntax().FormatRange(span, options))
-			}), nil
-		})},
+				return atDocument(rangeDocumentURI, func(query documentQuery, params *rangeParams) (any, error) {
+					span, failure := params.span(query.view.Syntax())
+					if failure != nil {
+						return nil, failure
+					}
+					return formatted(query.view.Syntax().FormatRange(span, options))
+				}), nil
+			}),
+		},
 	}
+}
+
+type rangesFormattingParams struct {
+	TextDocument textDocumentItem `json:"textDocument"`
+	Ranges       *[]protocolRange `json:"ranges"`
+}
+
+func rangesFormattingURI(params *rangesFormattingParams) (string, *ResponseError) {
+	if params.TextDocument.URI == nil || params.Ranges == nil {
+		return "", invalidParams("params need textDocument.uri and ranges")
+	}
+	if count := len(*params.Ranges); count > analysis.MaxFormatRanges {
+		return "", invalidParams("%d ranges are over the limit of %d", count, analysis.MaxFormatRanges)
+	}
+	for _, protocol := range *params.Ranges {
+		requested, complete := protocol.value()
+		if !complete {
+			return "", invalidParams("every range needs start and end positions")
+		}
+		// Check the protocol order before mapping columns past the end of
+		// a line to its end, which could otherwise hide a reversed range.
+		start, end := requested.Start, requested.End
+		if end.Line < start.Line || (end.Line == start.Line && end.Character < start.Character) {
+			return "", invalidParams("the range ends before it starts")
+		}
+	}
+	return *params.TextDocument.URI, nil
+}
+
+func prepareRangesFormatting() prepareFunc {
+	return withParams(func(extra *formattingParams) (prepareFunc, *ResponseError) {
+		options, failure := extra.Options.value()
+		if failure != nil {
+			return nil, failure
+		}
+		return atDocument(rangesFormattingURI, func(query documentQuery, params *rangesFormattingParams) (any, error) {
+			snapshot := query.view.Syntax()
+			spans := make([]analysis.Span, 0, len(*params.Ranges))
+			for _, protocol := range *params.Ranges {
+				requested, _ := protocol.value()
+				span, err := rangeSpan(snapshot.SourceMap(), requested.Start, requested.End)
+				if err != nil {
+					return nil, invalidParams("invalid range: %v", err)
+				}
+				spans = append(spans, span)
+			}
+			return formatted(snapshot.FormatRanges(spans, options))
+		}), nil
+	})
 }
 
 type onTypeFormattingParams struct {

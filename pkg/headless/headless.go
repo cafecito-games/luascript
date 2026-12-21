@@ -42,9 +42,9 @@
 //
 // # Formatting
 //
-// The format, format-range and format-on-type queries answer with the text
-// edits of analysis.SyntaxSnapshot.Format, FormatRange and FormatOnType,
-// which document the one fixed style. Like a language server they change
+// The format, format-range, format-ranges and format-on-type queries answer
+// with the edits of analysis.SyntaxSnapshot.Format, FormatRange, FormatRanges
+// and FormatOnType, which document the one fixed style. Like a language server they change
 // nothing themselves: the answer is the edit list, [] when there is
 // nothing to change and when the source is not complete enough to lay out
 // safely.
@@ -102,8 +102,8 @@ const (
 	// one. A language server receives it as a position. It is not a JSON
 	// value: a fixture marks the place in its source.
 	ArgumentOffset
-	// ArgumentOffsets is one or more places in the source, a Go []int of
-	// byte offsets in the order they are asked about.
+	// ArgumentOffsets is a Go []int of byte offsets in the order they are
+	// asked about. A required list must contain at least one offset.
 	ArgumentOffsets
 )
 
@@ -234,7 +234,7 @@ func (asked request) position(offset int) analysis.Position {
 	return position
 }
 
-// formatOptions is the options member of the three format requests.
+// formatOptions is the options member of the format requests.
 func (asked request) formatOptions() map[string]any {
 	return map[string]any{
 		"tabSize":      asked.arguments.Integer("tabSize"),
@@ -253,6 +253,33 @@ func (asked request) requestRange() map[string]any {
 // default to the two ends of a source of length bytes.
 func spanOf(arguments Arguments, length int) analysis.Span {
 	return analysis.Span{Start: arguments.Offset("start", 0), End: arguments.Offset("end", length)}
+}
+
+// checkFormatRanges checks that the offsets form a bounded list of
+// ordered pairs before either adapter checks their source positions.
+func checkFormatRanges(arguments Arguments) error {
+	offsets := arguments.Offsets("ranges")
+	if len(offsets) > 2*analysis.MaxFormatRanges {
+		return fmt.Errorf("%w: give at most %d ranges", ErrInvalidInput, analysis.MaxFormatRanges)
+	}
+	if len(offsets)%2 != 0 {
+		return fmt.Errorf("%w: give a start and end byte offset for every range", ErrInvalidInput)
+	}
+	for index := 0; index < len(offsets); index += 2 {
+		if offsets[index+1] < offsets[index] {
+			return fmt.Errorf("%w: %w: [%d, %d)", ErrInvalidInput, analysis.ErrInvalidSpan, offsets[index], offsets[index+1])
+		}
+	}
+	return nil
+}
+
+func formatRangesOf(arguments Arguments) []analysis.Span {
+	offsets := arguments.Offsets("ranges")
+	spans := make([]analysis.Span, len(offsets)/2)
+	for index := range spans {
+		spans[index] = analysis.Span{Start: offsets[2*index], End: offsets[2*index+1]}
+	}
+	return spans
 }
 
 // typedOf returns the text a format-on-type query is about: the ch
@@ -553,6 +580,27 @@ var queries = []Query{
 		},
 	},
 	{
+		Name:    "format-ranges",
+		Summary: "Print the text edits of format on the lines touched by any supplied range.",
+		Method:  "textDocument/rangesFormatting",
+		Arguments: slices.Concat([]Argument{{
+			Name: "ranges", Flag: "offsets", Kind: ArgumentOffsets,
+			Summary: fmt.Sprintf("Comma-separated start,end UTF-8 byte offsets for up to %d ranges (empty selects no lines)", analysis.MaxFormatRanges),
+		}}, formatArguments),
+		check: checkFormatRanges,
+		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
+			return formatAnswer(diagnosis.Syntax.FormatRanges(formatRangesOf(input.Arguments), formatOptionsOf(input.Arguments)))
+		},
+		params: func(asked request) map[string]any {
+			spans := formatRangesOf(asked.arguments)
+			ranges := make([]analysis.Range, len(spans))
+			for index, span := range spans {
+				ranges[index] = analysis.Range{Start: asked.position(span.Start), End: asked.position(span.End)}
+			}
+			return map[string]any{"ranges": ranges, "options": asked.formatOptions()}
+		},
+	},
+	{
 		Name:    "format-on-type",
 		Summary: "Print the text edits that follow a typed line break: the indentation of the new line and a missing end.",
 		Method:  "textDocument/onTypeFormatting",
@@ -606,9 +654,8 @@ func (query Query) argument(name string) (Argument, bool) {
 
 // CheckArguments reports whether arguments are what the query declares:
 // every required argument present, none undeclared, and each value of its
-// declared kind, with at least one offset in a list of them. Whether an
-// offset lies in a source is for Answer and RequestParams to say. A
-// failure wraps ErrInvalidInput.
+// declared kind and valid shape. Answer and RequestParams check whether
+// an offset lies in the source. A failure wraps ErrInvalidInput.
 func (query Query) CheckArguments(arguments Arguments) error {
 	if err := query.checkGiven(arguments); err != nil {
 		return err
@@ -642,23 +689,26 @@ func (query Query) checkGiven(arguments Arguments) error {
 		case ArgumentOffsets:
 			var offsets []int
 			offsets, matches = arguments[name].([]int)
-			matches = matches && len(offsets) > 0
+			matches = matches && (!declared.Required || len(offsets) > 0)
 		}
 		if !matches {
-			return fmt.Errorf("%w: argument %q must be %s", ErrInvalidInput, name, article(declared.Kind))
+			return fmt.Errorf("%w: argument %q must be %s", ErrInvalidInput, name, article(declared))
 		}
 	}
 	return nil
 }
 
-func article(kind ArgumentKind) string {
-	switch kind {
+func article(argument Argument) string {
+	switch argument.Kind {
 	case ArgumentInteger, ArgumentOffset:
-		return "an " + kind.String()
+		return "an " + argument.Kind.String()
 	case ArgumentOffsets:
-		return "one or more offsets"
+		if argument.Required {
+			return "one or more offsets"
+		}
+		return "a list of offsets"
 	}
-	return "a " + kind.String()
+	return "a " + argument.Kind.String()
 }
 
 // checkPlaces reports whether every place among the arguments is a usable
@@ -788,8 +838,9 @@ func (query Query) RequestParams(uri string, sourceMap *analysis.SourceMap, offs
 // ClientCapabilities returns the capabilities member of the initialize
 // params of the client the headless queries answer for: one that inserts
 // snippets, previews inline completions, reads Markdown, takes parameter
-// labels as offsets, reads an outline as nested symbols and prepares renames.
-// It does not announce textDocument.publishDiagnostics.relatedInformation,
+// labels as offsets, reads an outline as nested symbols, formats multiple
+// ranges and prepares renames. It does not announce
+// textDocument.publishDiagnostics.relatedInformation,
 // which would add a member that needs the document URI to each published
 // diagnostic, nor workspace.workspaceEdit.documentChanges, which would make
 // a rename name a document version that a query without a server has none
@@ -807,8 +858,9 @@ func ClientCapabilities() map[string]any {
 				"documentationFormat":  formats(),
 				"parameterInformation": map[string]any{"labelOffsetSupport": true},
 			}},
-			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
-			"rename":         map[string]any{"prepareSupport": true},
+			"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
+			"rangeFormatting": map[string]any{"rangesSupport": true},
+			"rename":          map[string]any{"prepareSupport": true},
 		},
 	}
 }

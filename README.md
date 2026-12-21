@@ -476,7 +476,7 @@ none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 `document-symbols`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`,
 `symbol-references`, `symbol-at-position`, `prepare-call-hierarchy`, `incoming-calls`, `outgoing-calls`,
 `folding-ranges`, `selection-ranges`, `inlay-hints`, `format`, `format-range`,
-and `format-on-type` are the
+`format-ranges`, and `format-on-type` are the
 [headless queries](#headless-queries), which print
 what the language server would answer for one source text. A script file with
 one of those names runs with `luascript run <name>`.
@@ -509,9 +509,10 @@ Quote inline source with the shell's usual quoting rules.
 | `--new-name <name>` | `rename` | The name to give the local |
 | `--set <set>`, `--name <name>` | `symbol-references` | The symbol set and the symbol to find |
 | `--offsets <a,b,...>` | `selection-ranges` | Zero-based UTF-8 byte offsets to select around, separated by commas |
+| `--offsets <start,end,...>` | `format-ranges` | Start,end pairs of zero-based UTF-8 byte offsets for up to 1,024 ranges (default: an empty list) |
 | `--start <bytes>`, `--end <bytes>` | `inlay-hints`, `format-range` | Byte offsets of the range (default: the whole source) |
 | `--type-hints` | `inlay-hints` | Add inferred host object types after stable local names |
-| `--insert-spaces`, `--tab-size <n>` | `format`, `format-range`, `format-on-type` | Indent with `n` spaces (1 to 16) a level instead of one tab |
+| `--insert-spaces`, `--tab-size <n>` | `format`, `format-range`, `format-ranges`, `format-on-type` | Indent with `n` spaces (1 to 16) a level instead of one tab |
 | `--ch <text>` | `format-on-type` | The typed text (default: a line feed, the only one with an effect) |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
@@ -959,10 +960,13 @@ declarations. Logs go to stderr.
 - **Structure and formatting.** The server answers
   `textDocument/foldingRange`, `textDocument/selectionRange`,
   `textDocument/inlayHint` (parameter names, never for the implicit receiver
-  of a method call), `textDocument/formatting`,
-  `textDocument/rangeFormatting`, and `textDocument/onTypeFormatting` after a
-  line break, which indents the new line and inserts a missing `end` after
-  `then`, `do`, and a function's parameter list. Formatting uses one fixed
+  of a method call), `textDocument/formatting`, and
+  `textDocument/rangeFormatting`. Clients that advertise
+  `textDocument.rangeFormatting.rangesSupport` can use the LSP 3.18
+  `textDocument/rangesFormatting` request to format multiple selections at
+  once. After a line break, `textDocument/onTypeFormatting` indents the new
+  line and inserts a missing `end` after `then`, `do`, and a function's
+  parameter list. Formatting uses one fixed
   style that only changes spaces and tabs between tokens, and returns no edits
   for incomplete source. [docs/formatting.md](docs/formatting.md) documents
   the style and every rule.
@@ -1139,6 +1143,7 @@ luascript selection-ranges --offsets 42,97 hook.lua
 luascript inlay-hints --type-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
 luascript format --insert-spaces --tab-size 2 hook.lua
 luascript format-range --start 40 --end 120 hook.lua
+luascript format-ranges --offsets 40,72,100,120 hook.lua
 luascript format-on-type --offset 42 hook.lua
 ```
 

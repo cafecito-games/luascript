@@ -4,7 +4,7 @@
 editor queries: folding ranges, selection ranges, parameter name hints, and the
 edits that follow a typed line break. `luascript lsp` serves them, and the
 `folding-ranges`, `selection-ranges`, `inlay-hints`, `format`, `format-range`,
-and `format-on-type` subcommands print the same results.
+`format-ranges`, and `format-on-type` subcommands print the same results.
 
 Every one of them returns values or text edits. Nothing is written: applying an
 edit is the editor's or the caller's job.
@@ -101,8 +101,30 @@ in Go, `RequestFailed` with `{"limit":"source-bytes","maximum":N}` from the
 server, and exit code 2 from the command line. Options outside the ranges above
 are rejected as invalid.
 
-`FormatRange` returns the edits of `Format` on the lines a range touches. A
-range that ends at the very start of a line does not touch that line.
+## Formatting selections
+
+`FormatRange` returns the edits of `Format` on the lines a range touches.
+`FormatRanges` produces one layout and returns the edits on the union of the
+selected lines in source order. Overlapping, repeated, or reordered
+selections return the same edits. A nonempty range ending at the start of
+a line excludes that line. A zero-width range selects its own line, and
+an empty list returns `[]`.
+
+The Go query takes up to 1,024 byte spans. On the command line, use
+`format-ranges --offsets 12,24,38,38 hook.lua` for two ranges. The second is
+a caret at byte 38. Offsets are zero-based UTF-8 bytes in start,end pairs,
+and omitting `--offsets` or passing `--offsets=` selects no lines.
+
+LSP clients can advertise `textDocument.rangeFormatting.rangesSupport`
+to receive `documentRangeFormattingProvider: {"rangesSupport":true}`.
+The `textDocument/rangesFormatting` request takes `textDocument`, an array
+of UTF-16 `ranges`, and the same `options` as single-range formatting.
+Clients without this capability continue to receive the Boolean range
+formatting provider and can use `textDocument/rangeFormatting`.
+
+Invalid ranges, missing or null LSP range arrays, and lists over 1,024
+ranges fail the entire request. The formatter checks the source size limit
+against the combined edits.
 
 ## Edits after a line break
 

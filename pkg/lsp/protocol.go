@@ -78,6 +78,9 @@ type clientCapabilities struct {
 		DocumentSymbol struct {
 			HierarchicalDocumentSymbolSupport bool `json:"hierarchicalDocumentSymbolSupport"`
 		} `json:"documentSymbol"`
+		RangeFormatting struct {
+			RangesSupport bool `json:"rangesSupport"`
+		} `json:"rangeFormatting"`
 	} `json:"textDocument"`
 	Workspace struct {
 		SemanticTokens struct {
@@ -114,6 +117,9 @@ type clientSettings struct {
 	// hierarchicalSymbols reports that the client reads a document's
 	// outline as nested DocumentSymbol values.
 	hierarchicalSymbols bool
+	// rangesFormatting reports that the client can request formatting
+	// several ranges together.
+	rangesFormatting bool
 	// prepareRename reports that the client can check targets before rename.
 	prepareRename bool
 	// Change annotations are negotiated separately for each edit-producing feature.
@@ -150,6 +156,7 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		},
 		noActiveParameter:  document.SignatureHelp.SignatureInformation.NoActiveParameterSupport,
 		relatedInformation: document.PublishDiagnostics.RelatedInformation,
+		rangesFormatting:   document.RangeFormatting.RangesSupport,
 
 		hierarchicalSymbols:     document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
 		prepareRename:           document.Rename.PrepareSupport,
