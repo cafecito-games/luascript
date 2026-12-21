@@ -80,10 +80,20 @@ func requestKey(id json.RawMessage) string {
 	if len(id) > 0 && id[0] == '"' && json.Unmarshal(id, &text) == nil {
 		return "s" + text
 	}
-	if number, err := strconv.ParseFloat(string(id), 64); err == nil && bytes.ContainsAny(id, ".eE") {
+	number, err := strconv.ParseFloat(string(id), 64)
+	switch {
+	case err != nil:
+		return "n" + string(id)
+	case number == 0:
+		// Zero has a signed spelling that names the same value.
+		return "n0"
+	case bytes.ContainsAny(id, ".eE"):
 		return "n" + strconv.FormatFloat(number, 'f', -1, 64)
+	default:
+		// A plain integer is already canonical, and keeping its digits
+		// tells apart integers a float cannot.
+		return "n" + string(id)
 	}
-	return "n" + string(id)
 }
 
 type cancelParams struct {

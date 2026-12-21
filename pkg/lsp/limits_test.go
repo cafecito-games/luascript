@@ -553,6 +553,10 @@ func TestCancellationMatchesTheValueOfAnID(t *testing.T) {
 	require.NoError(t, session.WriteMessage(cancel(`25`)))
 	require.NoError(t, session.WriteMessage(cancel(`25.0`)))
 	canceled(`2.5e1`)
+	require.NoError(t, session.WriteMessage(request(`-0`)))
+	<-blocker.started
+	require.NoError(t, session.WriteMessage(cancel(`0.0`)))
+	canceled(`-0`)
 	require.NoError(t, session.End())
 	assertOneResponseEach(t, session.Received())
 }
