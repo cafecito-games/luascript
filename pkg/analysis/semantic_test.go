@@ -796,7 +796,9 @@ return npc`
 	require.NoError(t, err)
 	assert.True(t, full.Complete())
 	assert.Equal(t, "Bag", full.BindingValue(full.BindingOf(findName(t, full, "result"))).String())
-	assert.Equal(t, SemanticOptions{MaxPasses: DefaultMaxInferencePasses, MaxSteps: DefaultMaxInferenceSteps}, full.Options())
+	assert.Equal(t, SemanticOptions{
+		MaxPasses: DefaultMaxInferencePasses, MaxSteps: DefaultMaxInferenceSteps, MaxEffectSteps: DefaultMaxEffectSteps,
+	}, full.Options())
 }
 
 func TestDeepSyntaxSurfacesTheDepthLimit(t *testing.T) {

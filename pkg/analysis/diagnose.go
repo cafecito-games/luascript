@@ -39,7 +39,8 @@ type Diagnosis struct {
 
 // Diagnose computes every built-in diagnostic of source under context: the
 // real compiler's error with the profile's compile options, the findings
-// against the host contract, and any exhausted analysis budget.
+// against the host contract, the effects an entry forbids, and any
+// exhausted analysis budget.
 //
 // Source over the active byte limit yields exactly one source-limit
 // diagnostic and no snapshot. Incomplete or invalid Lua is not a failure.
@@ -81,7 +82,8 @@ func Diagnose(source []byte, context *ValidatedContext, options DiagnoseOptions)
 
 // Diagnostics returns every built-in diagnostic of the view's document, in
 // the order MergeDiagnostics defines: the compiler's error, the findings
-// against the host contract and any exhausted budget. It is never nil.
+// against the host contract, the effects an entry forbids and any exhausted
+// budget. It is never nil.
 //
 // The result is computed on each call, which compiles the source, and
 // depends only on the view.
@@ -96,7 +98,7 @@ func (view *SemanticView) Diagnostics() []Diagnostic {
 		})
 	})
 	// Every built-in pass over a view is merged here and nowhere else.
-	return MergeDiagnostics(compiled, contract, view.limitDiagnostics())
+	return MergeDiagnostics(compiled, contract, view.effectDiagnostics(), view.limitDiagnostics())
 }
 
 // SourceLimitDiagnostic returns the source-limit diagnostic of a source of

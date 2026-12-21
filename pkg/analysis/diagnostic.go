@@ -67,8 +67,8 @@ const (
 	// conditions, or a builtin the profile excludes. Data is
 	// UnavailableData.
 	CodeUnavailable DiagnosticCode = "unavailable"
-	// CodeForbiddenEffect is an operation an entry's policy forbids. Effect
-	// analysis reports it; nothing in this file does.
+	// CodeForbiddenEffect is a call of a host member tagged with an effect
+	// that an entry reaching the call forbids. Data is ForbiddenEffectData.
 	CodeForbiddenEffect DiagnosticCode = "forbidden-effect"
 	// CodeArgumentCount is a call with fewer or more arguments than the
 	// callee declares. Data is ArgumentCountData.
@@ -177,6 +177,15 @@ type UnavailableData struct {
 	Failed    []FailedCondition `json:"failed,omitempty"`
 	Excluded  string            `json:"excluded,omitempty"`
 	Exclusion string            `json:"exclusion,omitempty"`
+}
+
+// ForbiddenEffectData is the data of a forbidden-effect: the entry whose
+// policy is violated, the effect tag it forbids and the member whose call
+// has that effect, named as in ArgumentCountData, such as "Bag:take".
+type ForbiddenEffectData struct {
+	Entry  string `json:"entry"`
+	Effect string `json:"effect"`
+	Member string `json:"member"`
 }
 
 // ArgumentCount is the number of arguments a callee accepts. Max is nil for

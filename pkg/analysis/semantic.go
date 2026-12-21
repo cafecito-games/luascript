@@ -15,6 +15,10 @@ const (
 	// inference, counted in syntax nodes evaluated and bindings copied at
 	// branches.
 	DefaultMaxInferenceSteps = 4_000_000
+	// DefaultMaxEffectSteps is the default bound on the work of effect
+	// propagation, counted in functions reached, tagged calls examined and
+	// calls followed, summed over the entries that forbid an effect.
+	DefaultMaxEffectSteps = 1_000_000
 )
 
 var (
@@ -36,6 +40,9 @@ type SemanticOptions struct {
 	// MaxSteps bounds the total work of inference. Zero uses
 	// DefaultMaxInferenceSteps.
 	MaxSteps int
+	// MaxEffectSteps bounds the work of propagating effects from the
+	// entries that forbid them. Zero uses DefaultMaxEffectSteps.
+	MaxEffectSteps int
 }
 
 func (options SemanticOptions) withDefaults() (SemanticOptions, error) {
@@ -45,11 +52,17 @@ func (options SemanticOptions) withDefaults() (SemanticOptions, error) {
 	if options.MaxSteps < 0 {
 		return options, fmt.Errorf("%w: MaxSteps must not be negative", ErrInvalidSemanticOptions)
 	}
+	if options.MaxEffectSteps < 0 {
+		return options, fmt.Errorf("%w: MaxEffectSteps must not be negative", ErrInvalidSemanticOptions)
+	}
 	if options.MaxPasses == 0 {
 		options.MaxPasses = DefaultMaxInferencePasses
 	}
 	if options.MaxSteps == 0 {
 		options.MaxSteps = DefaultMaxInferenceSteps
+	}
+	if options.MaxEffectSteps == 0 {
+		options.MaxEffectSteps = DefaultMaxEffectSteps
 	}
 	return options, nil
 }
@@ -69,6 +82,11 @@ const (
 	// LimitInferenceSteps is SemanticOptions.MaxSteps. Inference stopped
 	// part way, so the view reports every value as unknown.
 	LimitInferenceSteps SemanticLimit = "inference-steps"
+	// LimitEffectSteps is SemanticOptions.MaxEffectSteps. Effect propagation
+	// stopped part way. Every forbidden effect found until then is proven
+	// and kept; further ones, and further functions an entry restricts, may
+	// be missing.
+	LimitEffectSteps SemanticLimit = "effect-steps"
 )
 
 // LimitExceeded reports one exhausted budget and its active maximum.
@@ -80,7 +98,8 @@ type LimitExceeded struct {
 // SemanticView is the immutable, read-only semantic model of one syntax
 // snapshot under one validated context: lexical scopes and bindings, the
 // value of every expression, resolved members and calls, the module and its
-// entries, and the type expected at a position.
+// entries, the entries whose effect policy governs each function, and the
+// type expected at a position.
 //
 // A view is safe for concurrent use and shares no mutable state with any
 // other view. Two views built from identical inputs answer every query
@@ -114,6 +133,7 @@ type SemanticView struct {
 	accesses map[*Node]memberRecord
 	calls    map[*Node]*callRecord
 	module   Module
+	effects  effectPropagation
 	limits   []LimitExceeded
 }
 
@@ -127,8 +147,9 @@ type SemanticView struct {
 // larger than the profile's max_source_bytes (*SourceTooLargeError).
 //
 // The work is bounded. Scopes and bindings take time linear in the source.
-// Inference is bounded by options, and an exhausted budget is reported by
-// Limits while the affected values fall back to unknown.
+// Inference and effect propagation are bounded by options, and an exhausted
+// budget is reported by Limits while the affected values fall back to
+// unknown.
 func Analyze(snapshot *SyntaxSnapshot, context *ValidatedContext, options SemanticOptions) (*SemanticView, error) {
 	if snapshot == nil {
 		return nil, fmt.Errorf("%w: the syntax snapshot is nil", ErrInvalidSemanticInput)
@@ -174,6 +195,7 @@ func Analyze(snapshot *SyntaxSnapshot, context *ValidatedContext, options Semant
 		view.limits = append(view.limits, LimitExceeded{Limit: LimitSyntaxDepth, Maximum: snapshot.options.MaxDepth})
 	}
 	view.infer()
+	view.propagateEffects()
 	return view, nil
 }
 
@@ -275,8 +297,8 @@ func (view *SemanticView) Options() SemanticOptions {
 }
 
 // Limits returns the budgets the analysis exhausted, in the order syntax
-// depth, inference passes, inference steps. It is empty for a complete
-// analysis.
+// depth, inference passes, inference steps, effect steps. It is empty for a
+// complete analysis.
 func (view *SemanticView) Limits() []LimitExceeded {
 	return slices.Clone(view.limits)
 }
