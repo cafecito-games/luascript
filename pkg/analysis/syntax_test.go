@@ -277,6 +277,83 @@ func TestSyntaxSnapshotRetainsNeighborsOfUnfinishedCall(t *testing.T) {
 	assert.Equal(t, []string{"(", ","}, own)
 }
 
+func TestSyntaxSnapshotRetainsAssignmentsAfterUnfinishedExpressions(t *testing.T) {
+	cases := []struct {
+		source   string
+		expected []string
+	}{
+		{
+			"local before = 1\nbag:take(\nafter = 2\nreturn after",
+			[]string{
+				"LocalStatement(name=Name<before> value=NumberExpression<1>)",
+				"ExpressionStatement(expression=MethodCallExpression(object=NameExpression<bag> name=Name<take> arguments=ArgumentList!))",
+				"AssignmentStatement(target=NameExpression<after> value=NumberExpression<2>)",
+				"ReturnStatement(value=NameExpression<after>)",
+			},
+		},
+		{
+			"bag:take(items.pelt,\nctx.player.count = 2",
+			[]string{
+				"ExpressionStatement(expression=MethodCallExpression(object=NameExpression<bag> name=Name<take> " +
+					"arguments=ArgumentList!(argument=MemberExpression(object=NameExpression<items> name=Name<pelt>) argument=Missing)))",
+				"AssignmentStatement(target=MemberExpression(object=MemberExpression(object=NameExpression<ctx> name=Name<player>) name=Name<count>) " +
+					"value=NumberExpression<2>)",
+			},
+		},
+		{
+			"local total = 1 +\nafter = 2",
+			[]string{
+				"LocalStatement(name=Name<total> value=BinaryExpression<+>(left=NumberExpression<1> right=Missing))",
+				"AssignmentStatement(target=NameExpression<after> value=NumberExpression<2>)",
+			},
+		},
+		{
+			"if\nafter = 2",
+			[]string{
+				"IfStatement!(clause=IfClause(condition=Missing))",
+				"AssignmentStatement(target=NameExpression<after> value=NumberExpression<2>)",
+			},
+		},
+		{
+			"return\nafter = 2",
+			[]string{
+				"ReturnStatement",
+				"AssignmentStatement(target=NameExpression<after> value=NumberExpression<2>)",
+			},
+		},
+		{
+			// On one line the name reads as the argument it was typed as.
+			"bag:take(after = 2",
+			[]string{
+				"AssignmentStatement(target=MethodCallExpression(object=NameExpression<bag> name=Name<take> " +
+					"arguments=ArgumentList!(argument=NameExpression<after>)) value=NumberExpression<2>)",
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.source, func(t *testing.T) {
+			require.Error(t, strictParseError(testCase.source, false))
+			snapshot := mustParseSyntax(t, testCase.source)
+			assert.Equal(t, testCase.expected, dumpStatements(snapshot))
+			assert.False(t, snapshot.Complete())
+			requireWellFormed(t, snapshot)
+		})
+	}
+
+	// A name before "=" on a later line is still a table field or an
+	// assignment target wherever the grammar allows one.
+	for _, source := range []string{
+		"local t = {\nafter = 2}",
+		"local t = {1,\nafter = 2}",
+		"a,\nafter = 1, 2",
+		"local a =\nafter == 2",
+		"f(\nafter)",
+	} {
+		require.NoError(t, strictParseError(source, false))
+		assert.True(t, mustParseSyntax(t, source).Complete(), source)
+	}
+}
+
 func TestSyntaxSnapshotRetainsNeighborsOfUnfinishedMethodName(t *testing.T) {
 	source := "local hunt = ctx.player:quest(quests.hunt)\nhunt:\nbag:take(items.pelt, 1)\n"
 	require.Error(t, strictParseError(source, false))
@@ -848,6 +925,8 @@ var syntaxSeeds = []string{
 	"return ((((1))))",
 	"if a then elseif b then else end",
 	"A{!%",
+	"bag:take(\nafter = 2\nreturn after",
+	"local x = 1 +\nctx.player.count = 2\nx = {a =\nb = 2}",
 	"x = {$ + 1, ! * 2} f(@ .. 'a')",
 }
 

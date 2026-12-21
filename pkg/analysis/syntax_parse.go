@@ -9,13 +9,17 @@ import (
 // syntaxParser builds the tolerant tree of a snapshot. It accepts exactly
 // the language of the compiler's parser: it records a recovery if and only
 // if that parser fails. Where the strict parser would fail it keeps what it
-// has, marks the gap and carries on, under three rules that guarantee
+// has, marks the gap and carries on, under four rules that guarantee
 // progress and keep neighboring statements intact:
 //
 //   - An absent required node becomes a zero-width NodeMissing and consumes
 //     nothing.
 //   - A construct whose opening keyword or bracket is absent is not given a
 //     body, so the statements after it stay its siblings.
+//   - A name on a later line that cannot continue the unfinished syntax
+//     before it is left to the next statement: a method name that no
+//     arguments follow, and a dotted name that "=" follows where an
+//     expression is expected.
 //   - A token that cannot start a statement is consumed into a NodeError up
 //     to the next token that can.
 type syntaxParser struct {
@@ -71,16 +75,21 @@ func (parser *syntaxParser) current() token.Type {
 	return parser.tokens[parser.position].lexical
 }
 
-func (parser *syntaxParser) peek() token.Type {
-	index := parser.position
+// following returns the index of the token after index that the parser
+// would stop at, stepping over TokenInvalid text.
+func (parser *syntaxParser) following(index int) int {
 	if parser.tokens[index].lexical == token.EOF {
-		return token.EOF
+		return index
 	}
 	index++
 	for parser.tokens[index].kind == TokenInvalid && parser.tokens[index].lexical != token.EOF {
 		index++
 	}
-	return parser.tokens[index].lexical
+	return index
+}
+
+func (parser *syntaxParser) peek() token.Type {
+	return parser.tokens[parser.following(parser.position)].lexical
 }
 
 func (parser *syntaxParser) at(lexical token.Type) bool {
@@ -652,7 +661,7 @@ func (parser *syntaxParser) parseAttribute() *Node {
 func (parser *syntaxParser) parseReturn() *Node {
 	node := parser.open(NodeReturnStatement)
 	parser.advance()
-	if startsExpression(parser.current()) {
+	if parser.startsExpressionHere() {
 		parser.parseExpressionList(node, RoleValue)
 	}
 	if parser.at(token.SgSemicolon) {
@@ -826,6 +835,9 @@ func (parser *syntaxParser) parseOperand() *Node {
 		parser.add(operand, RoleOperand, parser.parseOperand())
 		parser.close(operand)
 	default:
+		if parser.startsAssignment() {
+			return parser.missingNode("expression")
+		}
 		operand = parser.parseSuffixed()
 	}
 	if parser.at(token.SgHat) {
@@ -902,6 +914,31 @@ func (parser *syntaxParser) parseSuffixed() *Node {
 	}
 }
 
+// startsAssignment reports whether the current token begins, on a later line
+// than the last consumed token, a dotted name that "=" follows. No expression
+// can continue that way, so where one is expected the name is the target of
+// the next statement and the expression is absent.
+func (parser *syntaxParser) startsAssignment() bool {
+	if !parser.at(token.IDENT) || !parser.breaksLineBefore(parser.insertionPoint()) {
+		return false
+	}
+	index := parser.following(parser.position)
+	for parser.tokens[index].lexical == token.SgDot {
+		name := parser.following(index)
+		if parser.tokens[name].lexical != token.IDENT {
+			return false
+		}
+		index = parser.following(name)
+	}
+	return parser.tokens[index].lexical == token.SgAssign
+}
+
+// startsExpressionHere reports whether an optional expression begins at the
+// current token.
+func (parser *syntaxParser) startsExpressionHere() bool {
+	return startsExpression(parser.current()) && !parser.startsAssignment()
+}
+
 // breaksLineBefore reports whether a line break separates offset from the
 // current token.
 func (parser *syntaxParser) breaksLineBefore(offset int) bool {
@@ -921,7 +958,7 @@ func (parser *syntaxParser) parseArguments() *Node {
 			parser.advance()
 			break
 		}
-		if startsExpression(parser.current()) {
+		if parser.startsExpressionHere() {
 			parser.parseExpressionList(node, RoleArgument)
 		}
 		parser.expectClose(node, token.SgCloseBkt, "')'")
