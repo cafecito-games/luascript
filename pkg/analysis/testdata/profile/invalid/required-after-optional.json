@@ -1,0 +1,1 @@
+{"schema_version": 1, "types": {"Bag": {"methods": {"take": {"params": [{"name": "count", "type": "integer", "optional": true}, {"name": "item", "type": "string"}], "returns": []}}}}}

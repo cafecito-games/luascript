@@ -1,0 +1,1 @@
+{"schema_version": 1, "types": {"Player": {"methods": {"quest": {"params": [{"name": "q", "type": {"symbol": "quests"}}], "returns": []}}}}}

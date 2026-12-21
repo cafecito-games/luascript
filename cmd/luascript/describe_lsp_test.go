@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -79,8 +80,8 @@ func TestDescribeDefinitionsMatchesLiveCapabilities(t *testing.T) {
 	for _, globalName := range jsonResult.Capabilities.Globals {
 		assert.Contains(t, declared, globalName, "global %q from describe --json must be declared in --definitions", globalName)
 		if _, isLibrary := jsonResult.Capabilities.Libraries[globalName]; !isLibrary {
-			_, hasCatalogEntry := luaSymbolDefinitions[globalName]
-			assert.True(t, hasCatalogEntry, "global %q should have a typed entry in luaSymbolDefinitions", globalName)
+			entry, _ := analysis.LiveCatalog().Lookup(globalName)
+			assert.NotEmpty(t, entry.Declaration, "global %q should have a typed entry in the sandbox catalog", globalName)
 		}
 	}
 	for library, members := range jsonResult.Capabilities.Libraries {
@@ -88,8 +89,8 @@ func TestDescribeDefinitionsMatchesLiveCapabilities(t *testing.T) {
 		for _, member := range members {
 			qualified := library + "." + member
 			assert.Contains(t, declared, qualified, "member %q from describe --json must be declared in --definitions", qualified)
-			_, hasCatalogEntry := luaSymbolDefinitions[qualified]
-			assert.True(t, hasCatalogEntry, "member %q should have a typed entry in luaSymbolDefinitions", qualified)
+			entry, _ := analysis.LiveCatalog().Lookup(qualified)
+			assert.NotEmpty(t, entry.Declaration, "member %q should have a typed entry in the sandbox catalog", qualified)
 		}
 	}
 

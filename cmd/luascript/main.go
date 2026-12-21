@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/cafecito-games/luascript/internal/code"
+	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/luascript"
 )
 
@@ -42,6 +43,9 @@ type options struct {
 	luarc          bool
 	definitions    bool
 	surfacePath    string
+	profileSchema  bool
+	contextSchema  bool
+	defaultProfile bool
 	version        bool
 	casesPath      string
 	moduleRoot     string
@@ -127,6 +131,20 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 				return 1
 			}
 			return 0
+		case opts.profileSchema:
+			return writeDescribeOutput(stderr, "profile schema", func() error {
+				_, err := output.Write(analysis.ProfileSchema())
+				return err
+			})
+		case opts.contextSchema:
+			return writeDescribeOutput(stderr, "context schema", func() error {
+				_, err := output.Write(analysis.DocumentContextSchema())
+				return err
+			})
+		case opts.defaultProfile:
+			return writeDescribeOutput(stderr, "default profile", func() error {
+				return writeDefaultProfile(output)
+			})
 		case opts.definitions:
 			var surface *luascript.HostSurface
 			if opts.surfacePath != "" {
@@ -152,6 +170,14 @@ func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	return renderReport(report, opts.json, exitCode, output, stderr)
 }
 
+func writeDescribeOutput(stderr io.Writer, name string, write func() error) int {
+	if err := write(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "luascript: writing %s: %v\n", name, err)
+		return 1
+	}
+	return 0
+}
+
 func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Buffer) *flag.FlagSet {
 	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
 	flags.SetOutput(flagOutput)
@@ -160,6 +186,9 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		flags.BoolVar(&opts.luarc, "luarc", false, "Emit a Lua Language Server (.luarc.json) configuration")
 		flags.BoolVar(&opts.definitions, "definitions", false, "Emit Lua Language Server (---@meta) type definitions")
 		flags.StringVar(&opts.surfacePath, "surface", "", "Read host surface JSON (or - for stdin) to include with --definitions")
+		flags.BoolVar(&opts.profileSchema, "profile-schema", false, "Emit the JSON Schema for version 1 host profiles")
+		flags.BoolVar(&opts.contextSchema, "context-schema", false, "Emit the JSON Schema for version 1 document contexts")
+		flags.BoolVar(&opts.defaultProfile, "default-profile", false, "Emit the host profile used when none is supplied")
 	}
 	if command != "describe" && command != "help" {
 		flags.StringVar(&opts.expression, "e", "", "Read Lua source from an argument")
@@ -305,7 +334,8 @@ func usageText(command string, legacy bool) string {
 	}
 	switch command {
 	case "describe":
-		return "Usage: luascript describe [--json | --luarc | --definitions [--surface <surface.json | ->]]"
+		return "Usage: luascript describe [--json | --luarc | --definitions [--surface <surface.json | ->] |\n" +
+			"                           --profile-schema | --context-schema | --default-profile]"
 	case "help":
 		return "Usage: luascript help [command] [--json]"
 	case "compile":

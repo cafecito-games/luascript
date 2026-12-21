@@ -1,0 +1,297 @@
+{
+  "constant-without-name.json": {
+    "path": "$.symbol_sets.pages.constants[0].name",
+    "reason": "required field is missing",
+    "schema_rejects": true
+  },
+  "dangling-nested-type.json": {
+    "path": "$.globals.lookup.type.function.returns[0].optional.union[1]",
+    "reason": "dangling type reference \"Missing\"",
+    "schema_rejects": false
+  },
+  "dangling-return-type.json": {
+    "path": "$.chunk.entries.on_notice.returns[1]",
+    "reason": "dangling type reference \"Page\"",
+    "schema_rejects": false
+  },
+  "dangling-set.json": {
+    "path": "$.globals.items.type.set",
+    "reason": "dangling symbol set reference \"items\"",
+    "schema_rejects": false
+  },
+  "dangling-symbol.json": {
+    "path": "$.types.Player.methods.quest.params[0].type.symbol",
+    "reason": "dangling symbol set reference \"quests\"",
+    "schema_rejects": false
+  },
+  "dangling-type.json": {
+    "path": "$.types.Player.fields.bag.type",
+    "reason": "dangling type reference \"Bag\"",
+    "schema_rejects": false
+  },
+  "duplicate-constant.json": {
+    "path": "$.symbol_sets.pages.constants[1].name",
+    "reason": "duplicate symbol \"end_conversation\"",
+    "schema_rejects": false
+  },
+  "duplicate-effect.json": {
+    "path": "$.types.Bag.methods.take.effects[1]",
+    "reason": "duplicate effect tag",
+    "schema_rejects": true
+  },
+  "duplicate-escaped-key.json": {
+    "path": "$.types.Bag",
+    "reason": "duplicate key",
+    "schema_rejects": false
+  },
+  "duplicate-exclusion.json": {
+    "path": "$.sandbox.exclude[1]",
+    "reason": "duplicate exclusion",
+    "schema_rejects": true
+  },
+  "duplicate-key.json": {
+    "path": "$.types.Bag",
+    "reason": "duplicate key",
+    "schema_rejects": false
+  },
+  "duplicate-parameter.json": {
+    "path": "$.chunk.entries.on_notice.params[1].name",
+    "reason": "duplicate parameter \"ctx\"",
+    "schema_rejects": false
+  },
+  "duplicate-version-key.json": {
+    "path": "$.schema_version",
+    "reason": "duplicate key",
+    "schema_rejects": false
+  },
+  "empty-forbidden-effect.json": {
+    "path": "$.chunk.entries.on_notice.forbid_effects[0]",
+    "reason": "must not be empty",
+    "schema_rejects": true
+  },
+  "empty-type-name.json": {
+    "path": "$.globals.value.type",
+    "reason": "exactly one",
+    "schema_rejects": true
+  },
+  "environment-exclusion-path.json": {
+    "path": "$.sandbox.exclude[0]",
+    "reason": "unknown exclusion \"_G.coroutine\"",
+    "schema_rejects": false
+  },
+  "field-method-conflict.json": {
+    "path": "$.types.Bag.methods.take",
+    "reason": "conflicts with the field",
+    "schema_rejects": false
+  },
+  "fractional-version.json": {
+    "path": "$.schema_version",
+    "reason": "unsupported schema version",
+    "schema_rejects": true
+  },
+  "global-conflicts-with-sandbox.json": {
+    "path": "$.globals.pairs",
+    "reason": "conflicts with the sandbox global \"pairs\"",
+    "schema_rejects": false
+  },
+  "invalid-exclusion-path.json": {
+    "path": "$.sandbox.exclude[0]",
+    "reason": "invalid exclusion path",
+    "schema_rejects": true
+  },
+  "invalid-global-name.json": {
+    "path": "$.globals[\"my-global\"]",
+    "reason": "is not a Lua identifier",
+    "schema_rejects": true
+  },
+  "invalid-type-name.json": {
+    "path": "$.types[\"Game.Player\"]",
+    "reason": "is not a Lua identifier",
+    "schema_rejects": true
+  },
+  "keyword-field-name.json": {
+    "path": "$.types.Bag.fields.end",
+    "reason": "is a reserved Lua keyword",
+    "schema_rejects": true
+  },
+  "later-version-with-unknown-field.json": {
+    "path": "$.schema_version",
+    "reason": "unsupported schema version",
+    "schema_rejects": true
+  },
+  "malformed.json": {
+    "path": "$",
+    "reason": "malformed JSON",
+    "schema_rejects": false
+  },
+  "missing-chunk-shape.json": {
+    "path": "$.chunk.returns",
+    "reason": "required field is missing",
+    "schema_rejects": true
+  },
+  "missing-type.json": {
+    "path": "$.globals.value.type",
+    "reason": "required field is missing",
+    "schema_rejects": true
+  },
+  "missing-version.json": {
+    "path": "$.schema_version",
+    "reason": "missing",
+    "schema_rejects": true
+  },
+  "negative-source-limit.json": {
+    "path": "$.compile.max_source_bytes",
+    "reason": "must be between 0 and 2147483647",
+    "schema_rejects": true
+  },
+  "not-an-object.json": {
+    "path": "$",
+    "reason": "must be an object",
+    "schema_rejects": true
+  },
+  "null-section.json": {
+    "path": "$.types",
+    "reason": "must be an object",
+    "schema_rejects": true
+  },
+  "oversized-source-limit.json": {
+    "path": "$.compile.max_source_bytes",
+    "reason": "must be between 0 and 2147483647",
+    "schema_rejects": true
+  },
+  "reintroduced-builtin.json": {
+    "path": "$.globals.coroutine",
+    "reason": "reintroduces the excluded builtin \"coroutine\"",
+    "schema_rejects": false
+  },
+  "required-after-optional.json": {
+    "path": "$.types.Bag.methods.take.params[1]",
+    "reason": "must not follow an optional one",
+    "schema_rejects": false
+  },
+  "required-is-string.json": {
+    "path": "$.chunk.entries.on_notice.required",
+    "reason": "must be a boolean",
+    "schema_rejects": true
+  },
+  "reserved-global-field-name.json": {
+    "path": "$.types.Bag.fields.global",
+    "reason": "is a reserved Lua keyword",
+    "schema_rejects": false
+  },
+  "string-version.json": {
+    "path": "$.schema_version",
+    "reason": "unsupported schema version",
+    "schema_rejects": true
+  },
+  "trailing-document.json": {
+    "path": "$",
+    "reason": "trailing content",
+    "schema_rejects": false
+  },
+  "trailing-token.json": {
+    "path": "$",
+    "reason": "trailing content",
+    "schema_rejects": false
+  },
+  "type-is-number.json": {
+    "path": "$.globals.value.type",
+    "reason": "a type must be",
+    "schema_rejects": true
+  },
+  "type-named-like-primitive.json": {
+    "path": "$.types.integer",
+    "reason": "conflicts with the primitive type",
+    "schema_rejects": true
+  },
+  "type-with-two-forms.json": {
+    "path": "$.globals.value.type",
+    "reason": "exactly one",
+    "schema_rejects": true
+  },
+  "type-with-unknown-form.json": {
+    "path": "$.globals.value.type.list",
+    "reason": "unknown type form",
+    "schema_rejects": true
+  },
+  "union-with-duplicate-alternative.json": {
+    "path": "$.globals.value.type.union[2]",
+    "reason": "duplicate union alternative",
+    "schema_rejects": true
+  },
+  "union-with-one-alternative.json": {
+    "path": "$.globals.value.type.union",
+    "reason": "at least two alternatives",
+    "schema_rejects": true
+  },
+  "unknown-exclusion.json": {
+    "path": "$.sandbox.exclude[1]",
+    "reason": "unknown exclusion \"math.teleport\"",
+    "schema_rejects": false
+  },
+  "unknown-field.json": {
+    "path": "$.extra",
+    "reason": "unknown field",
+    "schema_rejects": true
+  },
+  "unknown-global-exclusion.json": {
+    "path": "$.sandbox.exclude[0]",
+    "reason": "unknown exclusion \"os\"",
+    "schema_rejects": false
+  },
+  "unknown-nested-field.json": {
+    "path": "$.types.Bag.methods.take.cost",
+    "reason": "unknown field",
+    "schema_rejects": true
+  },
+  "unknown-version.json": {
+    "path": "$.schema_version",
+    "reason": "unsupported schema version",
+    "schema_rejects": true
+  },
+  "unsupported-chunk-shape.json": {
+    "path": "$.chunk.returns",
+    "reason": "unsupported chunk shape",
+    "schema_rejects": true
+  },
+  "variadic-and-optional.json": {
+    "path": "$.types.Bag.methods.take.params[0]",
+    "reason": "must not also be optional",
+    "schema_rejects": false
+  },
+  "variadic-not-last.json": {
+    "path": "$.types.Bag.methods.take.params[0].variadic",
+    "reason": "only the final parameter may be variadic",
+    "schema_rejects": false
+  },
+  "when-empty-in.json": {
+    "path": "$.symbol_sets.items.when.kind.in",
+    "reason": "at least one value",
+    "schema_rejects": true
+  },
+  "when-empty-predicate.json": {
+    "path": "$.symbol_sets.items.when.level",
+    "reason": "exactly one of in or min",
+    "schema_rejects": true
+  },
+  "when-fractional-min.json": {
+    "path": "$.symbol_sets.items.when.level.min",
+    "reason": "integer literal",
+    "schema_rejects": true
+  },
+  "when-in-and-min.json": {
+    "path": "$.symbol_sets.items.when.level",
+    "reason": "exactly one of in or min",
+    "schema_rejects": true
+  },
+  "when-mixed-in.json": {
+    "path": "$.symbol_sets.items.when.kind.in[1]",
+    "reason": "a list must hold one kind",
+    "schema_rejects": true
+  },
+  "when-unknown-operator.json": {
+    "path": "$.symbol_sets.items.when.level.max",
+    "reason": "unknown field",
+    "schema_rejects": true
+  }
+}

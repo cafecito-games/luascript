@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "types": {
+    "Node": {
+      "fields": {
+        "next": {
+          "type": {
+            "optional": "Node"
+          }
+        },
+        "owner": {
+          "type": "Tree"
+        }
+      },
+      "methods": {
+        "children": {
+          "params": [],
+          "returns": [
+            {
+              "union": [
+                "Node",
+                "nil"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Tree": {
+      "fields": {
+        "root": {
+          "type": "Node"
+        }
+      }
+    }
+  }
+}

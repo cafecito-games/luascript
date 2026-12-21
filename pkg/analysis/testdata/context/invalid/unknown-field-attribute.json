@@ -1,0 +1,1 @@
+{"schema_version": 1, "fields": {"Context.params": {"pelts": {"type": "integer", "range": [1, 10]}}}}

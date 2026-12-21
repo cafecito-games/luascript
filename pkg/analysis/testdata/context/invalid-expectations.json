@@ -1,0 +1,122 @@
+{
+  "constant-collision.json": {
+    "path": "$.symbols.pages[1].name",
+    "reason": "collides with the profile constant \"end_conversation\"",
+    "schema_rejects": false
+  },
+  "dangling-field-set.json": {
+    "path": "$.fields[\"Context.params\"].spell.type.symbol",
+    "reason": "dangling symbol set reference \"spells\"",
+    "schema_rejects": false
+  },
+  "dangling-field-type.json": {
+    "path": "$.fields[\"Context.params\"].reward.type",
+    "reason": "dangling type reference \"Reward\"",
+    "schema_rejects": false
+  },
+  "duplicate-key.json": {
+    "path": "$.symbols.items",
+    "reason": "duplicate key",
+    "schema_rejects": false
+  },
+  "duplicate-member.json": {
+    "path": "$.symbols.items[2].name",
+    "reason": "duplicate symbol \"pelt\"",
+    "schema_rejects": false
+  },
+  "empty-condition-name.json": {
+    "path": "$.conditions[\"\"]",
+    "reason": "must not be empty",
+    "schema_rejects": true
+  },
+  "field-collision.json": {
+    "path": "$.fields.Context.player",
+    "reason": "collides with the profile field \"player\"",
+    "schema_rejects": false
+  },
+  "fractional-condition.json": {
+    "path": "$.conditions.level",
+    "reason": "integer literal",
+    "schema_rejects": true
+  },
+  "invalid-field-path.json": {
+    "path": "$.fields[\"Context..params\"]",
+    "reason": "invalid field path",
+    "schema_rejects": true
+  },
+  "invalid-symbol-name.json": {
+    "path": "$.symbols.items[0].name",
+    "reason": "is not a Lua identifier",
+    "schema_rejects": true
+  },
+  "keyword-field-name.json": {
+    "path": "$.fields[\"Context.params\"].end",
+    "reason": "is a reserved Lua keyword",
+    "schema_rejects": true
+  },
+  "method-collision.json": {
+    "path": "$.fields[\"Context.player\"].quest",
+    "reason": "collides with the profile method \"quest\"",
+    "schema_rejects": false
+  },
+  "missing-version.json": {
+    "path": "$.schema_version",
+    "reason": "missing",
+    "schema_rejects": true
+  },
+  "null-condition.json": {
+    "path": "$.conditions.kind",
+    "reason": "must be a string, boolean or integer",
+    "schema_rejects": true
+  },
+  "path-through-method.json": {
+    "path": "$.fields[\"Context.player.quest\"]",
+    "reason": "type \"Player\" has no field \"quest\"",
+    "schema_rejects": false
+  },
+  "symbol-without-name.json": {
+    "path": "$.symbols.items[0].name",
+    "reason": "required field is missing",
+    "schema_rejects": true
+  },
+  "symbols-not-a-list.json": {
+    "path": "$.symbols.items",
+    "reason": "must be an array",
+    "schema_rejects": true
+  },
+  "trailing-document.json": {
+    "path": "$",
+    "reason": "trailing content",
+    "schema_rejects": false
+  },
+  "undeclared-set.json": {
+    "path": "$.symbols.spells",
+    "reason": "undeclared symbol set \"spells\"",
+    "schema_rejects": false
+  },
+  "unknown-field-attribute.json": {
+    "path": "$.fields[\"Context.params\"].pelts.range",
+    "reason": "unknown field",
+    "schema_rejects": true
+  },
+  "unknown-field.json": {
+    "path": "$.defaults",
+    "reason": "unknown field",
+    "schema_rejects": true
+  },
+  "unknown-version.json": {
+    "path": "$.schema_version",
+    "reason": "unsupported schema version",
+    "schema_rejects": true
+  },
+  "unresolved-field.json": {
+    "path": "$.fields[\"Context.missing\"]",
+    "reason": "type \"Context\" has no field \"missing\"",
+    "schema_rejects": false
+  },
+  "unresolved-root.json": {
+    "path": "$.fields[\"World.params\"]",
+    "reason": "type \"World\" is not declared",
+    "schema_rejects": false
+  }
+}
