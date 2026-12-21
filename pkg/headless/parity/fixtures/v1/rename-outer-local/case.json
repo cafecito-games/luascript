@@ -1,0 +1,1 @@
+{"schema_version":1,"query":"rename","arguments":{"newName":"total"},"expected":"expected.json"}

@@ -65,7 +65,15 @@ type clientCapabilities struct {
 		PublishDiagnostics struct {
 			RelatedInformation bool `json:"relatedInformation"`
 		} `json:"publishDiagnostics"`
+		DocumentSymbol struct {
+			HierarchicalDocumentSymbolSupport bool `json:"hierarchicalDocumentSymbolSupport"`
+		} `json:"documentSymbol"`
 	} `json:"textDocument"`
+	Workspace struct {
+		WorkspaceEdit struct {
+			DocumentChanges bool `json:"documentChanges"`
+		} `json:"workspaceEdit"`
+	} `json:"workspace"`
 }
 
 // clientSettings is what the client negotiated at initialize, already
@@ -80,6 +88,13 @@ type clientSettings struct {
 	// relatedInformation reports that the client shows the related
 	// locations of a diagnostic.
 	relatedInformation bool
+	// hierarchicalSymbols reports that the client reads a document's
+	// outline as nested DocumentSymbol values.
+	hierarchicalSymbols bool
+	// versionedEdits reports that the client applies the documentChanges of
+	// a workspace edit, which name the document version they were computed
+	// from.
+	versionedEdits bool
 }
 
 func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
@@ -97,6 +112,9 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 		},
 		noActiveParameter:  document.SignatureHelp.SignatureInformation.NoActiveParameterSupport,
 		relatedInformation: document.PublishDiagnostics.RelatedInformation,
+
+		hierarchicalSymbols: document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
+		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
 	}
 }
 
@@ -130,6 +148,9 @@ type ExperimentalCapabilities struct {
 	// server accepts.
 	ProfileVersions []int `json:"profileVersions"`
 	ContextVersions []int `json:"contextVersions"`
+	// SymbolReferencesProvider reports that the server answers
+	// MethodSymbolReferences.
+	SymbolReferencesProvider bool `json:"symbolReferencesProvider,omitempty"`
 }
 
 // initialize fixes the session's profile, default context and client

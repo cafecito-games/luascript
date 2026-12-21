@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cafecito-games/luascript/pkg/analysis"
+	"github.com/cafecito-games/luascript/pkg/headless"
 	"github.com/cafecito-games/luascript/pkg/headless/parity"
+	"github.com/cafecito-games/luascript/pkg/lsp"
 )
 
 const minimalDocument = `{"schema_version": 1}`
@@ -57,6 +59,61 @@ func TestLoadDerivesTheOffsetAndThePositionFromTheMarker(t *testing.T) {
 	assert.Equal(t, "return 1", string(fixture.Source))
 }
 
+// The "arguments" member is an optional addition to layout version 1: a
+// case without it reads as before, and one with it carries the values to
+// every interface.
+func TestLoadReadsTheArgumentsAQueryDeclares(t *testing.T) {
+	plain, err := parity.Load(fixtureFiles(), "case")
+	require.NoError(t, err)
+	assert.Empty(t, plain.Arguments)
+	assert.Equal(t, "luascript-fixture:/case", plain.URI())
+
+	files := fixtureFiles()
+	replace("case/case.json", `{"schema_version":1,"query":"hover","arguments":{},"expected":"expected.json"}`)(files)
+	empty, err := parity.Load(files, "case")
+	require.NoError(t, err)
+	assert.Empty(t, empty.Arguments)
+
+	replace("case/case.json", `{"schema_version":1,"query":"rename","arguments":{"newName":"pack"},"expected":"expected.json"}`)(files)
+	replace("case/source.lua", "local wolf = 1\nreturn wo▮lf")(files)
+	renamed, err := parity.Load(files, "case")
+	require.NoError(t, err)
+	assert.Equal(t, headless.Arguments{"newName": "pack"}, renamed.Arguments)
+
+	var seen []string
+	_, err = parity.CommandLine(func(arguments []string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+		seen = arguments
+		_, _ = io.WriteString(stdout, "null\n")
+		return 0, nil
+	}).Answer(renamed)
+	require.NoError(t, err)
+	require.Len(t, seen, 12)
+	assert.Equal(t, []string{"--offset", "24", "--uri", "luascript-fixture:/case", "--new-name=pack", "-"}, seen[6:])
+
+	answer, err := parity.Go().Answer(renamed)
+	require.NoError(t, err)
+	assert.Contains(t, string(answer), `{"changes":{"luascript-fixture:/case":[`)
+	served, err := parity.Server(lsp.Options{}).Answer(renamed)
+	require.NoError(t, err)
+	assert.Equal(t, string(answer), string(served))
+
+	// An optional argument left out and the same argument at its default
+	// ask the same question.
+	replace("case/case.json", `{"schema_version":1,"query":"references","expected":"expected.json"}`)(files)
+	omitted, err := parity.Load(files, "case")
+	require.NoError(t, err)
+	replace("case/case.json", `{"schema_version":1,"query":"references","arguments":{"includeDeclaration":false},"expected":"expected.json"}`)(files)
+	stated, err := parity.Load(files, "case")
+	require.NoError(t, err)
+	for _, asked := range []parity.Interface{parity.Go(), parity.Server(lsp.Options{})} {
+		first, err := asked.Answer(omitted)
+		require.NoError(t, err)
+		second, err := asked.Answer(stated)
+		require.NoError(t, err)
+		assert.Equal(t, string(first), string(second), asked.Name())
+	}
+}
+
 func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -80,7 +137,14 @@ func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 		{"case without a query", replace("case/case.json", `{"schema_version":1,"expected":"expected.json"}`), "are all required"},
 		{"case without an expected file", replace("case/case.json", `{"schema_version":1,"query":"hover"}`), "are all required"},
 		{"unsupported version", replace("case/case.json", `{"schema_version":2,"query":"hover","expected":"expected.json"}`), "schema_version 2 is not supported; this reader supports 1"},
-		{"unknown query", replace("case/case.json", `{"schema_version":1,"query":"rename","expected":"expected.json"}`), `unknown query "rename"`},
+		{"unknown query", replace("case/case.json", `{"schema_version":1,"query":"transmute","expected":"expected.json"}`), `unknown query "transmute"`},
+		{"arguments for a query that takes none", replace("case/case.json", `{"schema_version":1,"query":"hover","arguments":{"newName":"x"},"expected":"expected.json"}`), `arguments: invalid input: hover takes no argument "newName"`},
+		{"a missing required argument", replace("case/case.json", `{"schema_version":1,"query":"rename","expected":"expected.json"}`), `arguments: invalid input: rename needs the argument "newName"`},
+		{"an argument of the wrong type", replace("case/case.json", `{"schema_version":1,"query":"rename","arguments":{"newName":3},"expected":"expected.json"}`), `argument "newName" must be a string`},
+		{"an argument given twice", replace("case/case.json", `{"schema_version":1,"query":"rename","arguments":{"newName":"a","newName":"b"},"expected":"expected.json"}`), `argument "newName" is given twice`},
+		{"arguments given twice", replace("case/case.json", `{"schema_version":1,"query":"rename","arguments":{"newName":"a"},"arguments":{"newName":"b"},"expected":"expected.json"}`), `member "arguments" is given twice`},
+		{"arguments that are no object", replace("case/case.json", `{"schema_version":1,"query":"rename","arguments":["a"],"expected":"expected.json"}`), "the arguments must be a JSON object"},
+		{"null arguments", replace("case/case.json", `{"schema_version":1,"query":"hover","arguments":null,"expected":"expected.json"}`), "the arguments must be a JSON object"},
 		{"expected file in another directory", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":"../expected.json"}`), "must name a file in the fixture directory"},
 		{"expected file that is a directory name", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":".."}`), "must name a file in the fixture directory"},
 		{"empty expected name", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":""}`), "must name a file in the fixture directory"},

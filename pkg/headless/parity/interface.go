@@ -43,7 +43,9 @@ func Go() Interface {
 		if err != nil {
 			return nil, err
 		}
-		return fixture.Query.Answer(headless.Input{Source: fixture.Source, Offset: fixture.Offset, URI: fixture.URI(), Context: documentContext})
+		return fixture.Query.Answer(headless.Input{
+			Source: fixture.Source, Offset: fixture.Offset, URI: fixture.URI(), Arguments: fixture.Arguments, Context: documentContext,
+		})
 	}}
 }
 
@@ -74,8 +76,8 @@ func Binary(path string, leading ...string) Launch {
 
 // CommandLine answers by running the headless subcommand of the fixture's
 // query: the profile and context as files, the offset as --offset, the
-// fixture's URI as --uri when the result names the document, and the source
-// on standard input.
+// fixture's URI as --uri when the query names the document, each argument
+// as the flag its declaration names, and the source on standard input.
 func CommandLine(launch Launch) Interface {
 	return Interface{name: "command line", answer: func(fixture *Case) (json.RawMessage, error) {
 		files, err := writeInputs(fixture, true)
@@ -89,6 +91,13 @@ func CommandLine(launch Launch) Interface {
 		}
 		if fixture.Query.URI {
 			arguments = append(arguments, "--uri", fixture.URI())
+		}
+		for _, declared := range fixture.Query.Arguments {
+			if value, given := fixture.Arguments[declared.Name]; given {
+				// The joined form keeps a value that starts with a dash from
+				// being read as a flag.
+				arguments = append(arguments, fmt.Sprintf("--%s=%v", declared.Flag, value))
+			}
 		}
 		arguments = append(arguments, "-")
 		var stdout, stderr bytes.Buffer
@@ -107,10 +116,11 @@ func CommandLine(launch Launch) Interface {
 // session on its standard streams: a client that announces
 // headless.ClientCapabilities opens the source under an opaque URI, pushes
 // the fixture's context with luascript/setDocumentContext, sends the
-// query's request at the marker's position, shuts down and exits. A code
-// action request asks about the empty range at that position and sends
-// every diagnostic of the source in its context, which is what a client
-// holds once the server has published them.
+// query's request with the params headless.Query.RequestParams builds from
+// the marker's position and the fixture's arguments, shuts down and exits.
+// A code action request asks about the empty range at that position and
+// sends every diagnostic of the source in its context, which is what a
+// client holds once the server has published them.
 func StdioServer(launch Launch) Interface {
 	return Interface{name: "stdio language server", answer: func(fixture *Case) (json.RawMessage, error) {
 		files, err := writeInputs(fixture, false)
@@ -187,6 +197,10 @@ const (
 func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error) (json.RawMessage, error) {
 	uri := fixture.URI()
 	publishes := fixture.Query.Method == headless.MethodPublishDiagnostics
+	params, err := fixture.Query.RequestParams(uri, fixture.Position, fixture.Arguments)
+	if err != nil {
+		return nil, err
+	}
 	messages := []any{
 		lsptest.RequestMessage(initializeID, "initialize", map[string]any{"capabilities": headless.ClientCapabilities()}),
 		lsptest.NotificationMessage("initialized", map[string]any{}),
@@ -196,10 +210,6 @@ func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error
 		lsptest.NotificationMessage(lsp.MethodSetDocumentContext, map[string]any{"uri": uri, "context": json.RawMessage(fixture.Context)}),
 	}
 	if !publishes {
-		params := map[string]any{"textDocument": map[string]any{"uri": uri}}
-		if fixture.Query.Cursor {
-			params = lsptest.Position(uri, fixture.Position.Line, fixture.Position.Character)
-		}
 		if fixture.Query.Method == methodCodeAction {
 			held, err := heldDiagnostics(fixture)
 			if err != nil {

@@ -219,4 +219,50 @@
 // suggestion, an entry that is unavailable or may already be defined, and a
 // module without exactly one top-level return of a plain name get no
 // action.
+// # Coloring, outlines and navigation
+//
+// The same view colors a document, outlines it and follows its names, under
+// the same convention: a method that takes a byte offset where it needs a
+// cursor and returns a value whose JSON encoding is the protocol result. A
+// result that names the document takes the URI to name it by, which is
+// copied into the result and never read.
+//
+//	tokens := view.SemanticTokens()
+//	outline := view.DocumentSymbols()
+//	location, err := view.Definition(offset, uri)
+//	references, err := view.References(offset, analysis.ReferenceOptions{URI: uri})
+//	highlights, err := view.DocumentHighlights(offset)
+//	edit, err := view.Rename(offset, analysis.RenameOptions{URI: uri, NewName: "total"})
+//	uses, err := view.SymbolReferences(uri, "items", "pelt")
+//
+// [SemanticView.SemanticTokens] encodes [SemanticView.ClassifyTokens]
+// against [SemanticTokenLegend], whose entries never move: the standard
+// types comment, keyword, string, number, operator, variable, parameter,
+// function, method, property and namespace, then entryFunction, hostMember,
+// symbolSet, symbol and unknownSymbol, with the modifiers declaration,
+// readonly and defaultLibrary. Lengths and columns count UTF-16 code units
+// and a token that spans lines is sent once per line.
+// [SemanticView.DocumentSymbols] lists every function defined under a name,
+// nested as the source nests them, and marks the ones bound to profile
+// entries. Both work from whatever the tolerant parser recovered.
+//
+// [SemanticView.Definition], [SemanticView.References],
+// [SemanticView.DocumentHighlights] and [SemanticView.Rename] follow one
+// local or upvalue: the declaration and the name expressions bound to it,
+// never a shadowing local of the same spelling, a field, a string or a
+// comment. References and highlights also follow a symbol read from a
+// symbol set, which [SemanticView.SymbolReferences] finds by set and name
+// without a cursor. A symbol is identified by the set its receiver is
+// declared as and the name as written, so the same label in another set is
+// a different symbol, and a label the context no longer declares is still
+// found. Its declaration belongs to the client, so it has no definition
+// here and cannot be renamed.
+//
+// A rename is an edit, so it fails closed with [ErrRenameRejected]: for
+// anything but a local, for a new name that is not one identifier, and
+// whenever the renamed text would bind any name differently, which is
+// checked by resolving the renamed text again rather than by rule. Past the
+// syntax depth limit names are not reliably resolved: a rename is refused
+// there, and the read-only queries answer from what was resolved, next to
+// the analysis-limit diagnostic the document carries.
 package analysis

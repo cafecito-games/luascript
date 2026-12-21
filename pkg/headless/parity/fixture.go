@@ -13,7 +13,18 @@
 //	case.json      {"schema_version":1,"query":"complete","expected":"expected.json"}
 //	expected.json  the expected result, named by case.json
 //
-// The query is the Name of a headless.Query. The source of a query with a
+// The query is the Name of a headless.Query. A query that declares
+// arguments takes them from a fourth member of case.json, an object keyed
+// by headless.Argument.Name:
+//
+//	{"schema_version":1,"query":"rename","arguments":{"newName":"total"},"expected":"expected.json"}
+//
+// The member is an optional addition to schema version 1: a case without it
+// reads as it always did, a case whose query has required arguments cannot
+// omit it, and a reader from before the addition rejects it as an unknown
+// member rather than run the query without its arguments. A query whose
+// result names the document names it by [Case.URI], which every interface
+// is given. The source of a query with a
 // cursor holds the marker ▮ (U+25AE) exactly once: it is removed before
 // analysis, and its place is both the byte offset a command line takes and
 // the position a language server takes. A query whose result names the
@@ -101,6 +112,10 @@ type Case struct {
 	// query without a cursor.
 	Offset   int
 	Position analysis.Position
+	// Arguments are the values of the arguments the query declares, from
+	// the "arguments" member of case.json. It is empty for a case without
+	// that member.
+	Arguments headless.Arguments
 	// Expected is the expected result as the fixture holds it.
 	Expected json.RawMessage
 }
@@ -127,11 +142,13 @@ func LoadAll(fileSystem fs.FS, root string) ([]*Case, error) {
 	return cases, nil
 }
 
-// Load loads the fixture in one directory. It rejects a case.json that is
-// not exactly the three members of the layout, an unsupported schema
-// version, an unknown query, an expected file outside the directory, a
-// missing file, source that is not UTF-8, a marker count the query does not
-// allow, and a profile or context that does not validate.
+// Load loads the fixture in one directory. It rejects a case.json that
+// lacks one of the three required members or holds a member the layout
+// does not define, an unsupported schema version, an unknown query,
+// arguments the query does not declare, lacks or declares with another
+// type, an expected file outside the directory, a missing file, source
+// that is not UTF-8, a marker count the query does not allow, and a
+// profile or context that does not validate.
 func Load(fileSystem fs.FS, directory string) (*Case, error) {
 	loaded, err := load(fileSystem, directory)
 	if err != nil {
@@ -167,7 +184,12 @@ func load(fileSystem fs.FS, directory string) (*Case, error) {
 		return nil, fmt.Errorf("%s: expected %q must name a file in the fixture directory", caseFile, expectedName)
 	}
 
-	loaded := &Case{Name: path.Base(directory), Query: query}
+	arguments, err := query.DecodeArguments(decoded.Arguments)
+	if err != nil {
+		return nil, fmt.Errorf("%s: arguments: %w", caseFile, err)
+	}
+
+	loaded := &Case{Name: path.Base(directory), Query: query, Arguments: arguments}
 	if loaded.Profile, err = read(profileFile); err != nil {
 		return nil, err
 	}
@@ -218,13 +240,18 @@ type caseDescription struct {
 	SchemaVersion *int
 	Query         *string
 	Expected      *string
+	// Arguments is the raw "arguments" member, which the query decodes.
+	Arguments json.RawMessage
 }
 
 // decodeCase reads case.json member by member, so that a member named twice
 // is rejected instead of the later one silently winning.
 func decodeCase(data []byte) (caseDescription, error) {
 	var decoded caseDescription
-	members := map[string]any{"schema_version": &decoded.SchemaVersion, "query": &decoded.Query, "expected": &decoded.Expected}
+	members := map[string]any{
+		"schema_version": &decoded.SchemaVersion, "query": &decoded.Query, "expected": &decoded.Expected,
+		"arguments": &decoded.Arguments,
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if opening, err := decoder.Token(); err != nil {
 		return decoded, err

@@ -1,0 +1,179 @@
+[
+  {
+    "name": "on_notice",
+    "detail": "entry on_notice (ctx)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 0,
+        "character": 14
+      },
+      "end": {
+        "line": 0,
+        "character": 43
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 0,
+        "character": 14
+      },
+      "end": {
+        "line": 0,
+        "character": 23
+      }
+    }
+  },
+  {
+    "name": "helper",
+    "detail": "(bag, ...)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 0
+      },
+      "end": {
+        "line": 4,
+        "character": 3
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 1,
+        "character": 15
+      },
+      "end": {
+        "line": 1,
+        "character": 21
+      }
+    },
+    "children": [
+      {
+        "name": "inner",
+        "detail": "()",
+        "kind": 12,
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 2
+          },
+          "end": {
+            "line": 2,
+            "character": 28
+          }
+        },
+        "selectionRange": {
+          "start": {
+            "line": 2,
+            "character": 17
+          },
+          "end": {
+            "line": 2,
+            "character": 22
+          }
+        }
+      },
+      {
+        "name": "deep",
+        "detail": "()",
+        "kind": 12,
+        "range": {
+          "start": {
+            "line": 3,
+            "character": 20
+          },
+          "end": {
+            "line": 3,
+            "character": 45
+          }
+        },
+        "selectionRange": {
+          "start": {
+            "line": 3,
+            "character": 35
+          },
+          "end": {
+            "line": 3,
+            "character": 39
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "run",
+    "detail": "(first)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 5,
+        "character": 6
+      },
+      "end": {
+        "line": 5,
+        "character": 39
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 5,
+        "character": 6
+      },
+      "end": {
+        "line": 5,
+        "character": 9
+      }
+    }
+  },
+  {
+    "name": "npc.on_option_chosen",
+    "detail": "entry on_option_chosen (ctx, option)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 6,
+        "character": 0
+      },
+      "end": {
+        "line": 9,
+        "character": 3
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 6,
+        "character": 13
+      },
+      "end": {
+        "line": 6,
+        "character": 29
+      }
+    }
+  },
+  {
+    "name": "npc:tick",
+    "detail": "(delta)",
+    "kind": 6,
+    "range": {
+      "start": {
+        "line": 10,
+        "character": 0
+      },
+      "end": {
+        "line": 10,
+        "character": 28
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 10,
+        "character": 13
+      },
+      "end": {
+        "line": 10,
+        "character": 17
+      }
+    }
+  }
+]

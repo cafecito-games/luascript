@@ -1,0 +1,15 @@
+[
+  {
+    "uri": "luascript-fixture:/symbol-references-quests-pelt",
+    "range": {
+      "start": {
+        "line": 7,
+        "character": 40
+      },
+      "end": {
+        "line": 7,
+        "character": 44
+      }
+    }
+  }
+]

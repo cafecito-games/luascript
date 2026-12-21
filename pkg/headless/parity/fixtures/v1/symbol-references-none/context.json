@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "conditions": {"kind": "npc", "level": 3},
+  "symbols": {
+    "items": [{"name": "pelt", "detail": "Wolf Pelt"}],
+    "quests": [{"name": "pelt"}],
+    "options": [{"name": "pelt"}],
+    "pages": [{"name": "pelt"}]
+  }
+}

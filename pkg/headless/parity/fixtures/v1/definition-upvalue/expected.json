@@ -1,0 +1,13 @@
+{
+  "uri": "luascript-fixture:/definition-upvalue",
+  "range": {
+    "start": {
+      "line": 0,
+      "character": 6
+    },
+    "end": {
+      "line": 0,
+      "character": 11
+    }
+  }
+}
