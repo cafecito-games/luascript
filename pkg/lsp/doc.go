@@ -10,19 +10,19 @@
 // encoded as they are: a response is byte for byte the JSON encoding of
 // what the matching SemanticView query returns for the same text, context
 // and negotiated options, and each published diagnostic is the encoding of
-// an analysis.Diagnostic. A host extends the answers of completion, hover,
-// code actions and diagnostics with the contributors it registers,
-// described below.
+// an analysis.Diagnostic. With LSP 3.18 content support, a definition can
+// also point to the generated API document described below.
+// Hosts can extend completion, hover, code actions and diagnostics by
+// registering contributors.
 //
 // # Offline by construction
 //
 // A session reads its input stream and writes its output stream. It opens
 // no file, starts no process, makes no connection and runs no Lua. A URI is
-// an opaque name the client chose for a document: it is compared for
-// equality and echoed back, never parsed or resolved, whatever its scheme.
-// The text of a document is whatever the client last sent for it. The
-// output stream carries protocol messages only; diagnostics about the
-// session itself go to [Options.Log].
+// an opaque name. Client draft URIs are compared for equality and echoed
+// back. The client owns their text. The luascript-api scheme is reserved
+// for the generated API document. The output stream carries protocol
+// messages only. Diagnostics about the session go to [Options.Log].
 //
 // # Lifecycle
 //
@@ -78,6 +78,19 @@
 // a push or a change for a document that is not open, and an open beyond
 // [Limits.MaxOpenDocuments]. The state the document had before stays in
 // effect, and no other document is touched.
+//
+// # Generated API definitions
+//
+// A client that announces workspace.textDocumentContent receives
+// workspace.textDocumentContent.schemes listing luascript-api. The
+// workspace/textDocumentContent request takes {uri} and returns {text} for
+// the generated Lua declarations of the server's sandbox and host profile.
+// The range of a virtual definition selects its name in that text. Definitions
+// in the draft take precedence. Draft text synchronization ignores URIs in
+// this scheme, and content requests require the active profile's generated
+// URI. A virtual location is omitted if the URI or complete JSON content
+// exceeds the configured limits. Requesting oversize content directly
+// fails with [CodeRequestFailed] and [LimitResultBytes].
 //
 // # Snapshots, diagnostics and stale work
 //

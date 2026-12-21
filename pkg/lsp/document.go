@@ -203,6 +203,9 @@ func (session *session) didOpen(params json.RawMessage) error {
 	if item.URI == nil || item.Version == nil || item.Text == nil {
 		return errors.New("textDocument needs uri, version and text")
 	}
+	if isAPIDocumentURI(*item.URI) {
+		return nil
+	}
 	if len(*item.URI) > session.limits.MaxURIBytes {
 		return fmt.Errorf("the URI is %d bytes, over the limit of %d bytes", len(*item.URI), session.limits.MaxURIBytes)
 	}
@@ -234,6 +237,9 @@ func (session *session) didChange(params json.RawMessage) error {
 	item := decoded.TextDocument
 	if item.URI == nil || item.Version == nil {
 		return errors.New("textDocument needs uri and version")
+	}
+	if isAPIDocumentURI(*item.URI) {
+		return nil
 	}
 	if len(decoded.ContentChanges) == 0 {
 		return fmt.Errorf("the change of %q carries no text", *item.URI)
@@ -277,6 +283,9 @@ func (session *session) didClose(params json.RawMessage) error {
 		return errors.New("textDocument needs a uri")
 	}
 	uri := *decoded.TextDocument.URI
+	if isAPIDocumentURI(uri) {
+		return nil
+	}
 	session.mutex.Lock()
 	closed, open := session.documents[uri]
 	if open {

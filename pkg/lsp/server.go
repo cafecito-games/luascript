@@ -192,6 +192,7 @@ type Server struct {
 	commit       string
 	profile      *analysis.ValidatedProfile
 	profileError error
+	apiDocument  virtualAPI
 	limits       Limits
 	// contributors are in registration order, which is the order they are
 	// called in and the order of what they add.
@@ -251,6 +252,8 @@ func newServer(options Options, features []feature) (*Server, error) {
 			return nil, fmt.Errorf("lsp: the default profile is invalid: %w", err)
 		}
 	}
+	server.apiDocument.profile = server.profile
+	server.apiDocument.limit = limits.MaxResultBytes
 	for _, feature := range features {
 		for method, prepare := range feature.requests {
 			if _, duplicate := server.routes[method]; duplicate {
