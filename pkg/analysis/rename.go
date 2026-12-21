@@ -41,14 +41,25 @@ type TextDocumentEdit struct {
 	Edits        []TextEdit                      `json:"edits"`
 }
 
-// WorkspaceEdit is the edit of a rename. It only ever touches the one
-// document the view was built from. Exactly one member is set, and the
-// value encodes as the protocol's WorkspaceEdit.
+// WorkspaceEdit contains edits for one document. Exactly one member is
+// set, and the value encodes as the protocol's WorkspaceEdit.
 type WorkspaceEdit struct {
-	// Changes maps the document's URI to its edits, in source order.
+	// Changes maps the document's URI to its edits.
 	Changes map[string][]TextEdit `json:"changes,omitempty"`
 	// DocumentChanges holds the same edits for one document version.
 	DocumentChanges []TextDocumentEdit `json:"documentChanges,omitempty"`
+}
+
+// NewWorkspaceEdit wraps edits in the caller's order for a single document.
+// A document version selects DocumentChanges, and nil selects Changes.
+func NewWorkspaceEdit(uri string, edits []TextEdit, documentVersion *int) *WorkspaceEdit {
+	if documentVersion != nil {
+		return &WorkspaceEdit{DocumentChanges: []TextDocumentEdit{{
+			TextDocument: VersionedTextDocumentIdentifier{URI: uri, Version: *documentVersion},
+			Edits:        edits,
+		}}}
+	}
+	return &WorkspaceEdit{Changes: map[string][]TextEdit{uri: edits}}
 }
 
 func rejectRename(format string, arguments ...any) error {
@@ -138,13 +149,7 @@ func (view *SemanticView) Rename(offset int, options RenameOptions) (*WorkspaceE
 	for index, found := range occurrences {
 		edits[index] = TextEdit{Range: view.rangeOf(found.span), NewText: options.NewName}
 	}
-	if options.DocumentVersion != nil {
-		return &WorkspaceEdit{DocumentChanges: []TextDocumentEdit{{
-			TextDocument: VersionedTextDocumentIdentifier{URI: options.URI, Version: *options.DocumentVersion},
-			Edits:        edits,
-		}}}, nil
-	}
-	return &WorkspaceEdit{Changes: map[string][]TextEdit{options.URI: edits}}, nil
+	return NewWorkspaceEdit(options.URI, edits, options.DocumentVersion), nil
 }
 
 // checkNewName accepts a name the scanner reads as exactly one identifier

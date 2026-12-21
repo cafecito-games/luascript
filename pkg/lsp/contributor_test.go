@@ -470,7 +470,9 @@ func TestInvalidContributedResultsFailTheRequest(t *testing.T) {
 	}
 	log := &lockedLog{}
 	session := start(t, newServer(t, lsp.Options{Profile: exampleProfile(t), Limits: immediate(), Contributors: []lsp.Contributor{marker("first", "local"), world}, Log: log}))
-	_, err := session.Initialize(nil)
+	_, err := session.Initialize(map[string]any{
+		"capabilities": map[string]any{"workspace": map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}}},
+	})
 	require.NoError(t, err)
 	source, position := cursor(t, wolfURI, "local npc = {}\nreturn n▮pc")
 	require.NoError(t, session.Open(wolfURI, 1, source))
@@ -511,6 +513,11 @@ func TestInvalidContributedResultsFailTheRequest(t *testing.T) {
 		})
 	}
 	require.NoError(t, session.End())
+	for _, message := range session.Received() {
+		if message.Error != nil {
+			assert.Empty(t, message.Result, "a failed request must not return partial results")
+		}
+	}
 	assert.Contains(t, log.text.String(), `contributor "world" failed to contribute completion: item 1 has no label`)
 	assert.Contains(t, log.text.String(), `contributor "world" failed to contribute code actions: action 1 has no title`)
 }

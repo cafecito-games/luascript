@@ -1,11 +1,13 @@
 package lsp_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,13 +43,11 @@ func startRequiringEntries(t testing.TB, contributors ...lsp.Contributor) *lspte
 }
 
 type sentAction struct {
-	Title       string            `json:"title"`
-	Kind        string            `json:"kind"`
-	Diagnostics []json.RawMessage `json:"diagnostics"`
-	IsPreferred bool              `json:"isPreferred"`
-	Edit        struct {
-		Changes map[string][]analysis.TextEdit `json:"changes"`
-	} `json:"edit"`
+	Title       string                 `json:"title"`
+	Kind        string                 `json:"kind"`
+	Diagnostics []json.RawMessage      `json:"diagnostics"`
+	IsPreferred bool                   `json:"isPreferred"`
+	Edit        analysis.WorkspaceEdit `json:"edit"`
 }
 
 // quickFixes asks for the actions of the published diagnostics over the
@@ -127,6 +127,119 @@ func TestQuickFixesResolveThePublishedFindings(t *testing.T) {
 			assert.Empty(t, republished.Diagnostics, "the finding is gone once the edit is applied")
 		})
 	}
+}
+
+func TestQuickFixWorkspaceEditFollowsTheSessionCapability(t *testing.T) {
+	server := newServer(t, exampleOptions(t))
+	legacy := start(t, server)
+	_, err := legacy.Initialize(snippetClient(exampleContextJSON(t)))
+	require.NoError(t, err)
+	versioned := start(t, server)
+	_, err = versioned.Initialize(versionedClient(t))
+	require.NoError(t, err)
+
+	source := optionHook("local wolf = '🐺' ctx.player.bag:take(items.pelte, 1)\nreturn pages.thanks")
+	fix := func(session *lsptest.Session) analysis.WorkspaceEdit {
+		require.NoError(t, session.Open(wolfURI, 7, source))
+		published, err := session.DiagnosticsAt(wolfURI, 7)
+		require.NoError(t, err)
+		require.Len(t, published.Diagnostics, 1)
+		actions := quickFixes(t, session, wolfURI, source, published.Diagnostics)
+		require.Len(t, actions, 1)
+		require.Equal(t, `Change "pelte" to "pelt"`, actions[0].Title)
+		return actions[0].Edit
+	}
+	legacyEdit := fix(legacy)
+	require.Nil(t, legacyEdit.DocumentChanges)
+	require.Len(t, legacyEdit.Changes, 1)
+	require.Len(t, legacyEdit.Changes[wolfURI], 1)
+
+	versionedEdit := fix(versioned)
+	require.Nil(t, versionedEdit.Changes)
+	require.Equal(t, []analysis.TextDocumentEdit{{
+		TextDocument: analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: 7},
+		Edits:        legacyEdit.Changes[wolfURI],
+	}}, versionedEdit.DocumentChanges)
+	want := strings.Replace(source, "items.pelte", "items.pelt", 1)
+	assert.Equal(t, want, applyChanges(t, source, legacyEdit.Changes[wolfURI]))
+	assert.Equal(t, want, applyChanges(t, source, versionedEdit.DocumentChanges[0].Edits))
+}
+
+func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
+	started := make(chan lsp.Document, 1)
+	release := make(chan struct{})
+	edits := []analysis.TextEdit{
+		{Range: analysis.Range{Start: analysis.Position{Character: 6}, End: analysis.Position{Character: 9}}, NewText: "hook"},
+		{Range: analysis.Range{Start: analysis.Position{Line: 1, Character: 7}, End: analysis.Position{Line: 1, Character: 10}}, NewText: "hook"},
+	}
+	options := exampleOptions(t)
+	options.Contributors = []lsp.Contributor{{
+		Name: "held",
+		CodeActions: func(ctx context.Context, request lsp.CodeActionRequest) ([]lsp.CodeAction, error) {
+			started <- request.Document
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []lsp.CodeAction{
+				{Title: "Edit both references", Edits: edits},
+				{Title: "Run", Command: &lsp.Command{Title: "Run", Command: "held.run"}},
+			}, nil
+		},
+	}}
+	session := start(t, newServer(t, options))
+	_, err := session.Initialize(versionedClient(t))
+	require.NoError(t, err)
+	require.NoError(t, session.Open(wolfURI, 7, clean))
+	pending, err := session.Request("textDocument/codeAction", codeActionParams(wolfURI, wholeLine(0), nil))
+	require.NoError(t, err)
+	select {
+	case document := <-started:
+		require.Equal(t, 7, document.Version)
+		require.Equal(t, clean, document.View.Syntax().Source())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the code action did not reach the contributor")
+	}
+	const newer = "local other = {}\nreturn other"
+	require.NoError(t, session.Change(wolfURI, 8, newer))
+	_, err = session.DiagnosticsAt(wolfURI, 8)
+	require.NoError(t, err)
+	close(release)
+
+	result, err := pending.Await()
+	require.NoError(t, err)
+	var actions []json.RawMessage
+	require.NoError(t, json.Unmarshal(result, &actions))
+	require.Len(t, actions, 2)
+	var wireEdit map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(mustField(t, actions[0], "edit"), &wireEdit))
+	require.Len(t, wireEdit, 1)
+	require.Contains(t, wireEdit, "documentChanges")
+	var action sentAction
+	require.NoError(t, json.Unmarshal(actions[0], &action))
+	require.Equal(t, "Edit both references", action.Title)
+	require.Nil(t, action.Edit.Changes)
+	require.Equal(t, []analysis.TextDocumentEdit{{
+		TextDocument: analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: 7},
+		Edits:        edits,
+	}}, action.Edit.DocumentChanges)
+	assert.JSONEq(t, `{"title":"Run","command":{"title":"Run","command":"held.run"}}`, string(actions[1]))
+
+	apply := func(version int, source string) (string, bool) {
+		edit := action.Edit.DocumentChanges[0]
+		current := analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: version}
+		if current != edit.TextDocument {
+			return source, false
+		}
+		return applyChanges(t, source, edit.Edits), true
+	}
+	text, applied := apply(7, clean)
+	require.True(t, applied)
+	assert.Equal(t, "local hook = {}\nreturn hook", text)
+	text, applied = apply(8, newer)
+	require.False(t, applied)
+	assert.Equal(t, newer, text)
 }
 
 func TestMissingEntryQuickFixDefinesTheHookOnce(t *testing.T) {

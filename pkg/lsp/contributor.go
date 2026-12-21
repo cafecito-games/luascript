@@ -200,7 +200,9 @@ const (
 )
 
 // CodeAction is one action offered for a range. It is sent as a protocol
-// CodeAction whose edit changes only the document it was asked about.
+// CodeAction whose edit changes only the requested document. For clients
+// that support versioned document changes, the server uses the version
+// from CodeActionRequest.Document.
 type CodeAction struct {
 	// Title is the text shown to the author.
 	Title string

@@ -936,8 +936,12 @@ A sent diagnostic is fixed only while the snapshot the request arrived at still
 reports it with the same range, code, and data. A diagnostic held from an older
 text version or another context is stale and gets no action, and the edit always
 comes from the current snapshot, never from the data the client sent. Each
-action lists the diagnostic it resolves and carries
-`edit.changes` for the requested URI alone. In Go,
+quick fix lists the diagnostic it resolves. Quick fixes and contributor edits
+target the requested URI. When the client announces
+`workspace.workspaceEdit.documentChanges`, the action carries a single
+`edit.documentChanges` entry with the text version captured by the request.
+This lets clients reject an edit after the text changes. Clients without
+that capability receive `edit.changes`. In Go,
 `view.CodeActions(analysis.CodeActionOptions{URI, Span, Diagnostics, Only})`
 returns the same actions.
 
@@ -983,8 +987,8 @@ set the profile does not declare, and a missing required flag are invalid input.
 
 `code-actions` prints the `CodeAction` array (`[]` when there is none) for a
 cursor at the offset: the [quick fixes](#quick-fixes) for the diagnostics the
-source has there now. Their edits name the document by `--uri`, which is only a
-name. Nothing is written: applying an edit is the caller's job.
+source has there now. Their `edit.changes` entries name the document by
+`--uri`. Applying an edit is the caller's job.
 
 The `format` queries print a `TextEdit` array in the one
 [fixed style](docs/formatting.md), `[]` when nothing changes or the source is
