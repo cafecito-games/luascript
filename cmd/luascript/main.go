@@ -39,6 +39,7 @@ type options struct {
 	reservedGlobal bool
 	strict         bool
 	profile        bool
+	profilePath    string
 	json           bool
 	luarc          bool
 	definitions    bool
@@ -52,10 +53,13 @@ type options struct {
 	outputPath     string
 }
 
-var knownCommands = []string{"run", "check", "compile", "test", "describe", "help"}
+var knownCommands = []string{"run", "check", "compile", "test", "describe", "lsp", "help"}
 
 func runCLI(arguments []string, input io.Reader, output, stderr io.Writer) int {
 	command, arguments, legacy := selectCommand(arguments)
+	if command == "lsp" {
+		return runLanguageServer(arguments, input, output, stderr)
+	}
 	report := newReport(command)
 	opts := options{limits: luascript.DefaultLimits()}
 	if legacy && len(arguments) > 0 {
@@ -181,6 +185,14 @@ func writeDescribeOutput(stderr io.Writer, name string, write func() error) int 
 func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Buffer) *flag.FlagSet {
 	flags := flag.NewFlagSet("luascript "+command, flag.ContinueOnError)
 	flags.SetOutput(flagOutput)
+	if command == "lsp" {
+		flags.StringVar(&opts.profilePath, "profile", "", "Read the host profile from a JSON file")
+		flags.Usage = func() {
+			fmt.Fprintln(flagOutput, usageText(command, legacy))
+			flags.PrintDefaults()
+		}
+		return flags
+	}
 	flags.BoolVar(&opts.json, "json", false, "Emit a structured JSON report")
 	if command == "describe" {
 		flags.BoolVar(&opts.luarc, "luarc", false, "Emit a Lua Language Server (.luarc.json) configuration")
@@ -232,7 +244,7 @@ func executeHelp(opts options, flags *flag.FlagSet, report *commandReport, outpu
 	}
 	target := flags.Arg(0)
 	switch target {
-	case "run", "check", "compile", "test", "describe", "help":
+	case "run", "check", "compile", "test", "describe", "lsp", "help":
 		report.Command = target
 		report.Help = renderCommandHelp(target, false)
 		return renderReport(*report, opts.json, 0, output, stderr)
@@ -254,7 +266,7 @@ func renderCommandHelp(command string, legacy bool) string {
 func selectCommand(arguments []string) (command string, remaining []string, legacy bool) {
 	if len(arguments) > 0 {
 		switch arguments[0] {
-		case "run", "check", "compile", "test", "describe", "help":
+		case "run", "check", "compile", "test", "describe", "lsp", "help":
 			return arguments[0], arguments[1:], false
 		}
 	}
@@ -330,12 +342,15 @@ func usageText(command string, legacy bool) string {
 	if legacy {
 		return "Usage: luascript [flags] <script.lua | ->\n" +
 			"       luascript [flags] -e <source>\n" +
-			"       luascript <run | check | compile | test | describe | help> --help"
+			"       luascript <run | check | compile | test | describe | lsp | help> --help"
 	}
 	switch command {
 	case "describe":
 		return "Usage: luascript describe [--json | --luarc | --definitions [--surface <surface.json | ->] |\n" +
 			"                           --profile-schema | --context-schema | --default-profile]"
+	case "lsp":
+		return "Usage: luascript lsp [--profile <profile.json>]\n" +
+			"Serve the Language Server Protocol over stdin and stdout."
 	case "help":
 		return "Usage: luascript help [command] [--json]"
 	case "compile":

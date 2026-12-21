@@ -1,0 +1,144 @@
+// Package lsp serves the LuaScript analysis over the Language Server
+// Protocol 3.17. A [Server] is configured once, for one host profile, and
+// every [Server.Serve] call runs an independent session over two streams:
+//
+//	server, err := lsp.NewServer(lsp.Options{Profile: profile, Version: version, Commit: commit})
+//	err = server.Serve(ctx, os.Stdin, os.Stdout)
+//
+// The stock binary runs this as "luascript lsp" and a host binary runs it
+// with its own profile. Both answer with the values of package analysis,
+// encoded as they are: a completion, hover or signature help response is
+// byte for byte the JSON encoding of what the matching SemanticView query
+// returns for the same text, context and negotiated options, and each
+// published diagnostic is the encoding of an analysis.Diagnostic.
+//
+// # Offline by construction
+//
+// A session reads its input stream and writes its output stream. It opens
+// no file, starts no process, makes no connection and runs no Lua. A URI is
+// an opaque name the client chose for a document: it is compared for
+// equality and echoed back, never parsed or resolved, whatever its scheme.
+// The text of a document is whatever the client last sent for it. The
+// output stream carries protocol messages only; diagnostics about the
+// session itself go to [Options.Log].
+//
+// # Lifecycle
+//
+// The session follows the protocol: initialize, then requests and
+// notifications, then shutdown and exit. A request before initialize is
+// answered with [CodeServerNotInitialized] and a notification is dropped.
+//
+// The initialize result reports serverInfo.name and serverInfo.version, and
+// in capabilities.experimental.luascript an [ExperimentalCapabilities]: the
+// build's commit and the profile and context schema versions the server
+// reads. It advertises UTF-16 positions, full text synchronization,
+// completion, hover and signature help.
+//
+// A profile is fixed for the server. When the host could not obtain one it
+// passes [Options.ProfileError] instead, and initialize fails with
+// [CodeInvalidParams] and a [ContractErrorData] naming the path and reason
+// and the supported versions. The same happens for an invalid
+// initializationOptions.defaultContext. A session that failed to initialize
+// stays uninitialized and never falls back to a broader profile.
+//
+// A session ends when the client sends exit, when the input ends, when the
+// input can no longer be framed, when a write fails and when the context
+// ends. In the first three cases it first finishes the work it had
+// accepted, so a complete transcript piped through a session gets a
+// complete reply.
+//
+// # Documents and contexts
+//
+// The client owns the text. didOpen, didChange and didClose are handled in
+// the order received. A change must carry the whole text and a version
+// newer than the one held, or it is rejected. Each open document has a
+// document context: the initializationOptions.defaultContext, or the empty
+// context without one. The notification [MethodSetDocumentContext] with
+// params {uri, context} replaces the whole context of one open document. A
+// push identical to the context in effect is ignored. Closing a document
+// drops its context.
+//
+// A notification has no response, so one the server does not apply is
+// reported through a window/showMessage error of bounded length, and
+// logged. That covers a stale version, a ranged change, an invalid context,
+// a push or a change for a document that is not open, and an open beyond
+// [Limits.MaxOpenDocuments]. The state the document had before stays in
+// effect, and no other document is touched.
+//
+// # Snapshots, diagnostics and stale work
+//
+// Every accepted change of text or context gives a document a new immutable
+// snapshot, identified by URI, open generation, text version and context
+// revision. A snapshot is analyzed at most once, and its queries and its
+// diagnostic pass share that analysis.
+//
+// Diagnostics are pushed as complete, versioned replacements. A pass runs
+// [Limits.DiagnosticDelay] after the first change it covers and takes the
+// newest snapshot at that moment, so a burst of edits is diagnosed once and
+// a document that never stops changing is still diagnosed. A pass is published
+// only while its snapshot is still the document's current one, so a pass
+// that finishes after an edit, a context replacement, a close or a reopen
+// is discarded, and publications for a document never go back in time.
+// Closing a document publishes an empty set for it. Related locations are
+// added as relatedInformation for a client that announced support, and
+// left out otherwise.
+//
+// A request is answered from the snapshot its document had when the request
+// arrived, whenever a worker gets to it, so the payload of a response does
+// not depend on scheduling.
+//
+// # Bounds
+//
+// Input handling never waits for analysis. One goroutine reads and applies
+// messages; [Limits.MaxWorkers] workers answer requests and one more
+// computes diagnostics. Every queue and result is bounded by [Limits]:
+//
+//	Limit               Default   Beyond it
+//	MaxMessageBytes     4 MiB     the message is skipped and refused under a null id
+//	MaxNestingDepth     64        the message is refused
+//	MaxURIBytes         4096      the didOpen is rejected
+//	MaxOpenDocuments    256       the didOpen is rejected
+//	MaxOpenBytes        8 MiB     the text is not retained: source-limit
+//	MaxSourceBytes      16 KiB    the text is not retained: source-limit
+//	MaxSyntaxDepth      400       analysis-limit warning
+//	Semantic            analysis  analysis-limit warning
+//	MaxWorkers          4         requests wait in the queue
+//	MaxQueuedRequests   64        the request fails with CodeRequestFailed
+//	MaxCompletionItems  1000      the list is cut and isIncomplete is set
+//	MaxDiagnostics      1000      the set is cut with an analysis-limit warning
+//	MaxResultBytes      4 MiB     as above; other results fail with CodeRequestFailed
+//
+// A frame header is at most 8 lines of 256 bytes, a window/showMessage text
+// at most 1024 bytes, and at most 64 messages wait to be written, after
+// which the session slows down to the pace of its reader. Text is never
+// truncated: a document over the active source limit keeps no text, gets
+// exactly one source-limit diagnostic and answers null to queries until a
+// change brings it back under the limit.
+//
+// # Cancellation and failures
+//
+// $/cancelRequest answers a request that is still waiting or running with
+// [CodeRequestCancelled], at once, and gives a waiting request's place in
+// the queue back. Every request gets exactly one response. A panic in a
+// request handler fails that request with [CodeInternalError], and a panic
+// in a diagnostic pass publishes nothing for that pass; the session goes
+// on. A message that is not valid JSON-RPC is answered as the specification
+// defines, and input that cannot be framed ends the session with an error
+// wrapping [ErrMalformedFrame].
+//
+// # Protocol notes
+//
+// A position is a zero-based line and a count of UTF-16 code units. A
+// character past the end of its line means the end of the line, as the
+// protocol defines; a line that does not exist and a character inside a
+// surrogate pair are rejected with [CodeInvalidParams].
+//
+// Signature help reports the parameter count as activeParameter when the
+// cursor is past the declared parameters, which is what the analysis
+// returns. LSP 3.17 cannot express "no active parameter", so a client that
+// follows its default would highlight the first one. A client that
+// announces signatureInformation.noActiveParameterSupport, defined by the
+// next protocol version, gets a null activeParameter instead.
+//
+// Package lsptest drives a server from a test.
+package lsp

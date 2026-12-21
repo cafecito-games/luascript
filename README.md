@@ -401,6 +401,7 @@ luascript describe --definitions --surface surface.json > workspace.meta.lua
 luascript describe --profile-schema > profile.v1.schema.json
 luascript describe --context-schema > document-context.v1.schema.json
 luascript describe --default-profile
+luascript lsp --profile profile.json
 luascript -version
 ```
 
@@ -421,7 +422,8 @@ functions, enums, and handles in one workspace file; mutually exclusive with
 values. `--profile-schema` and `--context-schema` print the JSON Schemas for
 version 1 [host profiles and document contexts](#host-profiles-and-document-contexts),
 and `--default-profile` prints the profile analysis uses when a host supplies
-none. The six `describe` output modes are mutually exclusive.
+none. The six `describe` output modes are mutually exclusive. `lsp` runs the
+[language server](#language-server) over stdin and stdout.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
 Quote inline source with the shell's usual quoting rules.
@@ -443,6 +445,7 @@ Quote inline source with the shell's usual quoting rules.
 | `--profile-schema` | `describe` | Emit the JSON Schema for version 1 host profiles |
 | `--context-schema` | `describe` | Emit the JSON Schema for version 1 document contexts |
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
+| `--profile <file>` | `lsp` | Host profile JSON for the session. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -710,6 +713,86 @@ help, err := view.SignatureHelp(offset, analysis.SignatureHelpOptions{LabelOffse
 entry text on their own, and `view.MissingEntries()` lists the entries a script
 can still define.
 
+## Language server
+
+`pkg/lsp` serves those queries and the diagnostics over LSP 3.17 on two
+streams. The stock binary runs it on stdin and stdout, and a host binary runs
+the same server with its own profile.
+
+```sh
+luascript lsp                          # the live sandbox, no host declarations
+luascript lsp --profile profile.json   # a host profile read once, before serving
+```
+
+```go
+server, err := lsp.NewServer(lsp.Options{Profile: profile, Version: version, Commit: commit})
+err = server.Serve(ctx, os.Stdin, os.Stdout)
+```
+
+The server is offline by construction. It reads its input stream and the one
+profile file it is told to read, and writes protocol messages to its output
+stream. It never resolves a URI to disk, discovers configuration, writes a
+file, starts a process, opens a connection, or runs Lua. A URI is an opaque
+name, so `uzirworld-script:/wolf-hunt` works like any `file:` URI, and the text
+of a document is whatever the client last sent. Logs go to stderr.
+
+- **Identity.** The initialize result carries `serverInfo.name` and
+  `serverInfo.version`, and `capabilities.experimental.luascript` holds the
+  build `commit` with the `profileVersions` and `contextVersions` it reads. The
+  version and commit are the ones `luascript describe --json` reports.
+- **Profile.** `--profile` names a file. A dash is refused, because stdin
+  carries the protocol. A profile that cannot be read or does not validate fails
+  the `initialize` request with `InvalidParams` and
+  `{document, path, reason, profileVersions, contextVersions}` as data. The
+  server never falls back to a broader profile.
+- **Context.** `initializationOptions.defaultContext` is the context of every
+  document until the client sends the `luascript/setDocumentContext`
+  notification with `{uri, context}` for it, which replaces the whole context
+  of that open document and republishes its diagnostics at the same text
+  version. An identical push is ignored. An invalid push keeps the last valid
+  context and is reported with a `window/showMessage` error. Closing a document
+  drops its context.
+- **Text.** The server advertises full synchronization and UTF-16 positions. A
+  change must carry the whole text and a newer version. A character past the end
+  of a line means the end of that line.
+- **Diagnostics** are pushed as complete, versioned replacements 30 ms after a
+  change, from the newest text at that moment, and cleared on close. A burst of
+  edits is diagnosed once. A pass that finishes
+  after an edit, a context replacement, a close, or a reopen is discarded.
+- **Requests** are answered from the text and context their document had when
+  the request arrived. `$/cancelRequest` answers a waiting or running request
+  with `RequestCancelled`. Each request gets exactly one response.
+
+Every queue and result is bounded, and nothing is truncated silently. The
+defaults are `lsp.DefaultLimits()`, and a Go host changes them through
+`lsp.Options.Limits`.
+
+| Limit | Default | Beyond it |
+|---|---|---|
+| `MaxMessageBytes` | 4 MiB | The message is skipped and refused with `InvalidRequest` under a null id |
+| `MaxNestingDepth` | 64 | The message is refused with `InvalidRequest` |
+| `MaxURIBytes` | 4096 | The `didOpen` is rejected |
+| `MaxOpenDocuments` | 256 | The `didOpen` is rejected |
+| `MaxOpenBytes` | 8 MiB | The text is not retained and gets one `source-limit` diagnostic |
+| `MaxSourceBytes` | 16 KiB, lowered by the profile | The text is not retained and gets one `source-limit` diagnostic. Queries answer `null`. |
+| `MaxSyntaxDepth`, `Semantic` | The `pkg/analysis` defaults | An `analysis-limit` warning next to what was still proved |
+| `MaxWorkers` | 4, plus one for diagnostics | Requests wait in the queue |
+| `MaxQueuedRequests` | 64 | The request fails at once with `RequestFailed` |
+| `MaxCompletionItems` | 1000 | The list is cut and `isIncomplete` is set |
+| `MaxDiagnostics` | 1000 | The set is cut and gains an `analysis-limit` warning |
+| `MaxResultBytes` | 4 MiB | Completion lists and diagnostic sets are cut as above. Any other result fails with `RequestFailed`. |
+
+A rejected notification has no response, so the server reports it with a
+`window/showMessage` error of at most 1024 bytes and leaves the document as it
+was. Input that cannot be framed ends the session with exit status 1. So does
+`exit` without `shutdown`. The end of input is a clean stop: the server first
+answers every request and publishes every diagnostic pass it had accepted, so a
+complete transcript piped into `luascript lsp` gets a complete reply.
+
+`pkg/lsp/lsptest` drives a server from a test: a `Client` over any pair of
+streams, `Start` for an in-memory session, and `Transcript` with `ReadMessages`
+for one-shot runs of a binary.
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
@@ -791,6 +874,7 @@ conformance/        The official Lua 5.5.0 test suite and what it establishes
 examples/frameloop/ 100-mob tick with per-frame budgets and resumption
 pkg/luascript/      Public embedding API (Compile, Chunk, VM, Limits, Value, HostFunc)
 pkg/analysis/       Host profiles, document contexts, the sandbox catalog, syntax snapshots, and the semantic view for editor tooling
+pkg/lsp/            Language server over streams, and its test client in lsptest
 internal/compiler/  Lua 5.5 lexer, parser, AST, IR, optimizer, and bytecode compiler
 internal/runtime/   Deterministic, quota-enforced Lua 5.5 VM runtime
 internal/stdlib/    Frozen pure standard library subsets (base, coroutine, math, table, string, utf8)
