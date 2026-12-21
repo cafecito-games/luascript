@@ -251,26 +251,76 @@ func TestSymbolReferencesFollowTheDocumentContext(t *testing.T) {
 }
 
 func TestReferencesAndHighlightsOfASymbolAtTheCursor(t *testing.T) {
-	marked := strings.Replace(labels, "take(items.pelt", "take(items.pe▮lt", 1)
-	view, offset := analyzeSource(t, exampleContext(t), marked)
-	references, err := view.References(offset, ReferenceOptions{URI: scriptURI})
-	require.NoError(t, err)
+	const source = `return items.pelt, items["pelt"],items.pelt`
+	view, _ := analyzeSource(t, exampleContext(t), source)
 	expected, err := view.SymbolReferences(scriptURI, "items", "pelt")
 	require.NoError(t, err)
-	assert.Equal(t, expected, references)
+	assert.Equal(t, []string{"0:13-17 pelt", "0:26-30 pelt", "0:39-43 pelt"}, locationTexts(t, view, expected))
+
+	for _, offset := range []int{13, 15, 17, 26, 29, 30} {
+		assertSymbolNavigation(t, view, offset, expected)
+		// The client owns the declaration of a symbol.
+		location, err := view.Definition(offset, scriptURI)
+		require.NoError(t, err)
+		assert.Nil(t, location)
+	}
+
+	for _, offset := range []int{24, 25, 31, 32} {
+		assertSymbolNavigation(t, view, offset, []Location{})
+	}
+}
+
+func TestReferencesAndHighlightsFollowQuotedSymbolAliasesAndUndeclaredLabels(t *testing.T) {
+	const source = "local stock = items\r\nreturn \"𝄞\", stock['unknown'], items.unknown, quests['unknown']"
+	view, _ := analyzeSource(t, exampleContext(t), source)
+	for _, set := range []struct {
+		name     string
+		keys     []string
+		expected []string
+	}{
+		{"items", []string{"stock['unknown", "items.unknown"}, []string{"1:20-27 unknown", "1:37-44 unknown"}},
+		{"quests", []string{"quests['unknown"}, []string{"1:54-61 unknown"}},
+	} {
+		expected, err := view.SymbolReferences(scriptURI, set.name, "unknown")
+		require.NoError(t, err)
+		assert.Equal(t, set.expected, locationTexts(t, view, expected))
+		for _, key := range set.keys {
+			offset := strings.Index(source, key) + len(key) - len("unknown")
+			assertSymbolNavigation(t, view, offset, expected)
+			assertSymbolNavigation(t, view, offset+len("unknown"), expected)
+		}
+	}
+}
+
+func TestReferencesAndHighlightsIgnoreUnprovenQuotedKeys(t *testing.T) {
+	for _, marked := range []string{
+		`return items.pelt, "pe▮lt"`,
+		`return items.pelt -- items["pe▮lt"]`,
+		`local items = {pelt = 1}; return items["pe▮lt"]`,
+		`return items.pelt, items["pe▮" .. "lt"]`,
+		`return items.pelt, items["pe▮\x6ct"]`,
+		`return items.pelt, items[ [[pe▮lt]] ]`,
+	} {
+		t.Run(marked, func(t *testing.T) {
+			view, offset := analyzeSource(t, exampleContext(t), marked)
+			assertSymbolNavigation(t, view, offset, []Location{})
+		})
+	}
+}
+
+func assertSymbolNavigation(t *testing.T, view *SemanticView, offset int, expected []Location) {
+	t.Helper()
+	references, err := view.References(offset, ReferenceOptions{URI: scriptURI})
+	require.NoError(t, err)
+	assert.Equal(t, expected, references, "offset %d", offset)
 
 	highlights, err := view.DocumentHighlights(offset)
 	require.NoError(t, err)
-	require.Len(t, highlights, 3)
+	require.Len(t, highlights, len(expected), "offset %d", offset)
 	for index, highlight := range highlights {
 		assert.Equal(t, HighlightRead, highlight.Kind)
 		assert.Equal(t, expected[index].Range, highlight.Range)
 	}
-
-	// The client owns the declaration of a symbol.
-	location, err := view.Definition(offset, scriptURI)
-	require.NoError(t, err)
-	assert.Nil(t, location)
 }
 
 func TestNavigationRejectsOffsetsNoCursorCanBeAt(t *testing.T) {
