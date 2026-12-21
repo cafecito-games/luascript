@@ -46,8 +46,12 @@ type initializeParams struct {
 type clientCapabilities struct {
 	TextDocument struct {
 		Rename struct {
-			PrepareSupport bool `json:"prepareSupport"`
+			PrepareSupport          bool `json:"prepareSupport"`
+			HonorsChangeAnnotations bool `json:"honorsChangeAnnotations"`
 		} `json:"rename"`
+		CodeAction struct {
+			HonorsChangeAnnotations bool `json:"honorsChangeAnnotations"`
+		} `json:"codeAction"`
 		Completion struct {
 			CompletionItem struct {
 				SnippetSupport      bool                  `json:"snippetSupport"`
@@ -82,8 +86,11 @@ type clientCapabilities struct {
 			RefreshSupport bool `json:"refreshSupport"`
 		} `json:"inlayHint"`
 		WorkspaceEdit struct {
-			DocumentChanges    bool `json:"documentChanges"`
-			SnippetEditSupport bool `json:"snippetEditSupport"`
+			DocumentChanges         bool `json:"documentChanges"`
+			SnippetEditSupport      bool `json:"snippetEditSupport"`
+			ChangeAnnotationSupport *struct {
+				GroupsOnLabel bool `json:"groupsOnLabel"`
+			} `json:"changeAnnotationSupport"`
 		} `json:"workspaceEdit"`
 		TextDocumentContent *struct{} `json:"textDocumentContent"`
 	} `json:"workspace"`
@@ -108,6 +115,9 @@ type clientSettings struct {
 	hierarchicalSymbols bool
 	// prepareRename reports that the client can check targets before rename.
 	prepareRename bool
+	// Change annotations are negotiated separately for each edit-producing feature.
+	annotateRename     bool
+	annotateCodeAction bool
 	// versionedEdits reports that the client applies the documentChanges of
 	// a workspace edit, which name the document version they were computed
 	// from.
@@ -120,6 +130,8 @@ type clientSettings struct {
 
 func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
 	document := capabilities.TextDocument
+	workspaceEdit := capabilities.Workspace.WorkspaceEdit
+	annotatedEdits := workspaceEdit.DocumentChanges && workspaceEdit.ChangeAnnotationSupport != nil
 	return clientSettings{
 		completion: analysis.CompletionOptions{
 			SnippetSupport:      document.Completion.CompletionItem.SnippetSupport,
@@ -137,6 +149,8 @@ func (session *session) negotiate(capabilities clientCapabilities) clientSetting
 
 		hierarchicalSymbols: document.DocumentSymbol.HierarchicalDocumentSymbolSupport,
 		prepareRename:       document.Rename.PrepareSupport,
+		annotateRename:      annotatedEdits && document.Rename.HonorsChangeAnnotations,
+		annotateCodeAction:  annotatedEdits && document.CodeAction.HonorsChangeAnnotations,
 		versionedEdits:      capabilities.Workspace.WorkspaceEdit.DocumentChanges,
 		snippetEdits:        capabilities.Workspace.WorkspaceEdit.SnippetEditSupport,
 		textDocumentContent: capabilities.Workspace.TextDocumentContent != nil,

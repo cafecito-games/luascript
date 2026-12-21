@@ -233,6 +233,11 @@ func renameFeature() feature {
 						// client chose.
 						return nil, &ResponseError{Code: CodeRequestFailed, Message: boundText(err.Error(), maxShowMessageBytes)}
 					}
+					if err == nil && query.client.annotateRename {
+						return annotateWorkspaceEdit(edit, protocolChangeAnnotation{
+							Label: "Rename local", Description: "Rename the declaration and all references to this local.",
+						}), nil
+					}
 					return edit, err
 				}), nil
 			}),

@@ -197,13 +197,16 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			return []lsp.CodeAction{
-				{Title: "Edit both references", Edits: edits},
+				{
+					Title: `Define entry "on_option_chosen"`, Kind: lsp.CodeActionQuickFix, Edits: edits,
+					Diagnostics: []analysis.Diagnostic{{Code: analysis.CodeMissingEntry, Data: analysis.MissingEntryData{Entry: "on_option_chosen"}}},
+				},
 				{Title: "Run", Command: &lsp.Command{Title: "Run", Command: "held.run"}},
 			}, nil
 		},
 	}}
 	session := start(t, newServer(t, options))
-	_, err := session.Initialize(workspaceEditClient(t, true, true, true))
+	_, err := session.Initialize(editPreviewClient(t, true, true, true, true, true))
 	require.NoError(t, err)
 	require.NoError(t, session.Open(wolfURI, 7, clean))
 	pending, err := session.Request("textDocument/codeAction", codeActionParams(wolfURI, wholeLine(0), nil))
@@ -232,7 +235,7 @@ func TestDelayedContributorEditsKeepTheCapturedVersion(t *testing.T) {
 	require.Contains(t, wireEdit, "documentChanges")
 	var action sentAction
 	require.NoError(t, json.Unmarshal(actions[0], &action))
-	require.Equal(t, "Edit both references", action.Title)
+	require.Equal(t, `Define entry "on_option_chosen"`, action.Title)
 	require.Nil(t, action.Edit.Changes)
 	require.Equal(t, []analysis.TextDocumentEdit{{
 		TextDocument: analysis.VersionedTextDocumentIdentifier{URI: wolfURI, Version: 7},
