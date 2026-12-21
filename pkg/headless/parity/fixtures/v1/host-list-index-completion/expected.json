@@ -1,0 +1,32 @@
+{
+  "isIncomplete": false,
+  "items": [
+    {
+      "label": "ref",
+      "labelDetails": {
+        "description": "string"
+      },
+      "kind": 5,
+      "detail": "Target.ref: string",
+      "documentation": {
+        "kind": "markdown",
+        "value": "The target's reference."
+      },
+      "sortText": "00000",
+      "insertTextFormat": 1,
+      "textEdit": {
+        "range": {
+          "start": {
+            "line": 4,
+            "character": 25
+          },
+          "end": {
+            "line": 4,
+            "character": 25
+          }
+        },
+        "newText": "ref"
+      }
+    }
+  ]
+}

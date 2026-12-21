@@ -1076,7 +1076,8 @@ func unaryValue(operator string, operand Value) Value {
 			return primitiveValue(TypeInteger)
 		}
 	case "#":
-		if name == TypeString || operand.kind == ValueTable {
+		if name == TypeString || operand.kind == ValueTable ||
+			(operand.kind == ValueTyped && operand.declared.Kind() == TypeKindList) {
 			return primitiveValue(TypeInteger)
 		}
 	}
@@ -1182,6 +1183,12 @@ func (state *inference) memberAccess(node *Node) Value {
 		if node.kind == NodeMemberExpression {
 			state.accesses[node] = memberRecord{receiver: receiver}
 		} else {
+			if receiver.kind == valueUnset {
+				return unsetValue
+			}
+			if receiver.kind == ValueTyped {
+				return state.listIndex(receiver.declared, state.childValue(node, RoleKey))
+			}
 			// A computed key can read any field, so whatever the table
 			// holds is used where the analysis cannot follow.
 			state.escape(receiver)
@@ -1196,6 +1203,31 @@ func (state *inference) memberAccess(node *Node) Value {
 	record.nameNode = nameNode
 	state.accesses[node] = record
 	return value
+}
+
+func (state *inference) listIndex(list Type, index Value) Value {
+	for list.Optional != nil {
+		list = *list.Optional
+	}
+	if list.Kind() != TypeKindList {
+		return unknownValue
+	}
+	if index.kind == valueUnset {
+		return unsetValue
+	}
+	if primitiveName(index) != TypeInteger {
+		return unknownValue
+	}
+	// Even a positive integer may be out of bounds. Keep the element
+	// type for member queries without assuming any index is populated.
+	element := *list.List
+	for element.Optional != nil {
+		element = *element.Optional
+	}
+	if element.Name == TypeNil {
+		return nilValue
+	}
+	return state.typedRoot(OptionalType(element))
 }
 
 func (state *inference) typedRoot(declared Type) Value {

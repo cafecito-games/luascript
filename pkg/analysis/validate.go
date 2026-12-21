@@ -421,6 +421,8 @@ func (validation *validator) typeExpression(expression Type, path string, depth 
 		return validation.setReference(expression.Symbol, memberPath(path, "symbol"))
 	case TypeKindOptional:
 		return validation.typeExpression(*expression.Optional, memberPath(path, "optional"), depth+1)
+	case TypeKindList:
+		return validation.typeExpression(*expression.List, memberPath(path, "list"), depth+1)
 	case TypeKindUnion:
 		unionPath := memberPath(path, "union")
 		if len(expression.Union) < 2 {

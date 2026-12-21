@@ -210,7 +210,7 @@
     "schema_rejects": true
   },
   "type-with-unknown-form.json": {
-    "path": "$.globals.value.type.list",
+    "path": "$.globals.value.type.sequence",
     "reason": "unknown type form",
     "schema_rejects": true
   },

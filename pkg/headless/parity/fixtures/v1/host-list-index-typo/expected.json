@@ -1,0 +1,23 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 6,
+        "character": 30
+      },
+      "end": {
+        "line": 6,
+        "character": 34
+      }
+    },
+    "severity": 1,
+    "code": "unknown-member",
+    "source": "luascript",
+    "message": "\"reff\" is not a member of Target; did you mean \"ref\"?",
+    "data": {
+      "name": "reff",
+      "receiver": "Target",
+      "suggestion": "ref"
+    }
+  }
+]

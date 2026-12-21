@@ -589,6 +589,12 @@ func documentValueAssignability(isTable bool, expected Type) verdict {
 			return verdictMismatch
 		}
 		return verdictUnknown
+	case TypeKindList:
+		if isTable {
+			// Its positional elements and sequence shape are unknown.
+			return verdictUnknown
+		}
+		return verdictMismatch
 	case TypeKindSet, TypeKindSymbol:
 		return verdictMismatch
 	}
@@ -675,6 +681,8 @@ func typeAssignability(actual, expected Type) verdict {
 		return verdictMismatch
 	case TypeKindFunction:
 		return verdictCompatible
+	case TypeKindList:
+		return typeAssignability(*actual.List, *expected.List)
 	}
 	return verdictUnknown
 }

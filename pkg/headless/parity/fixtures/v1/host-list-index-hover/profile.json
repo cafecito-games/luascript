@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "types": {
+    "Context": {
+      "fields": {
+        "visible": {
+          "type": {
+            "function": {
+              "returns": [
+                {
+                  "list": "Target"
+                }
+              ]
+            }
+          }
+        },
+        "distance": {
+          "type": {
+            "function": {
+              "params": [
+                {
+                  "name": "ref",
+                  "type": "string"
+                }
+              ],
+              "returns": [
+                "number"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "Target": {
+      "fields": {
+        "ref": {
+          "type": "string",
+          "documentation": "The target's reference."
+        }
+      }
+    }
+  },
+  "chunk": {
+    "returns": "module",
+    "entries": {
+      "scan": {
+        "params": [
+          {
+            "name": "ctx",
+            "type": "Context"
+          },
+          {
+            "name": "index",
+            "type": "integer"
+          }
+        ],
+        "returns": [
+          "number"
+        ]
+      }
+    }
+  }
+}
