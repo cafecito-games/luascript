@@ -146,18 +146,9 @@ func load(fileSystem fs.FS, directory string) (*Case, error) {
 	if err != nil {
 		return nil, err
 	}
-	var decoded struct {
-		SchemaVersion *int    `json:"schema_version"`
-		Query         *string `json:"query"`
-		Expected      *string `json:"expected"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(description))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&decoded); err != nil {
+	decoded, err := decodeCase(description)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", caseFile, err)
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: content follows the case", caseFile)
 	}
 	switch {
 	case decoded.SchemaVersion == nil || decoded.Query == nil || decoded.Expected == nil:
@@ -220,6 +211,52 @@ func load(fileSystem fs.FS, directory string) (*Case, error) {
 	return loaded, nil
 }
 
+// caseDescription is the content of case.json. A nil member was absent.
+type caseDescription struct {
+	SchemaVersion *int
+	Query         *string
+	Expected      *string
+}
+
+// decodeCase reads case.json member by member, so that a member named twice
+// is rejected instead of the later one silently winning.
+func decodeCase(data []byte) (caseDescription, error) {
+	var decoded caseDescription
+	members := map[string]any{"schema_version": &decoded.SchemaVersion, "query": &decoded.Query, "expected": &decoded.Expected}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if opening, err := decoder.Token(); err != nil {
+		return decoded, err
+	} else if opening != json.Delim('{') {
+		return decoded, errors.New("the case must be a JSON object")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return decoded, err
+		}
+		name, _ := token.(string)
+		target, known := members[name]
+		switch {
+		case !known:
+			return decoded, fmt.Errorf("unknown member %q", name)
+		case seen[name]:
+			return decoded, fmt.Errorf("member %q is given twice", name)
+		}
+		seen[name] = true
+		if err := decoder.Decode(target); err != nil {
+			return decoded, fmt.Errorf("member %q: %w", name, err)
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return decoded, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return decoded, errors.New("content follows the case")
+	}
+	return decoded, nil
+}
+
 // ValidatedContext validates the fixture's context against its profile.
 func (fixture *Case) ValidatedContext() (*analysis.ValidatedContext, error) {
 	profile, err := analysis.LoadProfile(fixture.Profile)
@@ -234,15 +271,62 @@ func (fixture *Case) ValidatedContext() (*analysis.ValidatedContext, error) {
 }
 
 // decodeValue decodes exactly one JSON value, keeping numbers as written.
+// An object that names a member twice is rejected, because which of the two
+// a reader keeps is not something a comparison may depend on.
 func decodeValue(data []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	value, err := decodeNext(decoder, maxValueDepth)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("content follows the JSON value")
 	}
 	return value, nil
+}
+
+// maxValueDepth bounds how deep a compared value nests, which bounds the
+// recursion that decodes it.
+const maxValueDepth = 512
+
+func decodeNext(decoder *json.Decoder, depth int) (any, error) {
+	if depth == 0 {
+		return nil, fmt.Errorf("the value nests deeper than %d levels", maxValueDepth)
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch token {
+	case json.Delim('['):
+		elements := []any{}
+		for decoder.More() {
+			element, err := decodeNext(decoder, depth-1)
+			if err != nil {
+				return nil, err
+			}
+			elements = append(elements, element)
+		}
+		_, err := decoder.Token()
+		return elements, err
+	case json.Delim('{'):
+		members := map[string]any{}
+		for decoder.More() {
+			name, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, _ := name.(string)
+			if _, duplicate := members[key]; duplicate {
+				return nil, fmt.Errorf("member %q is given twice", key)
+			}
+			if members[key], err = decodeNext(decoder, depth-1); err != nil {
+				return nil, err
+			}
+		}
+		_, err := decoder.Token()
+		return members, err
+	}
+	return token, nil
 }

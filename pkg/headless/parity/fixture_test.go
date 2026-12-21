@@ -69,7 +69,12 @@ func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 		{"no source", func(files fstest.MapFS) { delete(files, "case/source.lua") }, "source.lua"},
 		{"no expected result", func(files fstest.MapFS) { delete(files, "case/expected.json") }, "expected.json"},
 		{"case that is not JSON", replace("case/case.json", `{"schema_version":1`), "case.json"},
-		{"case with an unknown member", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":"expected.json","offset":3}`), `unknown field "offset"`},
+		{"case with an unknown member", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":"expected.json","offset":3}`), `unknown member "offset"`},
+		{"case with conflicting versions", replace("case/case.json", `{"schema_version":2,"schema_version":1,"query":"hover","expected":"expected.json"}`), `member "schema_version" is given twice`},
+		{"case with two queries", replace("case/case.json", `{"schema_version":1,"query":"complete","query":"hover","expected":"expected.json"}`), `member "query" is given twice`},
+		{"case that is an array", replace("case/case.json", `[1]`), "the case must be a JSON object"},
+		{"case with a null version", replace("case/case.json", `{"schema_version":null,"query":"hover","expected":"expected.json"}`), "are all required"},
+		{"case with a text version", replace("case/case.json", `{"schema_version":"1","query":"hover","expected":"expected.json"}`), `member "schema_version"`},
 		{"case followed by content", replace("case/case.json", `{"schema_version":1,"query":"hover","expected":"expected.json"} {}`), "content follows the case"},
 		{"case without a version", replace("case/case.json", `{"query":"hover","expected":"expected.json"}`), "are all required"},
 		{"case without a query", replace("case/case.json", `{"schema_version":1,"expected":"expected.json"}`), "are all required"},
@@ -85,6 +90,7 @@ func TestLoadRejectsEverythingOutsideTheLayout(t *testing.T) {
 		{"invalid profile", replace("case/profile.json", `{"schema_version": 3}`), "profile.json: profile: $.schema_version"},
 		{"invalid context", replace("case/context.json", `{"schema_version": 1, "symbols": {"items": []}}`), "context.json: context: $.symbols.items"},
 		{"expected result that is not JSON", replace("case/expected.json", `{"contents":`), "expected.json"},
+		{"expected result with a repeated member", replace("case/expected.json", `{"contents": {"kind": "markdown", "kind": "plaintext"}}`), `member "kind" is given twice`},
 		{"two expected results", replace("case/expected.json", `null null`), "content follows the JSON value"},
 		{"a marker in a diagnose fixture", func(files fstest.MapFS) {
 			replace("case/case.json", `{"schema_version":1,"query":"diagnose","expected":"expected.json"}`)(files)
@@ -156,7 +162,11 @@ func TestEqualComparesValuesAndKeepsArrayOrder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, testCase.equal, equal, "%s and %s", testCase.left, testCase.right)
 	}
-	_, err := parity.Equal([]byte(`[`), []byte(`[]`))
+	_, err := parity.Equal([]byte(`{"a": 1, "a": 1}`), []byte(`{"a": 1}`))
+	require.ErrorContains(t, err, `member "a" is given twice`)
+	_, err = parity.Equal([]byte(strings.Repeat("[", 100000)), []byte(`[]`))
+	require.ErrorContains(t, err, "nests deeper than 512 levels")
+	_, err = parity.Equal([]byte(`[`), []byte(`[]`))
 	require.Error(t, err)
 	_, err = parity.Equal([]byte(`[]`), []byte(`[] []`))
 	require.Error(t, err)
