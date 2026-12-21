@@ -228,7 +228,10 @@
 // that announces workspace.workspaceEdit.documentChanges gets
 // documentChanges instead, which name the document version the edit was
 // computed from, so the client can refuse an edit that an intervening
-// change has made stale.
+// change has made stale. With workspace.workspaceEdit.changeAnnotationSupport,
+// textDocument.rename.honorsChangeAnnotations enables a preview annotation
+// shared by all occurrences. textDocument.codeAction.honorsChangeAnnotations
+// independently enables previews for built-in versioned quick fixes.
 //
 // textDocument/foldingRange, textDocument/selectionRange and
 // textDocument/inlayHint answer with the values of

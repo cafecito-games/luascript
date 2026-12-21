@@ -1040,6 +1040,18 @@ the same Lua text. In Go,
 `view.CodeActions(analysis.CodeActionOptions{URI, Span, Diagnostics, Only})`
 returns the plain actions.
 
+For edit previews, clients advertise `workspace.workspaceEdit.documentChanges`
+and `workspace.workspaceEdit.changeAnnotationSupport` (an empty object is
+sufficient). `textDocument.rename.honorsChangeAnnotations` enables one
+annotation for all occurrences in a local rename.
+`textDocument.codeAction.honorsChangeAnnotations` independently enables
+annotations for built-in typo corrections and missing-hook insertions,
+including snippet edits. Each annotated edit uses `annotationId` to refer
+to the label and description in the workspace edit's `changeAnnotations`.
+The editor controls how it displays the preview. LSP 3.18
+`WorkspaceEditMetadata` belongs to server-initiated `workspace/applyEdit`
+requests. LuaScript includes its edits in rename and code-action responses.
+
 ## Headless queries
 
 The same queries run without a server, a URI, or an open document:

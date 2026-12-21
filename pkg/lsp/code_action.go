@@ -23,11 +23,12 @@ type codeActionProvider struct {
 	actions     func(ctx context.Context, server *Server, request CodeActionRequest, snippets bool) ([]offeredCodeAction, error)
 }
 
-// offeredCodeAction carries a snippet only for a built-in missing-entry fix.
-// Contributors return the public, plain-text CodeAction.
+// offeredCodeAction carries previews for built-in fixes and a snippet for a
+// built-in missing-entry fix. Contributors return the public CodeAction.
 type offeredCodeAction struct {
 	CodeAction
 	entrySnippet string
+	annotation   protocolChangeAnnotation
 }
 
 // builtinCodeActionProviders returns the providers of the server itself.
@@ -61,9 +62,27 @@ func quickFixes(_ context.Context, _ *Server, request CodeActionRequest, snippet
 				IsPreferred: fix.IsPreferred, Edits: fix.Edits,
 			},
 			entrySnippet: fix.EntrySnippet,
+			annotation:   quickFixAnnotation(fix.Diagnostics[0].Code),
 		}
 	}
 	return actions, nil
+}
+
+// quickFixAnnotation takes the code from the finding the built-in fix
+// resolved in the current view.
+func quickFixAnnotation(code analysis.DiagnosticCode) protocolChangeAnnotation {
+	switch code {
+	case analysis.CodeMissingEntry:
+		return protocolChangeAnnotation{
+			Label: "Insert missing hook", Description: "Insert an empty hook with the parameters declared by the host profile.",
+		}
+	case analysis.CodeUnknownGlobal, analysis.CodeUnknownMember, analysis.CodeUnknownSymbol:
+		return protocolChangeAnnotation{
+			Label: "Correct typo", Description: "Replace the mistaken name with the suggested name.",
+		}
+	default:
+		return protocolChangeAnnotation{}
+	}
 }
 
 // codeActionProviders returns the providers of a server: its own, then one
@@ -249,23 +268,16 @@ type protocolCodeAction struct {
 	Kind        CodeActionKind        `json:"kind,omitempty"`
 	Diagnostics []analysis.Diagnostic `json:"diagnostics,omitempty"`
 	IsPreferred bool                  `json:"isPreferred,omitempty"`
-	// Edit is an *analysis.WorkspaceEdit or a protocolSnippetWorkspaceEdit.
+	// Edit holds an analysis workspace edit or a versioned protocol edit
+	// with annotated text or snippets.
 	Edit    any              `json:"edit,omitempty"`
 	Command *protocolCommand `json:"command,omitempty"`
 }
 
-type protocolSnippetWorkspaceEdit struct {
-	DocumentChanges []protocolSnippetDocumentEdit `json:"documentChanges"`
-}
-
-type protocolSnippetDocumentEdit struct {
-	TextDocument analysis.VersionedTextDocumentIdentifier `json:"textDocument"`
-	Edits        []protocolSnippetTextEdit                `json:"edits"`
-}
-
 type protocolSnippetTextEdit struct {
-	Range   analysis.Range  `json:"range"`
-	Snippet protocolSnippet `json:"snippet"`
+	Range        analysis.Range  `json:"range"`
+	Snippet      protocolSnippet `json:"snippet"`
+	AnnotationID string          `json:"annotationId,omitempty"`
 }
 
 type protocolSnippet struct {
@@ -299,7 +311,7 @@ func (session *session) codeActions(ctx context.Context, request CodeActionReque
 			return nil, err
 		}
 		for index, action := range actions {
-			encoded, err := encodeCodeAction(request.Document, sourceMap, settings.versionedEdits, action)
+			encoded, err := encodeCodeAction(request.Document, sourceMap, settings, action)
 			if err != nil {
 				err = fmt.Errorf("action %d %w", index, err)
 				if provider.contributor != "" {
@@ -326,7 +338,7 @@ func wantsKind(only []CodeActionKind, kind CodeActionKind) bool {
 
 // encodeCodeAction validates one action and returns its protocol form,
 // whose edit names the captured document and, if supported, its version.
-func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versionedEdits bool, action offeredCodeAction) (protocolCodeAction, error) {
+func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, settings clientSettings, action offeredCodeAction) (protocolCodeAction, error) {
 	encoded := protocolCodeAction{Title: action.Title, Kind: action.Kind, IsPreferred: action.IsPreferred}
 	switch {
 	case action.Title == "":
@@ -362,22 +374,35 @@ func encodeCodeAction(document Document, sourceMap *analysis.SourceMap, versione
 				return encoded, errors.New("has edits that overlap")
 			}
 		}
-		if versionedEdits && action.entrySnippet != "" {
+		if settings.versionedEdits && action.entrySnippet != "" {
 			if len(action.Edits) != 1 {
 				return encoded, errors.New("has a missing-entry snippet with more than one edit")
 			}
-			encoded.Edit = protocolSnippetWorkspaceEdit{DocumentChanges: []protocolSnippetDocumentEdit{{
-				TextDocument: analysis.VersionedTextDocumentIdentifier{URI: document.URI, Version: document.Version},
-				Edits: []protocolSnippetTextEdit{{
-					Range: action.Edits[0].Range, Snippet: protocolSnippet{Kind: "snippet", Value: action.entrySnippet},
+			snippetEdit := protocolSnippetTextEdit{
+				Range: action.Edits[0].Range, Snippet: protocolSnippet{Kind: "snippet", Value: action.entrySnippet},
+			}
+			var annotations map[string]protocolChangeAnnotation
+			if settings.annotateCodeAction && action.annotation.Label != "" {
+				snippetEdit.AnnotationID = operationAnnotationID
+				annotations = map[string]protocolChangeAnnotation{operationAnnotationID: action.annotation}
+			}
+			encoded.Edit = protocolVersionedWorkspaceEdit[protocolSnippetTextEdit]{
+				DocumentChanges: []protocolDocumentEdit[protocolSnippetTextEdit]{{
+					TextDocument: analysis.VersionedTextDocumentIdentifier{URI: document.URI, Version: document.Version},
+					Edits:        []protocolSnippetTextEdit{snippetEdit},
 				}},
-			}}}
+				ChangeAnnotations: annotations,
+			}
 		} else {
 			var version *int
-			if versionedEdits {
+			if settings.versionedEdits {
 				version = &document.Version
 			}
-			encoded.Edit = analysis.NewWorkspaceEdit(document.URI, slices.Clone(action.Edits), version)
+			edit := analysis.NewWorkspaceEdit(document.URI, slices.Clone(action.Edits), version)
+			encoded.Edit = edit
+			if settings.annotateCodeAction {
+				encoded.Edit = annotateWorkspaceEdit(edit, action.annotation)
+			}
 		}
 	}
 	if command := action.Command; command != nil {
