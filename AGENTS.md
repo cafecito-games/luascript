@@ -4,7 +4,8 @@
 
 - `pkg/luascript/` exposes the embedding API for compilation, VM execution, values, and quotas.
 - `pkg/analysis/` holds the editor-facing contracts and read-only analysis views: host profiles, document contexts, their JSON Schemas, the sandbox catalog shared with `describe`, tolerant syntax snapshots, the semantic view built from them, and the completion, hover, and signature help queries over that view. It may import `pkg/luascript` and internal packages; `pkg/luascript` must not import it.
-- `cmd/luascript/` contains the CLI for running Lua snippets and files locally.
+- `pkg/lsp/` serves `pkg/analysis` over LSP 3.17 on two streams, and `pkg/lsp/lsptest` drives a server from a test. The server stays offline: it must not import `os`, `net`, or `os/exec`, which `TestTheServerHasNoWayToReachFilesProcessesOrTheNetwork` enforces. Add a request by registering a `feature` in `pkg/lsp/feature.go`.
+- `cmd/luascript/` contains the CLI for running Lua snippets and files locally, and `luascript lsp`, which serves `pkg/lsp` on stdin and stdout.
 - `internal/compiler/` coordinates compilation across packages such as `scanner`, `parsing`, `astcomp`, and `ircomp`. The interpreter lives in `internal/runtime/`, the VM harness in `internal/vm/`, and the sandboxed standard libraries in `internal/stdlib/`.
 - Tests live alongside Go source in `*_test.go` files. Lua test snippets are typically embedded as Go strings.
 

@@ -1,0 +1,203 @@
+package lsp
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/cafecito-games/luascript/pkg/analysis"
+)
+
+// The methods of the base protocol and of the LuaScript extension.
+const (
+	methodInitialize         = "initialize"
+	methodInitialized        = "initialized"
+	methodShutdown           = "shutdown"
+	methodExit               = "exit"
+	methodCancelRequest      = "$/cancelRequest"
+	methodDidOpen            = "textDocument/didOpen"
+	methodDidChange          = "textDocument/didChange"
+	methodDidClose           = "textDocument/didClose"
+	methodPublishDiagnostics = "textDocument/publishDiagnostics"
+	methodShowMessage        = "window/showMessage"
+	// MethodSetDocumentContext is the notification with params
+	// {uri, context} that replaces the whole document context of one open
+	// document.
+	MethodSetDocumentContext = "luascript/setDocumentContext"
+	methodSetDocumentContext = MethodSetDocumentContext
+)
+
+const (
+	positionEncodingUTF16 = "utf-16"
+	// textDocumentSyncFull asks the client for the whole text on every
+	// change.
+	textDocumentSyncFull = 1
+)
+
+type initializeParams struct {
+	Capabilities          clientCapabilities `json:"capabilities"`
+	InitializationOptions *struct {
+		DefaultContext json.RawMessage `json:"defaultContext"`
+	} `json:"initializationOptions"`
+}
+
+type clientCapabilities struct {
+	TextDocument struct {
+		Completion struct {
+			CompletionItem struct {
+				SnippetSupport      bool                  `json:"snippetSupport"`
+				DocumentationFormat []analysis.MarkupKind `json:"documentationFormat"`
+			} `json:"completionItem"`
+		} `json:"completion"`
+		Hover struct {
+			ContentFormat []analysis.MarkupKind `json:"contentFormat"`
+		} `json:"hover"`
+		SignatureHelp struct {
+			SignatureInformation struct {
+				DocumentationFormat  []analysis.MarkupKind `json:"documentationFormat"`
+				ParameterInformation struct {
+					LabelOffsetSupport bool `json:"labelOffsetSupport"`
+				} `json:"parameterInformation"`
+				NoActiveParameterSupport bool `json:"noActiveParameterSupport"`
+			} `json:"signatureInformation"`
+		} `json:"signatureHelp"`
+		PublishDiagnostics struct {
+			RelatedInformation bool `json:"relatedInformation"`
+		} `json:"publishDiagnostics"`
+	} `json:"textDocument"`
+}
+
+// clientSettings is what the client negotiated at initialize, already
+// mapped onto the options of the analysis queries.
+type clientSettings struct {
+	completion    analysis.CompletionOptions
+	hover         analysis.HoverOptions
+	signatureHelp analysis.SignatureHelpOptions
+	// noActiveParameter reports that the client reads a null
+	// activeParameter as no parameter being active.
+	noActiveParameter bool
+	// relatedInformation reports that the client shows the related
+	// locations of a diagnostic.
+	relatedInformation bool
+}
+
+func (session *session) negotiate(capabilities clientCapabilities) clientSettings {
+	document := capabilities.TextDocument
+	return clientSettings{
+		completion: analysis.CompletionOptions{
+			SnippetSupport:      document.Completion.CompletionItem.SnippetSupport,
+			DocumentationFormat: preferredMarkup(document.Completion.CompletionItem.DocumentationFormat),
+			MaxItems:            session.limits.MaxCompletionItems,
+		},
+		hover: analysis.HoverOptions{ContentFormat: preferredMarkup(document.Hover.ContentFormat)},
+		signatureHelp: analysis.SignatureHelpOptions{
+			DocumentationFormat: preferredMarkup(document.SignatureHelp.SignatureInformation.DocumentationFormat),
+			LabelOffsetSupport:  document.SignatureHelp.SignatureInformation.ParameterInformation.LabelOffsetSupport,
+		},
+		noActiveParameter:  document.SignatureHelp.SignatureInformation.NoActiveParameterSupport,
+		relatedInformation: document.PublishDiagnostics.RelatedInformation,
+	}
+}
+
+// preferredMarkup returns the first format of a client's preference list
+// the server can produce. A client that names none gets plain text.
+func preferredMarkup(preferences []analysis.MarkupKind) analysis.MarkupKind {
+	for _, preference := range preferences {
+		if preference == analysis.MarkupMarkdown || preference == analysis.MarkupPlainText {
+			return preference
+		}
+	}
+	return analysis.MarkupPlainText
+}
+
+type serverInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+}
+
+type initializeResult struct {
+	Capabilities map[string]any `json:"capabilities"`
+	ServerInfo   serverInfo     `json:"serverInfo"`
+}
+
+// ExperimentalCapabilities is capabilities.experimental.luascript of the
+// initialize result.
+type ExperimentalCapabilities struct {
+	// Commit is the source revision of the build, as describe reports it.
+	Commit string `json:"commit,omitempty"`
+	// ProfileVersions and ContextVersions are the schema versions the
+	// server accepts.
+	ProfileVersions []int `json:"profileVersions"`
+	ContextVersions []int `json:"contextVersions"`
+}
+
+// initialize fixes the session's profile, default context and client
+// settings. A failure leaves the session uninitialized.
+func (session *session) initialize(params json.RawMessage) (*initializeResult, *ResponseError) {
+	var decoded initializeParams
+	if failure := decodeParams(params, &decoded); failure != nil {
+		return nil, failure
+	}
+	server := session.server
+	if server.profileError != nil {
+		return nil, contractError("profile", server.profileError)
+	}
+	defaultContext, err := server.profile.ValidateContext(analysis.EmptyDocumentContext())
+	if options := decoded.InitializationOptions; err == nil && options != nil && options.DefaultContext != nil && string(options.DefaultContext) != string(nullJSON) {
+		defaultContext, err = server.profile.LoadContext(options.DefaultContext)
+	}
+	if err != nil {
+		return nil, contractError("context", fmt.Errorf("initializationOptions.defaultContext: %w", err))
+	}
+	settings := session.negotiate(decoded.Capabilities)
+	session.mutex.Lock()
+	session.defaultContext = defaultContext
+	session.client = settings
+	session.mutex.Unlock()
+	session.state = stateRunning
+
+	capabilities := map[string]any{
+		"positionEncoding": positionEncodingUTF16,
+		"textDocumentSync": map[string]any{"openClose": true, "change": textDocumentSyncFull},
+		"experimental": map[string]any{"luascript": ExperimentalCapabilities{
+			Commit:          server.commit,
+			ProfileVersions: analysis.SupportedProfileVersions(),
+			ContextVersions: analysis.SupportedDocumentContextVersions(),
+		}},
+	}
+	for _, feature := range server.features {
+		feature.advertise(capabilities)
+	}
+	return &initializeResult{
+		Capabilities: capabilities,
+		ServerInfo:   serverInfo{Name: server.name, Version: server.version},
+	}, nil
+}
+
+// contractError is the failure of initialize for a profile or a default
+// context the session cannot serve.
+func contractError(document string, err error) *ResponseError {
+	data := ContractErrorData{
+		Document:        document,
+		Reason:          err.Error(),
+		ProfileVersions: slices.Clone(analysis.SupportedProfileVersions()),
+		ContextVersions: slices.Clone(analysis.SupportedDocumentContextVersions()),
+	}
+	var invalid *analysis.ValidationError
+	if errors.As(err, &invalid) {
+		data.Path, data.Reason = invalid.Path, invalid.Reason
+	}
+	return &ResponseError{
+		Code: CodeInvalidParams,
+		Message: fmt.Sprintf("invalid %s: %v (supported profile versions: %v, supported context versions: %v)",
+			document, err, data.ProfileVersions, data.ContextVersions),
+		Data: data,
+	}
+}
+
+func (session *session) clientSettings() clientSettings {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	return session.client
+}
