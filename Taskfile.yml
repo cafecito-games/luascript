@@ -45,7 +45,7 @@ tasks:
     vars:
       FUZZTIME: '{{.FUZZTIME | default "30s"}}'
     cmds:
-      - for: [FuzzSourceMapRoundTrip, FuzzSyntaxSnapshot, FuzzAnalyze, FuzzDiagnose, FuzzCompletionHoverAndSignatureHelp, FuzzLoadProfile, FuzzLoadContext]
+      - for: [FuzzSourceMapRoundTrip, FuzzSyntaxSnapshot, FuzzAnalyze, FuzzDiagnose, FuzzCompletionHoverAndSignatureHelp, FuzzFormat, FuzzFormatOnType, FuzzLoadProfile, FuzzLoadContext]
         cmd: go test -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime {{.FUZZTIME}} ./pkg/analysis
       - for: [FuzzServe, FuzzSessionStorm]
         cmd: go test -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime {{.FUZZTIME}} ./pkg/lsp

@@ -112,9 +112,9 @@ func (snapshot *SyntaxSnapshot) FormatOnType(offset int, typed string, options F
 			// it, so that no client has to order two edits at one place.
 			withEnd = []layoutEdit{{span: indent[0].span, text: indent[0].text + insertion.text}}
 		}
-		edited := snapshot.applyEdits(withEnd)
-		if len(edited) > snapshot.options.MaxSourceBytes {
-			return nil, &SourceTooLargeError{Limit: snapshot.options.MaxSourceBytes, Actual: len(edited)}
+		edited, err := snapshot.applyEdits(withEnd)
+		if err != nil {
+			return nil, err
 		}
 		if snapshot.closesOneBlock(edited, before) {
 			return snapshot.textEdits(withEnd), nil
