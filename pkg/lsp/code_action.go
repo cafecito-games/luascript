@@ -28,7 +28,32 @@ type codeActionProvider struct {
 // and a server with at least one advertises codeActionProvider whatever its
 // contributors.
 func builtinCodeActionProviders() []codeActionProvider {
-	return nil
+	return []codeActionProvider{{actions: quickFixes}}
+}
+
+// quickFixes offers the fixes of the analysis for the diagnostics of the
+// request that the snapshot still reports: a suggested name for a typo and
+// a definition for a missing entry. A diagnostic the client holds from
+// older text or another context matches nothing and gets no action.
+func quickFixes(_ context.Context, request CodeActionRequest) ([]CodeAction, error) {
+	only := make([]analysis.CodeActionKind, len(request.Only))
+	for index, kind := range request.Only {
+		only[index] = analysis.CodeActionKind(kind)
+	}
+	fixes, err := request.Document.View.CodeActions(analysis.CodeActionOptions{
+		URI: request.Document.URI, Span: request.Span, Diagnostics: request.Diagnostics, Only: only,
+	})
+	if err != nil {
+		return nil, err
+	}
+	actions := make([]CodeAction, len(fixes))
+	for index, fix := range fixes {
+		actions[index] = CodeAction{
+			Title: fix.Title, Kind: CodeActionKind(fix.Kind), Diagnostics: fix.Diagnostics,
+			IsPreferred: fix.IsPreferred, Edits: fix.Edits,
+		}
+	}
+	return actions, nil
 }
 
 // codeActionProviders returns the providers of a server: its own, then one

@@ -40,6 +40,9 @@ func queryUsage(query headless.Query) string {
 	if query.Cursor {
 		offset = " --offset <bytes>"
 	}
+	if query.URI {
+		offset += " [--uri <uri>]"
+	}
 	return fmt.Sprintf("Usage: luascript %s [--json] [--profile <profile.json>] [--context <context.json>]%s <script.lua | ->\n%s",
 		query.Name, offset, query.Summary)
 }
@@ -99,6 +102,8 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 		return nil, invalidInput("provide exactly one script path, or - for stdin")
 	case query.Cursor && !given["offset"]:
 		return nil, invalidInput("--offset is required: the zero-based byte offset of the cursor")
+	case given["uri"] && opts.documentURI == "":
+		return nil, invalidInput("--uri needs the name of the document")
 	}
 	for _, file := range []struct{ flag, path string }{{"profile", opts.profilePath}, {"context", opts.contextPath}} {
 		switch {
@@ -121,7 +126,7 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 	if err != nil {
 		return nil, err
 	}
-	return query.Answer(headless.Input{Source: source, Offset: opts.offset, Context: documentContext})
+	return query.Answer(headless.Input{Source: source, Offset: opts.offset, URI: opts.documentURI, Context: documentContext})
 }
 
 // queryProfile returns the named profile, or the default profile when none

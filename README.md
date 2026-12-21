@@ -426,7 +426,7 @@ version 1 [host profiles and document contexts](#host-profiles-and-document-cont
 and `--default-profile` prints the profile analysis uses when a host supplies
 none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
-`signature-help`, and `diagnose` are the [headless queries](#headless-queries),
+`signature-help`, `diagnose`, and `code-actions` are the [headless queries](#headless-queries),
 which print what the language server would answer for one source text.
 
 Pass a source path, `-` for stdin, or `-e <source>` to `check`, `run`, or `test`.
@@ -451,7 +451,8 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--uri <uri>` | `code-actions` | Name of the document in the printed edits (default `luascript-headless:/source`); never resolved or read |
 | `-version` | `luascript -version` (no subcommand) | Print version information and exit |
 
 ### JSON reports
@@ -818,9 +819,8 @@ server, err := lsp.NewServer(lsp.Options{
 - **Additive and ordered.** The server computes its own result first, then calls
   contributors in registration order. Diagnostics merge through
   `analysis.MergeDiagnostics`. Completion items, hover sections, and code
-  actions follow the built-in ones in registration order. A server with a
-  `CodeActions` callback advertises `codeActionProvider` and answers
-  `textDocument/codeAction` with edits to the requested document only.
+  actions follow the built-in ones in registration order. Every action edits
+  the requested document only.
 - **Validated.** Ranges must lie inside the document, and completion and hover
   ranges must touch the cursor. A diagnostic code must be `<name>.<code>` and
   its source the contributor's name. `Limits` bound the combined result. One
@@ -840,6 +840,30 @@ built from the public packages alone.
 streams, `Start` for an in-memory session, and `Transcript` with `ReadMessages`
 for one-shot runs of a binary.
 
+### Quick fixes
+
+`textDocument/codeAction` answers with `quickfix` actions for the diagnostics
+the client sends in `context.diagnostics`:
+
+- `unknown-global`, `unknown-member`, and `unknown-symbol` with a suggestion:
+  replace the mistaken name, and nothing else, with the suggestion. A
+  diagnostic without a suggestion gets no action.
+- `missing-entry`: insert an empty definition of the entry, with the
+  parameters the profile declares, directly before the statement that returns
+  the module. This needs exactly one top-level `return <name>` of the module
+  table. Several returns, a nested return, or a returned expression that is not
+  a plain name get no action, and neither does an entry that is unavailable or
+  that the module may already define.
+
+A sent diagnostic is fixed only while the snapshot the request arrived at still
+reports it with the same range, code, and data. A diagnostic held from an older
+text version or another context is stale and gets no action, and the edit always
+comes from the current snapshot, never from the data the client sent. Each
+action lists the diagnostic it resolves and carries
+`edit.changes` for the requested URI alone. In Go,
+`view.CodeActions(analysis.CodeActionOptions{URI, Span, Diagnostics, Only})`
+returns the same actions.
+
 ## Headless queries
 
 The same queries run without a server, a URI, or an open document:
@@ -849,6 +873,7 @@ luascript complete --json --profile p.json --context c.json --offset 42 hook.lua
 luascript hover --json --profile p.json --context c.json --offset 42 hook.lua
 luascript signature-help --json --profile p.json --context c.json --offset 42 hook.lua
 luascript diagnose --json --profile p.json --context c.json hook.lua
+luascript code-actions --json --profile p.json --context c.json --offset 42 hook.lua
 ```
 
 Standard output is the raw result on one line and nothing else: the LSP
@@ -857,6 +882,11 @@ ordered diagnostics array (`[]` when there are none). It is byte for byte the
 `result` or `diagnostics` that `luascript lsp` sends a client that supports
 snippets, Markdown, and parameter label offsets and does not ask for related
 diagnostic information. JSON is the only output, so `--json` is optional.
+
+`code-actions` prints the `CodeAction` array (`[]` when there is none) for a
+cursor at the offset: the [quick fixes](#quick-fixes) for the diagnostics the
+source has there now. Their edits name the document by `--uri`, which is only a
+name. Nothing is written: applying an edit is the caller's job.
 
 `--profile` and `--context` are optional and name files; without them the
 default profile and the empty context apply. The source is a path or `-` for
@@ -876,7 +906,7 @@ server answers `null` next to that published diagnostic. The server's transport
 limits on diagnostics per document and on result bytes do not apply here.
 
 In Go, `pkg/headless` is the same thing: `headless.Queries()` lists the
-queries, and `query.Answer(headless.Input{Source, Offset, Context})` returns the
+queries, and `query.Answer(headless.Input{Source, Offset, URI, Context})` returns the
 JSON. Each query only encodes the value `pkg/analysis` returns, and the command
 line derives its subcommands from that list.
 

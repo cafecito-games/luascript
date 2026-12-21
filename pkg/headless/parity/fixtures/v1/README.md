@@ -13,8 +13,8 @@ layout; in short:
 | `case.json` | `{"schema_version":1,"query":"<name>","expected":"expected.json"}` and nothing else |
 | `expected.json` | The expected raw result as one JSON value |
 
-`query` is `complete`, `hover`, `signature-help`, or `diagnose`. The marker is
-removed before analysis. Its byte offset is the `--offset` of the command line,
+`query` is `complete`, `hover`, `signature-help`, `diagnose`, or `code-actions`.
+The marker is removed before analysis. Its byte offset is the `--offset` of the command line,
 and the same place in zero-based lines and UTF-16 code units is the position of
 the language server request. Results are compared as JSON values: whitespace
 and the order of object members do not matter, the order of every array does.
@@ -24,6 +24,13 @@ support, Markdown, and parameter label offsets
 (`headless.ClientCapabilities()`), opens the source, and pushes the context with
 `luascript/setDocumentContext`. A `diagnose` fixture expects the `diagnostics`
 array of the last publication for the document.
+
+A `code-actions` fixture expects the `CodeAction` array for a cursor at the
+marker. Every interface names the document `luascript-fixture:/<directory>`:
+the command line takes it as `--uri`, and it is the URI the language server
+client opens. That client asks about the empty range at the marker and sends
+every diagnostic of the source in `context.diagnostics`, which is what the
+`diagnose` query prints for it.
 
 Sources are stored byte for byte (`.gitattributes` disables line-ending
 conversion here); two fixtures use CRLF on purpose.
@@ -59,6 +66,13 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `emoji-before-cursor-crlf-hover` | hover | The same with CRLF line endings |
 | `emoji-before-diagnostic-crlf` | diagnose | A diagnostic range after an emoji with CRLF line endings |
 | `entry-snippets-at-end-of-file` | complete | `function npc.▮` at the end of the source offers the entry snippets |
+| `code-action-symbol-typo` | code-actions | On `items.pelte`, one quick fix replaces `pelte` with `pelt` |
+| `code-action-emoji-before-typo-crlf` | code-actions | A method typo after non-BMP characters with CRLF: the edit covers only `tkae` |
+| `code-action-typo-without-suggestion` | code-actions | An unknown symbol with no close name: an empty array |
+| `code-action-cursor-off-the-typo` | code-actions | A cursor elsewhere on the line of a typo: an empty array |
+| `code-action-missing-entry` | code-actions | Every entry required: the missing hook is inserted before `return npc` with its parameters |
+| `code-action-missing-entries-after-emoji-crlf` | code-actions | Every entry required: one fix per missing entry, CRLF and the indentation of the return kept |
+| `code-action-missing-entry-two-returns` | code-actions | Every entry required: two returns leave no single insertion point, so an empty array |
 | `default-profile-string-members` | complete | The default profile and empty context: `string.▮` |
 | `default-profile-unknown-global` | diagnose | The default profile and empty context: `unknown-global` |
 

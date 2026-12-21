@@ -91,6 +91,9 @@ func TestPublishedFixturesAgreeAcrossGoCommandLineAndStdioServer(t *testing.T) {
 		"emoji-before-cursor-completion", "emoji-before-cursor-crlf-hover", "emoji-before-diagnostic-crlf",
 		"entry-snippets-at-end-of-file", "keyword-hover-null", "outside-call-signature-null",
 		"default-profile-string-members", "default-profile-unknown-global",
+		"code-action-symbol-typo", "code-action-emoji-before-typo-crlf", "code-action-typo-without-suggestion",
+		"code-action-cursor-off-the-typo", "code-action-missing-entry",
+		"code-action-missing-entries-after-emoji-crlf", "code-action-missing-entry-two-returns",
 	} {
 		assert.True(t, rows[name], "fixture %s is not published", name)
 	}
@@ -305,6 +308,66 @@ func TestQueriesReadAPathOrStdinAlike(t *testing.T) {
 	assert.Equal(t, fromPath.stdout, reordered.stdout)
 }
 
+// A fix printed by code-actions, applied to the source as a client applies
+// it, leaves nothing for diagnose to report at that place.
+func TestCodeActionsPrintEditsThatResolveTheirDiagnostics(t *testing.T) {
+	type printedAction struct {
+		Title       string            `json:"title"`
+		Kind        string            `json:"kind"`
+		Diagnostics []json.RawMessage `json:"diagnostics"`
+		Edit        struct {
+			Changes map[string][]analysis.TextEdit `json:"changes"`
+		} `json:"edit"`
+	}
+	for _, name := range []string{"code-action-symbol-typo", "code-action-emoji-before-typo-crlf", "code-action-missing-entry", "code-action-missing-entries-after-emoji-crlf"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := publishedFixture(t, name)
+			profilePath, contextPath := writeFixtureInputs(t, fixture)
+			source := string(fixture.Source)
+			shared := []string{"--profile", profilePath, "--context", contextPath, "-"}
+
+			before := invokeCLI(source, append([]string{"diagnose"}, shared...)...)
+			require.Zero(t, before.code, before.stderr)
+			result := invokeCLI(source, append([]string{"code-actions", "--offset", strconv.Itoa(fixture.Offset), "--uri", "wolf:/hunt"}, shared...)...)
+			require.Zero(t, result.code, result.stderr)
+			var actions []printedAction
+			require.NoError(t, json.Unmarshal([]byte(result.stdout), &actions))
+			require.NotEmpty(t, actions)
+			action := actions[0]
+			assert.Equal(t, "quickfix", action.Kind)
+			require.Len(t, action.Diagnostics, 1)
+			target := string(action.Diagnostics[0])
+			require.Contains(t, before.stdout, target, "the action names a diagnostic of the source")
+			edits := action.Edit.Changes["wolf:/hunt"]
+			require.Len(t, edits, 1)
+
+			sourceMap, err := analysis.NewSourceMap(fixture.Source)
+			require.NoError(t, err)
+			span, err := sourceMap.RangeToSpan(edits[0].Range)
+			require.NoError(t, err)
+			fixed := source[:span.Start] + edits[0].NewText + source[span.End:]
+
+			after := invokeCLI(fixed, append([]string{"diagnose"}, shared...)...)
+			require.Zero(t, after.code, after.stderr)
+			var data struct {
+				Data json.RawMessage `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(action.Diagnostics[0], &data))
+			assert.NotContains(t, after.stdout, `"data":`+string(data.Data), "the finding is gone")
+			assert.NotContains(t, after.stdout, "compile-error")
+
+			// The default name of the document is fixed and resolves to nothing.
+			unnamed := invokeCLI(source, append([]string{"code-actions", "--offset", strconv.Itoa(fixture.Offset)}, shared...)...)
+			require.Zero(t, unnamed.code, unnamed.stderr)
+			assert.Equal(t, strings.ReplaceAll(result.stdout, "wolf:/hunt", headless.DefaultURI), unnamed.stdout)
+		})
+	}
+
+	nothing := invokeCLI("local npc = {}\nreturn npc\n", "code-actions", "--offset", "0", "-")
+	require.Zero(t, nothing.code, nothing.stderr)
+	assert.Equal(t, "[]\n", nothing.stdout)
+}
+
 func TestQueriesWithoutProfileOrContextUseTheDefaults(t *testing.T) {
 	source := "local text = \"wolf\"\nreturn string.upper(text)\n"
 
@@ -392,6 +455,9 @@ func TestQueriesRejectInvalidUsage(t *testing.T) {
 		{"an empty context path", []string{"diagnose", "--context=", sourcePath}, "--context needs a file path"},
 		{"a profile flag without a value", []string{"diagnose", sourcePath, "--profile"}, "flag needs an argument: -profile"},
 		{"text output", []string{"diagnose", "--json=false", "-"}, "the result is always JSON"},
+		{"code actions without an offset", []string{"code-actions", "-"}, "--offset is required"},
+		{"an empty document name", []string{"code-actions", "--offset", "0", "--uri=", "-"}, "--uri needs the name of the document"},
+		{"a document name for hover", []string{"hover", "--offset", "0", "--uri", "wolf:/hunt", "-"}, "flag provided but not defined: -uri"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -534,6 +600,8 @@ func TestQueryHelpNamesTheFlagsOfEachQuery(t *testing.T) {
 		assert.Contains(t, direct.stdout, "-profile string")
 		assert.Contains(t, direct.stdout, "-context string")
 		assert.Equal(t, query.Cursor, strings.Contains(direct.stdout, "-offset int"), query.Name)
+		assert.Equal(t, query.URI, strings.Contains(direct.stdout, "-uri string"), query.Name)
+		assert.Equal(t, query.URI, strings.Contains(direct.stdout, "[--uri <uri>]"), query.Name)
 
 		viaHelp := invokeCLI("", "help", query.Name)
 		require.Zero(t, viaHelp.code)

@@ -31,6 +31,7 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 			"completionProvider": {"triggerCharacters": [".", ":"]},
 			"hoverProvider": true,
 			"signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+			"codeActionProvider": true,
 			"experimental": {"luascript": {"commit": "0123abc", "profileVersions": [1], "contextVersions": [1]}}
 		},
 		"serverInfo": {"name": "scriptsim", "version": "1.4.0"}
