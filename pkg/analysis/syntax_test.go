@@ -850,7 +850,11 @@ func requireWellFormed(t testing.TB, snapshot *SyntaxSnapshot) {
 	check(root.Kind() == NodeChunk, "root kind %s", root.Kind())
 	check(root.Span() == Span{Start: 0, End: len(source)}, "root span %+v", root.Span())
 	missingCount := 0
+	owners := make([]*Node, snapshot.TokenCount())
 	for node := range root.Walk() {
+		for index := range node.OwnTokens() {
+			owners[index] = node
+		}
 		span := node.Span()
 		first, end := node.TokenRange()
 		check(span.Start <= span.End, "%s span %+v", node.Kind(), span)
@@ -875,6 +879,13 @@ func requireWellFormed(t testing.TB, snapshot *SyntaxSnapshot) {
 			incompleteChild = incompleteChild || child.Incomplete()
 		}
 		check(node.Incomplete() || (!incompleteChild && !node.Unterminated()), "%s hides an incomplete part", node.Kind())
+	}
+	// Semantic tokens visit the owners in token order, including across
+	// gaps and missing nodes in an incomplete document.
+	owner := root
+	for index, expected := range owners {
+		owner = owner.tokenOwner(index)
+		check(owner == expected, "wrong owner of token %d", index)
 	}
 	check(snapshot.Complete() == !root.Incomplete(), "complete %t but root incomplete %t", snapshot.Complete(), root.Incomplete())
 	check(snapshot.Complete() || snapshot.RecoveryCount() > 0, "incomplete without a recovery")

@@ -310,3 +310,46 @@ func FuzzSourceMapRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestSourceMapIndexesLongLinesAtRuneBoundaries(t *testing.T) {
+	// Split surrogate pairs and other multibyte runes across the byte
+	// intervals, including a final rune that ends on a line boundary.
+	lines := []string{
+		strings.Repeat("a", checkpointBytes),
+		strings.Repeat("b", checkpointBytes-1) + "😀",
+		strings.Repeat("é𝄞中", 90),
+		"",
+		strings.Repeat("x", checkpointBytes+1) + "😀",
+	}
+	sourceMap := mustSourceMap(t, strings.Join(lines, "\r\n"))
+	start := 0
+	for line, text := range lines {
+		character := 0
+		for offset, decoded := range text {
+			position, err := sourceMap.OffsetToPosition(start + offset)
+			require.NoError(t, err)
+			require.Equal(t, Position{Line: line, Character: character}, position)
+			back, err := sourceMap.PositionToOffset(position)
+			require.NoError(t, err)
+			require.Equal(t, start+offset, back)
+			if utf16.RuneLen(decoded) == 2 {
+				_, err = sourceMap.PositionToOffset(Position{Line: line, Character: character + 1})
+				require.ErrorIs(t, err, ErrPositionInsideRune)
+			}
+			character += utf16.RuneLen(decoded)
+		}
+		end := start + len(text)
+		expected := Position{Line: line, Character: character}
+		offset, err := sourceMap.PositionToOffset(expected)
+		require.NoError(t, err)
+		require.Equal(t, end, offset)
+		for index := end; index <= min(end+1, sourceMap.Len()); index++ {
+			position, err := sourceMap.OffsetToPosition(index)
+			require.NoError(t, err)
+			require.Equal(t, expected, position)
+		}
+		_, err = sourceMap.PositionToOffset(Position{Line: line, Character: character + 1})
+		require.ErrorIs(t, err, ErrPositionOutOfBounds)
+		start = end + len("\r\n")
+	}
+}

@@ -219,21 +219,6 @@ func (snapshot *SyntaxSnapshot) scansCleanly() bool {
 	return snapshot.recoveryCount(RecoveryMalformedToken) == 0 && !snapshot.depthLimitHit
 }
 
-// tokenOwner returns the innermost node that covers the token at index.
-func (snapshot *SyntaxSnapshot) tokenOwner(index int) *Node {
-	current := snapshot.root
-	for {
-		children := current.children
-		next := sort.Search(len(children), func(candidate int) bool {
-			return children[candidate].endToken > index
-		})
-		if next == len(children) || children[next].firstToken > index {
-			return current
-		}
-		current = children[next]
-	}
-}
-
 // indentationOf returns the whitespace that starts the line holding
 // offset.
 func (snapshot *SyntaxSnapshot) indentationOf(offset int) string {
@@ -245,7 +230,7 @@ func (snapshot *SyntaxSnapshot) indentationOf(offset int) string {
 // statement of a "then" or "do", or the function of the ")" that closes
 // its parameter list.
 func (snapshot *SyntaxSnapshot) blockOpenedBy(index int) *Node {
-	owner := snapshot.tokenOwner(index)
+	owner := snapshot.root.tokenOwner(index)
 	switch text := snapshot.tokenText(index); {
 	case text == "then" && (owner.kind == NodeIfClause || owner.kind == NodeElseIfClause):
 		return owner.parent

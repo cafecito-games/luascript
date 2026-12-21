@@ -81,7 +81,18 @@ type SourceMap struct {
 	source             string
 	protocolLineStarts []int
 	scannerLineStarts  []int
+	// Only long protocol lines need an index within the line.
+	checkpoints map[int][]utf16Checkpoint
 }
+
+// A checkpoint is a rune boundary measured from the start of its line in
+// both bytes and UTF-16 units. Queries can arrive in any order, especially
+// the two ends of successive nested selection ranges.
+type utf16Checkpoint struct {
+	offset, character int
+}
+
+const checkpointBytes = 128
 
 // NewSourceMap builds the source map of source, which must be valid UTF-8.
 func NewSourceMap(source []byte) (*SourceMap, error) {
@@ -118,11 +129,13 @@ func newSourceMap(source string) *SourceMap {
 		if current != '\n' && current != '\r' {
 			continue
 		}
+		sourceMap.indexLine(offset)
 		if current == '\r' && offset+1 < len(source) && source[offset+1] == '\n' {
 			offset++
 		}
 		sourceMap.protocolLineStarts = append(sourceMap.protocolLineStarts, offset+1)
 	}
+	sourceMap.indexLine(len(source))
 	for offset := 0; offset < len(source); offset++ {
 		current := source[offset]
 		if current != '\n' && current != '\r' {
@@ -137,6 +150,31 @@ func newSourceMap(source string) *SourceMap {
 		sourceMap.scannerLineStarts = append(sourceMap.scannerLineStarts, offset+1)
 	}
 	return sourceMap
+}
+
+// indexLine records the first rune boundary at or after each multiple
+// of checkpointBytes, including a boundary at the very end of the line.
+func (sourceMap *SourceMap) indexLine(end int) {
+	line := len(sourceMap.protocolLineStarts) - 1
+	text := sourceMap.source[sourceMap.protocolLineStarts[line]:end]
+	if len(text) < checkpointBytes {
+		return
+	}
+	points := make([]utf16Checkpoint, len(text)/checkpointBytes)
+	var previous utf16Checkpoint
+	for index := range points {
+		offset := (index + 1) * checkpointBytes
+		for offset < len(text) && !utf8.RuneStart(text[offset]) {
+			offset++
+		}
+		previous.character += utf16Length(text[previous.offset:offset])
+		previous.offset = offset
+		points[index] = previous
+	}
+	if sourceMap.checkpoints == nil {
+		sourceMap.checkpoints = make(map[int][]utf16Checkpoint)
+	}
+	sourceMap.checkpoints[line] = points
 }
 
 // Len returns the source length in bytes.
@@ -179,7 +217,13 @@ func (sourceMap *SourceMap) OffsetToPosition(offset int) (Position, error) {
 		return Position{}, err
 	}
 	line, content := locateLine(sourceMap.source, sourceMap.protocolLineStarts, offset)
-	return Position{Line: line, Character: utf16Length(content)}, nil
+	var from utf16Checkpoint
+	if count := len(content) / checkpointBytes; count > 0 {
+		// The offset is a rune boundary, so it cannot fall between a
+		// multiple of checkpointBytes and its checkpoint.
+		from = sourceMap.checkpoints[line][count-1]
+	}
+	return Position{Line: line, Character: from.character + utf16Length(content[from.offset:])}, nil
 }
 
 // PositionToOffset converts a protocol position to a byte offset.
@@ -192,6 +236,15 @@ func (sourceMap *SourceMap) PositionToOffset(position Position) (int, error) {
 	}
 	line := lineContent(sourceMap.source, sourceMap.protocolLineStarts, position.Line)
 	remaining := position.Character
+	if points := sourceMap.checkpoints[position.Line]; len(points) > 0 {
+		next := sort.Search(len(points), func(index int) bool { return points[index].character > position.Character })
+		if next > 0 {
+			from := points[next-1]
+			remaining -= from.character
+			line.start += from.offset
+			line.text = line.text[from.offset:]
+		}
+	}
 	for index, decoded := range line.text {
 		if remaining == 0 {
 			return line.start + index, nil
@@ -215,6 +268,9 @@ func (sourceMap *SourceMap) SpanToRange(span Span) (Range, error) {
 	start, err := sourceMap.OffsetToPosition(span.Start)
 	if err != nil {
 		return Range{}, err
+	}
+	if span.Start == span.End {
+		return Range{Start: start, End: start}, nil
 	}
 	end, err := sourceMap.OffsetToPosition(span.End)
 	if err != nil {
