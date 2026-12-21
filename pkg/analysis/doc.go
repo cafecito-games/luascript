@@ -18,6 +18,12 @@
 // [DefaultProfile] is the profile used when a host supplies none: the live
 // sandbox, default compile options and no host declarations.
 //
+// A host that already describes its API as a [luascript.HostSurface] can call
+// [ProfileFromHostSurface] to convert the declarations version 1 represents
+// exactly. Everything else is rejected with a path into the surface. The
+// typed profile stays the authoritative interface: the conversion is opt-in,
+// infers no policy, and its result is validated again after it is enriched.
+//
 // # Document contexts
 //
 // A [DocumentContext] is the per-document state an editor owns: the active

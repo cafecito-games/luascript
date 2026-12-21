@@ -584,6 +584,30 @@ describe shape; rules that depend on other declarations or on the live sandbox
 are enforced by the Go validator alone. A standalone example profile and
 context are in [pkg/analysis/examples](pkg/analysis/examples).
 
+### Converting an existing `HostSurface`
+
+A typed profile authored directly is the authoritative interface, and what a
+new integration should write. A Go host that already describes its API as a
+`luascript.HostSurface` for `RenderDefinitions` can opt in to
+`analysis.ProfileFromHostSurface` to avoid declaring the compatible part twice:
+
+```go
+profile, err := analysis.ProfileFromHostSurface(surface)
+if err != nil {
+	// *analysis.ValidationError, for example:
+	// host surface: $.handles[1].methods[0].returns[0].type: type "list<integer>": a list has no version 1 counterpart
+}
+// Add symbol sets, conditions, effects, and the entry contract, then:
+validated, err := analysis.ValidateProfile(profile)
+```
+
+The conversion covers typed global fields and functions and named handles
+with fields, colon methods, and dot functions. It never widens a type, drops a
+declaration, or infers policy; anything outside the subset is rejected with a
+path into the surface. [docs/host-surface-conversion.md](docs/host-surface-conversion.md)
+has the mapping table, the rejected forms, and when to author a profile
+directly instead. `HostSurface`, `RenderDefinitions`, and the CLI are unchanged.
+
 ## Lua surface
 
 Core Lua 5.5, plus pure, frozen subsets of `base`, `coroutine`, `math`, `table`,
