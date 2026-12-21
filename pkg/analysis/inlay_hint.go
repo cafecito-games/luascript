@@ -1,20 +1,34 @@
 package analysis
 
-import "sort"
+import (
+	"cmp"
+	"slices"
+	"sort"
+)
 
 // InlayHintKind is the kind of an inlay hint. The values are the
 // protocol's.
 type InlayHintKind int
 
-// InlayHintParameter marks a hint that names a parameter.
-const InlayHintParameter InlayHintKind = 2
+const (
+	// InlayHintType marks a hint that gives a local's type.
+	InlayHintType InlayHintKind = 1
+	// InlayHintParameter marks a hint that names a parameter.
+	InlayHintParameter InlayHintKind = 2
+)
+
+// InlayHintOptions configures which hints accompany parameter name hints.
+type InlayHintOptions struct {
+	// TypeHints includes the inferred host object types of stable locals.
+	TypeHints bool
+}
 
 // InlayHint is a label an editor shows inside the text without it being
 // part of the text. It encodes as the protocol's InlayHint.
 type InlayHint struct {
-	// Position is where the label is shown: the start of the argument.
+	// Position marks the end of the local name or the start of the argument.
 	Position Position `json:"position"`
-	// Label is the parameter name followed by a colon, such as "count:".
+	// Label is a type such as ": Bag" or a parameter name such as "count:".
 	Label string        `json:"label"`
 	Kind  InlayHintKind `json:"kind"`
 	// PaddingRight asks for a space between the label and the argument.
@@ -44,6 +58,15 @@ type InlayHint struct {
 // outside the source, inside a UTF-8 sequence or ending before it starts.
 // The result depends only on the view and the span.
 func (view *SemanticView) InlayHints(span Span) ([]InlayHint, error) {
+	return view.InlayHintsWithOptions(span, InlayHintOptions{})
+}
+
+// InlayHintsWithOptions returns the parameter name hints of InlayHints and,
+// with TypeHints enabled, type hints after local names inside the half-open
+// span. A local must have a named host object type, possibly optional, at
+// its declaration and must never be reassigned. Hints appear in source
+// order and the result is never nil on success.
+func (view *SemanticView) InlayHintsWithOptions(span Span, options InlayHintOptions) ([]InlayHint, error) {
 	if _, err := view.snapshot.sourceMap.SpanToRange(span); err != nil {
 		return nil, err
 	}
@@ -89,7 +112,43 @@ func (view *SemanticView) InlayHints(span Span) ([]InlayHint, error) {
 			Label:    hint.label, Kind: InlayHintParameter, PaddingRight: true,
 		}
 	}
+	if options.TypeHints {
+		hints = view.appendLocalTypeHints(hints, span)
+	}
 	return hints, nil
+}
+
+func (view *SemanticView) appendLocalTypeHints(hints []InlayHint, span Span) []InlayHint {
+	parameterCount := len(hints)
+	for _, binding := range view.bindings {
+		name := binding.Declaration()
+		if binding.Kind() != BindingLocal || name == nil || name.Missing() || binding.Reassigned() {
+			continue
+		}
+		offset := identifierSpan(name).End
+		if !span.Contains(offset) {
+			continue
+		}
+		value := view.BindingValue(binding)
+		if _, object := value.ObjectType(); !object {
+			continue
+		}
+		declared, _ := value.Type()
+		hints = append(hints, InlayHint{
+			Position: view.rangeOf(Span{Start: offset, End: offset}).Start,
+			Label:    ": " + declared.String(),
+			Kind:     InlayHintType,
+		})
+	}
+	if len(hints) > parameterCount {
+		slices.SortStableFunc(hints, func(left, right InlayHint) int {
+			if order := cmp.Compare(left.Position.Line, right.Position.Line); order != 0 {
+				return order
+			}
+			return cmp.Compare(left.Position.Character, right.Position.Character)
+		})
+	}
+	return hints
 }
 
 // argumentName reads one parameter directly from the resolved call. The

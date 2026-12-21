@@ -214,8 +214,10 @@
 // textDocument/foldingRange, textDocument/selectionRange and
 // textDocument/inlayHint answer with the values of
 // analysis.SyntaxSnapshot.FoldingRanges and SelectionRanges and of
-// analysis.SemanticView.InlayHints, whose hints name parameters and never
-// the implicit receiver of a method call. More positions than
+// analysis.SemanticView.InlayHintsWithOptions. By default inlay hints name
+// call parameters, leaving out the implicit receiver of a method call.
+// Clients that set initializationOptions.inlayTypeHints to true also see
+// inferred host object types after eligible local names. More positions than
 // analysis.MaxSelectionRangePositions are rejected with
 // [CodeInvalidParams], and a position whose ranges nest deeper than
 // analysis.MaxSelectionRangeDepth fails the request with

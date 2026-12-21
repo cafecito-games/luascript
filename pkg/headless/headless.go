@@ -30,15 +30,14 @@
 //     URI the document is open under in a language server. A fixture's URI
 //     follows from its name. The URI is echoed and never read.
 //   - [Query.Arguments]: named values, [Input.Arguments]. Each [Argument]
-//     is one flag of the command line, and [Query.RequestParams] places it
-//     in the params of the request. A fixture gives a string, a boolean or
+//     is one flag of the command line. [Query.RequestParams] places request
+//     arguments in the params. The [InlayTypeHintsArgument] is a session
+//     initialization option. A fixture gives a string, a boolean or
 //     an integer as a member of the "arguments" object of its case.json,
 //     and a place in the source ([ArgumentOffset], [ArgumentOffsets]) as a
 //     marker in the source, like the cursor.
 //
-// A query with further inputs declares arguments for them in [Queries];
-// nothing else needs to change for the command line and the fixtures to
-// carry them.
+// [Queries] declares the arguments the command line and fixtures accept.
 //
 // # Formatting
 //
@@ -67,6 +66,10 @@ import (
 // answers by publishing rather than by responding to a request. The answer
 // is the diagnostics array of the publication.
 const MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+// InlayTypeHintsArgument is the boolean argument for inlay-hints. It also
+// names the corresponding language server initialization option.
+const InlayTypeHintsArgument = "inlayTypeHints"
 
 // DefaultURI names the document in the result of a query with Query.URI
 // when Input.URI is empty. It is a name and never a location.
@@ -474,12 +477,16 @@ var queries = []Query{
 		},
 	},
 	{
-		Name:      "inlay-hints",
-		Summary:   "Print the parameter name hints of the call arguments in a range, or in the whole source.",
-		Method:    "textDocument/inlayHint",
-		Arguments: rangeArguments,
+		Name:    "inlay-hints",
+		Summary: "Print parameter name hints and, with --type-hints, inferred host type hints in a range or the whole source.",
+		Method:  "textDocument/inlayHint",
+		Arguments: slices.Concat(rangeArguments, []Argument{{
+			Name: InlayTypeHintsArgument, Flag: "type-hints", Kind: ArgumentBoolean,
+			Summary: "Include inferred host object types after stable local names",
+		}}),
 		answer: func(diagnosis *analysis.Diagnosis, input Input) (any, error) {
-			hints, err := diagnosis.View.InlayHints(spanOf(input.Arguments, len(input.Source)))
+			options := analysis.InlayHintOptions{TypeHints: input.Arguments.Boolean(InlayTypeHintsArgument)}
+			hints, err := diagnosis.View.InlayHintsWithOptions(spanOf(input.Arguments, len(input.Source)), options)
 			if errors.Is(err, analysis.ErrInvalidSpan) {
 				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 			}
@@ -706,8 +713,8 @@ func (query Query) DecodeArguments(data []byte) (Arguments, error) {
 
 // RequestParams returns the params of the language server request that asks
 // the query about the document open under uri: the document, the position
-// of the byte offset when the query has a cursor, and the arguments where
-// the request takes them. sourceMap is the source map of the document's
+// of the byte offset when the query has a cursor, and any arguments the
+// request takes directly. sourceMap is the source map of the document's
 // text, which turns the offset and every place among the arguments into a
 // protocol position. It fails as CheckArguments does, and for an offset or
 // a place outside the source or inside a UTF-8 sequence. A query answered

@@ -221,8 +221,12 @@ func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error
 	if err != nil {
 		return nil, err
 	}
+	initialize := map[string]any{"capabilities": headless.ClientCapabilities()}
+	if value, given := fixture.Arguments[headless.InlayTypeHintsArgument]; given {
+		initialize["initializationOptions"] = map[string]any{headless.InlayTypeHintsArgument: value}
+	}
 	messages := []any{
-		lsptest.RequestMessage(initializeID, "initialize", map[string]any{"capabilities": headless.ClientCapabilities()}),
+		lsptest.RequestMessage(initializeID, "initialize", initialize),
 		lsptest.NotificationMessage("initialized", map[string]any{}),
 		lsptest.NotificationMessage("textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{"uri": uri, "languageId": "lua", "version": 1, "text": string(fixture.Source)},

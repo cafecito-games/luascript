@@ -369,3 +369,75 @@ func TestEditingRequestsAreIsolatedPerDocumentAndRepeatable(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, wolf, request(wolfURI))
 }
+
+func TestInlayTypeHintsUseSessionOptionsAndLatestDocumentContext(t *testing.T) {
+	server := newServer(t, exampleOptions(t))
+	source := optionHook("local found = ctx.params.preview\nlocal bag = ctx.player.bag\nbag:take(items.pelt, 1)")
+	request := with(document(wolfURI), wholeRange(t, source))
+	contextOf := func(typeName string) map[string]any {
+		return map[string]any{
+			"schema_version": 1,
+			"conditions":     map[string]any{"kind": "npc", "level": 3},
+			"symbols":        map[string]any{"items": []any{map[string]any{"name": "pelt"}}},
+			"fields": map[string]any{
+				"Context.params": map[string]any{"preview": map[string]any{"type": typeName}},
+			},
+		}
+	}
+
+	options := []any{nil, true, false}
+	sessions := make([]*lsptest.Session, 0, len(options))
+	for _, option := range options {
+		session := start(t, server)
+		sessions = append(sessions, session)
+		initialize := map[string]any{"defaultContext": contextOf("Bag")}
+		if option != nil {
+			initialize["inlayTypeHints"] = option
+		}
+		_, err := session.Initialize(map[string]any{"initializationOptions": initialize})
+		require.NoError(t, err)
+		require.NoError(t, session.Open(wolfURI, 1, source))
+	}
+	for index, session := range sessions {
+		read := func() []analysis.InlayHint {
+			result, err := session.Call("textDocument/inlayHint", request)
+			require.NoError(t, err)
+			var hints []analysis.InlayHint
+			require.NoError(t, json.Unmarshal(result, &hints))
+			return hints
+		}
+		parameters := []analysis.InlayHint{
+			{Position: analysis.Position{Line: 4, Character: 9}, Label: "item:", Kind: analysis.InlayHintParameter, PaddingRight: true},
+			{Position: analysis.Position{Line: 4, Character: 21}, Label: "count:", Kind: analysis.InlayHintParameter, PaddingRight: true},
+		}
+		before, after := parameters, parameters
+		if options[index] == true {
+			found := analysis.InlayHint{Position: analysis.Position{Line: 2, Character: 11}, Label: ": Bag", Kind: analysis.InlayHintType}
+			bag := analysis.InlayHint{Position: analysis.Position{Line: 3, Character: 9}, Label: ": Bag", Kind: analysis.InlayHintType}
+			before = append([]analysis.InlayHint{found, bag}, parameters...)
+			found.Label = ": Player"
+			after = append([]analysis.InlayHint{found, bag}, parameters...)
+		}
+		assert.Equal(t, before, read())
+		require.NoError(t, session.SetContext(wolfURI, contextOf("Player")))
+		assert.Equal(t, after, read())
+		assert.Equal(t, after, read())
+	}
+}
+
+func TestInlayTypeHintsRejectMalformedSessionOptions(t *testing.T) {
+	server := newServer(t, exampleOptions(t))
+	for _, raw := range []string{`null`, `"true"`, `1`, `[]`, `{}`} {
+		t.Run(raw, func(t *testing.T) {
+			session := start(t, server)
+			_, err := session.Initialize(map[string]any{
+				"initializationOptions": map[string]any{"inlayTypeHints": json.RawMessage(raw)},
+			})
+			failure := responseError(t, err)
+			assert.Equal(t, int(lsp.CodeInvalidParams), failure.Code)
+			assert.Contains(t, failure.Message, "initializationOptions.inlayTypeHints")
+			_, err = session.Initialize(nil)
+			require.NoError(t, err)
+		})
+	}
+}
