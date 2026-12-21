@@ -90,8 +90,8 @@ type Limits struct {
 	// MaxQueuedRequests bounds the requests waiting for a worker. A request
 	// beyond it is answered at once with CodeRequestFailed.
 	MaxQueuedRequests int
-	// MaxCompletionItems bounds a completion list. A list that was cut says
-	// so in isIncomplete. It can be at most analysis.MaxCompletionItems.
+	// MaxCompletionItems bounds completion and inline completion lists. An
+	// ordinary completion list that was cut says so in isIncomplete. It can be at most analysis.MaxCompletionItems.
 	MaxCompletionItems int
 	// MaxDiagnostics bounds the diagnostics published for one document. A
 	// longer set keeps its first entries in published order and gains an
@@ -99,8 +99,9 @@ type Limits struct {
 	MaxDiagnostics int
 	// MaxResultBytes bounds one serialized result. A completion list is
 	// shortened to fit and marked incomplete, a diagnostic set is shortened
-	// with an analysis-limit warning naming LimitResultBytes, and any other
-	// result over it fails with CodeRequestFailed.
+	// with an analysis-limit warning, and inline completions keep the
+	// longest prefix that fits. An oversized first inline item and other
+	// results over the limit fail with CodeRequestFailed.
 	MaxResultBytes int
 	// DiagnosticDelay is how long after a change a document's diagnostics
 	// are computed, from the newest text and context at that moment, so a

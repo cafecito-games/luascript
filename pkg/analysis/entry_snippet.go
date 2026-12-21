@@ -101,6 +101,9 @@ func (request *completionRequest) entryCandidates(target *Node) []CompletionItem
 			snippet := EntryDefinitionSnippet(entry.Name, entry.Entry, request.snippets)
 			item.TextEdit.NewText = snippet.Text
 			item.InsertTextFormat = snippet.Format
+			if request.inline != nil {
+				request.inline.snippets[entry.Name] = EntryDefinitionSnippet(entry.Name, entry.Entry, true).Text
+			}
 		}
 		items = append(items, item)
 	}

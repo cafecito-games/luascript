@@ -207,6 +207,7 @@ type Query struct {
 	// command line lists them.
 	Arguments []Argument
 
+	check  func(arguments Arguments) error
 	answer func(diagnosis *analysis.Diagnosis, input Input) (any, error)
 	// params returns the members the request's params hold beyond the
 	// document and the position. With whole set it returns the complete
@@ -314,6 +315,7 @@ var queries = []Query{
 			return diagnosis.View.Completion(input.Offset, completionOptions)
 		},
 	},
+	inlineCompletionQuery(),
 	{
 		Name:    "hover",
 		Summary: "Print the hover at a byte offset, or null.",
@@ -616,6 +618,9 @@ func (query Query) CheckArguments(arguments Arguments) error {
 			return fmt.Errorf("%w: %s needs the argument %q", ErrInvalidInput, query.Name, declared.Name)
 		}
 	}
+	if query.check != nil {
+		return query.check(arguments)
+	}
 	return nil
 }
 
@@ -680,8 +685,8 @@ func (query Query) checkPlaces(sourceMap *analysis.SourceMap, arguments Argument
 
 // DecodeArguments reads the arguments of the query from a JSON object, the
 // "arguments" member of a fixture's case.json. It rejects anything but one
-// object, a member named twice and whatever CheckArguments rejects. Empty
-// data stands for no arguments.
+// object, a member named twice, unknown names and values of the wrong kind.
+// Empty data stands for no arguments.
 //
 // A place in the source has no JSON form, so naming one is rejected, and a
 // required one is not missed here: the caller adds the places it has, as a
@@ -782,9 +787,9 @@ func (query Query) RequestParams(uri string, sourceMap *analysis.SourceMap, offs
 
 // ClientCapabilities returns the capabilities member of the initialize
 // params of the client the headless queries answer for: one that inserts
-// snippets, reads Markdown, takes parameter labels as offsets, reads an
-// outline as nested symbols and prepares renames. It does not announce
-// textDocument.publishDiagnostics.relatedInformation,
+// snippets, previews inline completions, reads Markdown, takes parameter
+// labels as offsets, reads an outline as nested symbols and prepares renames.
+// It does not announce textDocument.publishDiagnostics.relatedInformation,
 // which would add a member that needs the document URI to each published
 // diagnostic, nor workspace.workspaceEdit.documentChanges, which would make
 // a rename name a document version that a query without a server has none
@@ -796,7 +801,8 @@ func ClientCapabilities() map[string]any {
 			"completion": map[string]any{"completionItem": map[string]any{
 				"snippetSupport": true, "documentationFormat": formats(),
 			}},
-			"hover": map[string]any{"contentFormat": formats()},
+			"inlineCompletion": struct{}{},
+			"hover":            map[string]any{"contentFormat": formats()},
 			"signatureHelp": map[string]any{"signatureInformation": map[string]any{
 				"documentationFormat":  formats(),
 				"parameterInformation": map[string]any{"labelOffsetSupport": true},

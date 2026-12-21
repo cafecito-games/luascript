@@ -296,6 +296,7 @@ type completionRequest struct {
 	cursor   cursorWord
 	format   MarkupKind
 	snippets bool
+	inline   *inlinePreview
 }
 
 func (request *completionRequest) candidates() []CompletionItem {
@@ -561,6 +562,9 @@ func bareParameterList(parameters []string) string {
 // memberItem builds the item of a host or sandbox declaration.
 func (request *completionRequest) memberItem(member *Member) CompletionItem {
 	item := plainItem(member.name, memberCompletionKind(request.view, member))
+	if request.inline != nil {
+		return request.inline.memberItem(item, directSignature(member))
+	}
 	item.Detail = member.detail
 	if item.Detail == "" {
 		item.Detail = headline(member)

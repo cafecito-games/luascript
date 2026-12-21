@@ -1,0 +1,28 @@
+[
+  {
+    "insertText": "items.pelt",
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 22
+      },
+      "end": {
+        "line": 2,
+        "character": 24
+      }
+    }
+  },
+  {
+    "insertText": "items",
+    "range": {
+      "start": {
+        "line": 2,
+        "character": 22
+      },
+      "end": {
+        "line": 2,
+        "character": 24
+      }
+    }
+  }
+]

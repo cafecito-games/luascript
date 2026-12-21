@@ -54,7 +54,7 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		assert.Equal(t, listed.Method, found.Method)
 	}
 	assert.Equal(t, map[string]bool{
-		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
+		"complete": true, "inline-completion": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
 		"highlight": true, "prepare-rename": true, "rename": true, "symbol-references": true,
 		"symbol-at-position":     true,
@@ -261,6 +261,7 @@ func TestClientCapabilitiesAnnounceTheHeadlessClient(t *testing.T) {
 	encoded := encode(t, headless.ClientCapabilities())
 	assert.JSONEq(t, `{"textDocument":{
 		"completion":{"completionItem":{"snippetSupport":true,"documentationFormat":["markdown","plaintext"]}},
+		"inlineCompletion":{},
 		"hover":{"contentFormat":["markdown","plaintext"]},
 		"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown","plaintext"],"parameterInformation":{"labelOffsetSupport":true}}},
 		"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},

@@ -1,0 +1,1 @@
+{"schema_version": 1, "query": "inline-completion", "expected": "expected.json", "arguments": {"triggerKind": 2}}
