@@ -206,6 +206,7 @@ type Function struct {
 	name       string
 	parameters []*Binding
 	variadic   bool
+	varargName string
 	hasGoto    bool
 	returns    []*Node
 	entries    []string
@@ -735,7 +736,8 @@ func (resolution *resolver) functionBody(node *Node, name string, implicitSelf b
 			case NodeVarargParameter:
 				function.variadic = true
 				if named := presentChild(parameter, RoleName); named != nil {
-					resolution.declare(named, named.Text(), BindingVarargParameter, scope.start)
+					function.varargName = named.Text()
+					resolution.declare(named, function.varargName, BindingVarargParameter, scope.start)
 				}
 			}
 		}

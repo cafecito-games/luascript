@@ -192,7 +192,7 @@ text.
 | `folding-ranges-missing-end` | folding-ranges | Incomplete source folds the closed loop and not the constructs without an `end` |
 | `selection-ranges-nested` | selection-ranges | Three markers: from a name out to the document, from a keyword, and at the end of the source |
 | `selection-ranges-after-emoji-crlf` | selection-ranges | A comment and a string after non-BMP characters with CRLF line endings |
-| `inlay-hints-host-and-local-calls` | inlay-hints | Host, local and builtin calls: no hint for the implicit receiver, for a written-out receiver, or for an argument named like its parameter |
+| `inlay-hints-host-and-local-calls` | inlay-hints | Host, local and builtin calls skip receivers and arguments named like their parameter. Only the first named vararg gets a hint |
 | `inlay-hints-in-range-after-emoji-crlf` | inlay-hints | Two markers bound the range to one line, after a non-BMP character with CRLF |
 | `format-indents-with-tabs` | format | Indentation, continuation lines, operators, tables and comments with the default tab |
 | `format-two-spaces-crlf-keeps-strings-and-comments` | format | Two spaces a level over CRLF; strings, long strings, comments and their inner whitespace untouched |

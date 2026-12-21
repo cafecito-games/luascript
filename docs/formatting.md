@@ -161,7 +161,8 @@ is closed by `until` and gets no insertion.
   method call is implicit and gets no hint, so `bag:take(items.pelt, 1)` labels
   `item:` and `count:` only. An argument that is a variable or member with the
   parameter's own name gets no hint, and neither does an argument of a call
-  whose callee the analysis cannot resolve.
+  whose callee the analysis cannot resolve. A named variadic parameter
+  such as `...extras` labels only its first argument. A bare `...` gets no hint.
 
 A document over the active source limit is never analyzed. The server answers
 `null` to all six requests for it, and the command line reports the limit.

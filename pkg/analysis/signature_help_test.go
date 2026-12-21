@@ -173,6 +173,12 @@ func TestSignatureHelpForVariadicBuiltinAndDocumentFunctions(t *testing.T) {
 	assert.Equal(t, []string{"s", "..."}, parameterTexts(format.Signatures[0]))
 	assert.Equal(t, 1, format.ActiveParameter)
 
+	named := signatureAt(t, context, "local function helper(first, ...rest) end\nhelper(1, 2, ▮", SignatureHelpOptions{})
+	require.NotNil(t, named)
+	assert.Equal(t, "helper(first, ...rest)", named.Signatures[0].Label)
+	assert.Equal(t, []string{"first", "...rest"}, parameterTexts(named.Signatures[0]))
+	assert.Equal(t, 1, named.ActiveParameter)
+
 	local := signatureAt(t, context, "local function helper(first, second, ...) end\nhelper(1, ▮", SignatureHelpOptions{})
 	require.NotNil(t, local)
 	assert.Equal(t, "helper(first, second, ...)", local.Signatures[0].Label)

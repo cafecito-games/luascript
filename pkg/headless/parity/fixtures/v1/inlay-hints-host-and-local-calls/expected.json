@@ -46,6 +46,15 @@
   },
   {
     "position": {
+      "line": 13,
+      "character": 23
+    },
+    "label": "extras:",
+    "kind": 2,
+    "paddingRight": true
+  },
+  {
+    "position": {
       "line": 14,
       "character": 17
     },

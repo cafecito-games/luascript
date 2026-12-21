@@ -60,19 +60,21 @@ func (view *SemanticView) InlayHints(span Span) ([]InlayHint, error) {
 			continue
 		}
 		list := node.ChildWithRole(RoleArguments)
-		call, resolved := view.CallOf(node)
+		call, resolved := view.calls[node]
 		if list == nil || !resolved {
 			continue
 		}
-		names, shift := view.argumentNames(call)
+		var builtin callableText
+		if call.member != nil && call.member.kind == MemberBuiltin {
+			builtin, _ = builtinCallable(call.member)
+		}
 		position := -1
 		for argument := range list.ChildrenWithRole(RoleArgument) {
 			position++
-			index := position + shift
-			if index < 0 || index >= len(names) || argument.Missing() || !span.Contains(argument.span.Start) {
+			if argument.Missing() || !span.Contains(argument.span.Start) {
 				continue
 			}
-			name := names[index]
+			name := call.argumentName(position, builtin)
 			if name == "" || name == "..." || repeatsName(argument, name) {
 				continue
 			}
@@ -90,39 +92,34 @@ func (view *SemanticView) InlayHints(span Span) ([]InlayHint, error) {
 	return hints, nil
 }
 
-// argumentNames returns the parameter names of the declaration a call
-// invokes, and the shift from the index of a written argument to its
-// parameter. A negative index is a receiver written as an argument.
-func (view *SemanticView) argumentNames(call Call) (names []string, shift int) {
-	switch {
-	case call.Signature != nil:
-		names = make([]string, len(call.Signature.Params))
-		for index, parameter := range call.Signature.Params {
-			names[index] = parameter.Name
+// argumentName reads one parameter directly from the resolved call. The
+// public CallOf also copies the signature and results, which hints never
+// need. Only a builtin needs a parameter list parsed from display text.
+func (call *callRecord) argumentName(position int, builtin callableText) string {
+	if call.signature != nil {
+		index := position + call.parameterOffset
+		if index >= 0 && index < len(call.signature.Params) {
+			return call.signature.Params[index].Name
 		}
-		return names, call.ParameterOffset
-	case call.Member != nil && call.Member.kind == MemberBuiltin:
-		callable, isFunction := builtinCallable(call.Member)
-		if !isFunction {
-			return nil, 0
-		}
-		for _, parameter := range callable.parameters {
-			names = append(names, callable.label[parameter.Start:parameter.End])
-		}
-		if call.Method {
-			shift = 1
-		}
-		return names, shift
-	case call.Function != nil:
-		switch implicitSelf := declaresImplicitSelf(call.Function); {
-		case implicitSelf && !call.Method:
-			shift = -1
-		case !implicitSelf && call.Method:
-			shift = 1
-		}
-		return functionParameterNames(call.Function, false), shift
+		return ""
 	}
-	return nil, 0
+	// Document functions and builtins include the receiver in their
+	// parameter list, so a colon call consumes the first slot.
+	if call.method {
+		position++
+	}
+	if function := call.function; function != nil {
+		if position == len(function.parameters) {
+			return function.varargName
+		}
+		if position < len(function.parameters) && function.parameters[position].kind != BindingImplicitSelf {
+			return function.parameters[position].name
+		}
+	} else if position < len(builtin.parameters) {
+		span := builtin.parameters[position]
+		return builtin.label[span.Start:span.End]
+	}
+	return ""
 }
 
 // repeatsName reports whether an argument already reads as the parameter
