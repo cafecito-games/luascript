@@ -11,7 +11,7 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/cafecito-games/luascript)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Install](#install) · [Agent skill](#agent-skill) · [Quick start](#quick-start) · [Quotas](#quotas) · [Per-frame execution](#per-frame-execution) · [Host values](#host-values) · [CLI](#cli) · [Lua surface](#lua-surface) · [Conformance](#conformance) · [Performance](#performance)
+[Install](#install) · [Agent skill](#agent-skill) · [Quick start](#quick-start) · [Quotas](#quotas) · [Per-frame execution](#per-frame-execution) · [Host values](#host-values) · [CLI](#cli) · [VS Code](docs/vscode.md) · [Lua surface](#lua-surface) · [Conformance](#conformance) · [Performance](#performance)
 
 </div>
 
@@ -78,24 +78,70 @@ Four properties carry the design:
 
 ## Install
 
-As a library:
+Install the LuaScript CLI for [Linux](#linux), [macOS](#macos-with-homebrew)
+or [Windows](#windows). Open a new terminal and run `luascript -version`
+to check the installation.
+
+**Using [VS Code](docs/vscode.md)?** The language server was added after
+v0.7.1. If `luascript lsp --help` doesn't list `--profile`,
+[install from the main branch](#install-with-go).
+
+### Linux
+
+From the [latest release](https://github.com/cafecito-games/luascript/releases/latest),
+download the archive ending in `linux_amd64.tar.gz` for x86-64 or
+`linux_arm64.tar.gz` for ARM64. Run these commands in a directory containing
+just that download.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+tar -xzf luascript_*_linux_*.tar.gz -C "$HOME/.local/bin" luascript
+```
+
+Make sure `$HOME/.local/bin` is on your `PATH`.
+
+### macOS with Homebrew
+
+Install the LuaScript cask with [Homebrew](https://brew.sh/).
+
+```sh
+brew install --cask cafecito-games/tap/luascript
+```
+
+The [latest release](https://github.com/cafecito-games/luascript/releases/latest)
+also includes `darwin_arm64.tar.gz` archives for Apple silicon and
+`darwin_amd64.tar.gz` archives for Intel Macs.
+
+### Windows
+
+1. Download the archive ending in `windows_amd64.zip` for x64 or
+   `windows_arm64.zip` for ARM64 from the
+   [latest release](https://github.com/cafecito-games/luascript/releases/latest).
+2. Extract `luascript.exe` into a folder such as `C:\Tools\LuaScript`.
+3. Open **Edit environment variables for your account** from Start.
+   Under **User variables**, select **Path → Edit → New** and add the folder
+   containing `luascript.exe`. Restart any open terminals and editors.
+
+### Install with Go
+
+With Go 1.26 or later, install the CLI from the main branch for unreleased
+features, or replace `@main` with `@latest` for the latest release.
+
+```sh
+go install github.com/cafecito-games/luascript/cmd/luascript@main
+```
+
+Put the directory printed by `go env GOBIN` on your `PATH` before any older
+LuaScript installation. If the output is empty, use the `bin` directory
+under the path printed by `go env GOPATH`. Restart VS Code if it was open.
+
+### Go library
+
+To embed LuaScript in a Go application, run this in your module directory.
 
 ```sh
 go get github.com/cafecito-games/luascript
 ```
-
-The CLI, for trying snippets and inspecting quota usage:
-
-```sh
-brew install cafecito-games/tap/luascript
-```
-
-```sh
-go install github.com/cafecito-games/luascript/cmd/luascript@latest
-```
-
-Prebuilt macOS, Linux, and Windows binaries for `amd64` and `arm64` are
-attached to every [release](https://github.com/cafecito-games/luascript/releases/latest).
 
 ### Agent skill
 
@@ -780,6 +826,9 @@ uses, err := view.SymbolReferences(uri, "items", "pelt")
   name and the returned range covers the name alone.
 
 ## Language server
+
+[Set up LuaScript in VS Code](docs/vscode.md) to get completions, diagnostics,
+navigation and formatting in `.lua` files, with an optional host profile.
 
 `pkg/lsp` serves those queries and the diagnostics over LSP 3.17 on two
 streams. The stock binary runs it on stdin and stdout, and a host binary runs
