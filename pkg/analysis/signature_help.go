@@ -156,6 +156,16 @@ func (view *SemanticView) callSignature(call Call) (callable callableText, shift
 			return displayed, call.ParameterOffset, variadic, true
 		}
 		return typedCallable(qualifiedName(call.Member), "", signature), call.ParameterOffset, variadic, true
+	case call.Signature != nil:
+		// A function value with a declared signature and no declaration of
+		// its own, such as the function a host method returns.
+		signature := *call.Signature
+		variadic = len(signature.Params) > 0 && signature.Params[len(signature.Params)-1].Variadic
+		name := "function"
+		if callee := call.Node.ChildWithRole(RoleCallee); callee != nil && callee.kind == NodeNameExpression {
+			name = callee.Text()
+		}
+		return typedCallable(name, "", signature), call.ParameterOffset, variadic, true
 	case call.Member != nil && call.Member.kind == MemberBuiltin:
 		callable, ok = builtinCallable(call.Member)
 		if !ok {

@@ -179,6 +179,12 @@ func TestCompletionOffersStringMethodsByAccessStyle(t *testing.T) {
 	assert.Empty(t, completeAt(t, context, "string:▮", CompletionOptions{}).Items)
 }
 
+func TestCompletionSkipsTableKeysThatAreNotIdentifiers(t *testing.T) {
+	context := exampleContext(t)
+	source := "local t = {[\"full name\"] = 1, [\"end\"] = 2, [\"global\"] = 3, size = 4}\nreturn t.▮"
+	assert.Equal(t, []string{"global", "size"}, completionLabels(completeAt(t, context, source, CompletionOptions{})))
+}
+
 func TestCompletionHidesExcludedBuiltins(t *testing.T) {
 	context := exampleContext(t)
 	general := completionLabels(completeAt(t, context, optionHook("▮"), CompletionOptions{}))
@@ -200,6 +206,12 @@ func TestCompletionHidesForbiddenMembers(t *testing.T) {
 	context := exampleContext(t)
 	assert.Empty(t, completeAt(t, context, noticeHook("ctx.player.bag:▮"), CompletionOptions{}).Items)
 	assert.Equal(t, []string{"take"}, completionLabels(completeAt(t, context, optionHook("ctx.player.bag:▮"), CompletionOptions{})))
+
+	alias := "local take = ctx.player.bag.take\nlocal bag = ctx.player.bag\nta▮"
+	forbidden := completionLabels(completeAt(t, context, noticeHook(alias), CompletionOptions{}))
+	assert.NotContains(t, forbidden, "take", "an alias of a forbidden method is as forbidden")
+	assert.Contains(t, forbidden, "bag")
+	assert.Contains(t, completionLabels(completeAt(t, context, optionHook(alias), CompletionOptions{})), "take")
 
 	helper := "local npc = {}\nlocal function drain(bag)\nbag:▮\nend\n"
 	reached := helper + "function npc.on_notice(ctx)\ndrain(ctx.player.bag)\nend\nreturn npc"
@@ -284,6 +296,13 @@ func TestCompletionOffersOnlyMissingAvailableEntries(t *testing.T) {
 	assert.Equal(t, TextEdit{Range: cursorRange(1, 13, 22), NewText: "on_notice"}, renamed.Items[0].TextEdit,
 		"an existing parameter list is kept")
 	assert.Equal(t, InsertTextPlain, renamed.Items[0].InsertTextFormat)
+
+	spaced := completeAt(t, context, "local npc = {}\nfunction npc.on_no▮tice --[[ kept ]] (ctx)\nend\nreturn npc", CompletionOptions{})
+	require.Equal(t, []string{"on_notice", "on_option_chosen"}, completionLabels(spaced))
+	assert.Equal(t, "on_notice", spaced.Items[0].TextEdit.NewText, "blank space before the parameter list still keeps it")
+	emptied := completeAt(t, context, "local npc = {}\nfunction npc.▮(ctx)\nend\nreturn npc", snippets)
+	require.NotEmpty(t, emptied.Items)
+	assert.Equal(t, "on_notice", emptied.Items[0].TextEdit.NewText)
 
 	assert.Empty(t, completeAt(t, context, "local npc = {}\nfunction npc:▮", snippets).Items)
 

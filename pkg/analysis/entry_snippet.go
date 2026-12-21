@@ -85,12 +85,12 @@ func (request *completionRequest) entryCandidates(target *Node) []CompletionItem
 		return nil
 	}
 	// A statement that already has its parameter list keeps it: only the
-	// name is replaced.
+	// name is replaced. Blank space and comments may separate the two.
 	nameOnly := false
 	snapshot := view.snapshot
-	if next, ok := snapshot.TokenAt(request.cursor.replace.End); ok {
-		following := snapshot.Token(next)
-		nameOnly = following.Text == "(" && following.Span.Start == request.cursor.replace.End
+	if parameters := target.parent.ChildWithRole(RoleParameters); parameters != nil && !parameters.Missing() {
+		first, end := parameters.TokenRange()
+		nameOnly = first < end && snapshot.Token(first).Text == "(" && snapshot.Token(first).Span.Start >= request.cursor.replace.End
 	}
 	var items []CompletionItem
 	for _, entry := range view.missingEntries(target.parent) {

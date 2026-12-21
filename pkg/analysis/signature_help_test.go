@@ -190,6 +190,29 @@ func TestSignatureHelpForVariadicBuiltinAndDocumentFunctions(t *testing.T) {
 	assert.Equal(t, 1, dotted.ActiveParameter)
 }
 
+func TestSignatureHelpForReturnedFunctionValues(t *testing.T) {
+	profile := DefaultProfile()
+	handler := FunctionType(Signature{Params: []Parameter{
+		{Name: "item", Type: NamedType(TypeString)},
+		{Name: "count", Type: NamedType(TypeInteger)},
+	}})
+	profile.Globals = map[string]Global{"makeHandler": {Type: FunctionType(Signature{Returns: []Type{handler}})}}
+	validated, err := ValidateProfile(profile)
+	require.NoError(t, err)
+	context, err := validated.ValidateContext(EmptyDocumentContext())
+	require.NoError(t, err)
+
+	named := signatureAt(t, context, "local handler = makeHandler()\nhandler(1, ▮", SignatureHelpOptions{})
+	require.NotNil(t, named)
+	assert.Equal(t, "handler(item: string, count: integer) -> ()", named.Signatures[0].Label)
+	assert.Equal(t, 1, named.ActiveParameter)
+	assert.Nil(t, named.Signatures[0].Documentation)
+
+	direct := signatureAt(t, context, "makeHandler()(▮", SignatureHelpOptions{})
+	require.NotNil(t, direct)
+	assert.Equal(t, "function(item: string, count: integer) -> ()", direct.Signatures[0].Label)
+}
+
 func TestSignatureHelpIsNullOutsideKnownCalls(t *testing.T) {
 	context := exampleContext(t)
 	for _, source := range []string{

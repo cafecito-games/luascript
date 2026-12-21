@@ -318,7 +318,7 @@ func (request *completionRequest) memberCandidates(access *Node, colon bool) []C
 	stringValue := receiver.kind == ValueTyped
 	var items []CompletionItem
 	for _, member := range view.Members(receiver) {
-		if !request.offered(member) {
+		if !request.offered(member) || !request.writable(member.name) {
 			continue
 		}
 		var field TableField
@@ -355,6 +355,17 @@ func (request *completionRequest) memberCandidates(access *Node, colon bool) []C
 // builtins never get this far, because the narrowed catalog omits them.
 func (request *completionRequest) offered(member *Member) bool {
 	return member.available && len(request.view.ForbiddenEffectsAt(request.offset, member)) == 0
+}
+
+// writable reports whether name can follow "." or ":" as written. A table
+// key that is a reserved word or no identifier at all needs an index
+// expression, which a replacement of the identifier cannot produce.
+func (request *completionRequest) writable(name string) bool {
+	if !isIdentifierName(name) {
+		return false
+	}
+	_, reserved := slices.BinarySearch(completionKeywords(request.view.snapshot.Options().ReservedGlobal), name)
+	return !reserved
 }
 
 // declaresName reports whether the cursor is where a new name is written
@@ -424,7 +435,9 @@ func (request *completionRequest) scopeCandidates() []CompletionItem {
 
 	items := request.expectedSymbols(taken)
 	for _, entry := range visible {
-		items = append(items, request.bindingItem(entry.Binding))
+		if item, ok := request.bindingItem(entry.Binding); ok {
+			items = append(items, item)
+		}
 	}
 	for _, name := range sortedNames(view.members.profile.Globals) {
 		if taken[name] {
@@ -476,7 +489,7 @@ func (request *completionRequest) expectedSymbols(shadowed map[string]bool) []Co
 		}
 		for _, declared := range view.members.setMembers(set) {
 			symbol := view.members.symbol(set, declared)
-			if !request.offered(symbol) {
+			if !request.offered(symbol) || !request.writable(symbol.name) {
 				continue
 			}
 			item := request.memberItem(symbol)
@@ -600,10 +613,20 @@ func tableFieldItem(field TableField) CompletionItem {
 
 // bindingItem builds the item of a local name. Its type is the one the
 // binding is declared with, which a reassigned binding may no longer hold.
-func (request *completionRequest) bindingItem(binding *Binding) CompletionItem {
+// A local that still holds a host or sandbox callable stands for that
+// declaration, so it is offered only where the declaration is: an alias of
+// a method an entry forbids is as forbidden as the method.
+func (request *completionRequest) bindingItem(binding *Binding) (CompletionItem, bool) {
 	value := unknownValue
 	if !binding.Reassigned() {
 		value = request.view.BindingValue(binding)
+	}
+	if callee := value.member; callee != nil && !request.offered(callee) {
+		switch {
+		case value.kind == ValueMethod, value.kind == ValueBuiltin,
+			value.kind == ValueTyped && value.declared.Kind() == TypeKindFunction:
+			return CompletionItem{}, false
+		}
 	}
 	item := plainItem(binding.name, CompletionKindVariable)
 	item.Detail = bindingHeadline(binding, value)
@@ -614,7 +637,7 @@ func (request *completionRequest) bindingItem(binding *Binding) CompletionItem {
 	case value.Known():
 		item.LabelDetails = labelDetails("", describeValue(value))
 	}
-	return item
+	return item, true
 }
 
 var reservedWords = [...]string{
