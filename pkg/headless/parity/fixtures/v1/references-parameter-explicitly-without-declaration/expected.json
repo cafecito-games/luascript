@@ -1,0 +1,41 @@
+[
+  {
+    "uri": "luascript-fixture:/references-parameter-explicitly-without-declaration",
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 2
+      },
+      "end": {
+        "line": 3,
+        "character": 7
+      }
+    }
+  },
+  {
+    "uri": "luascript-fixture:/references-parameter-explicitly-without-declaration",
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 10
+      },
+      "end": {
+        "line": 3,
+        "character": 15
+      }
+    }
+  },
+  {
+    "uri": "luascript-fixture:/references-parameter-explicitly-without-declaration",
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 9
+      },
+      "end": {
+        "line": 4,
+        "character": 14
+      }
+    }
+  }
+]

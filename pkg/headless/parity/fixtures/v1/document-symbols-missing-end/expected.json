@@ -1,0 +1,79 @@
+[
+  {
+    "name": "helper",
+    "detail": "(bag)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 1,
+        "character": 0
+      },
+      "end": {
+        "line": 3,
+        "character": 3
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 1,
+        "character": 15
+      },
+      "end": {
+        "line": 1,
+        "character": 21
+      }
+    }
+  },
+  {
+    "name": "npc.on_notice",
+    "detail": "entry on_notice (ctx)",
+    "kind": 12,
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 0
+      },
+      "end": {
+        "line": 9,
+        "character": 10
+      }
+    },
+    "selectionRange": {
+      "start": {
+        "line": 4,
+        "character": 13
+      },
+      "end": {
+        "line": 4,
+        "character": 22
+      }
+    },
+    "children": [
+      {
+        "name": "inner",
+        "detail": "()",
+        "kind": 12,
+        "range": {
+          "start": {
+            "line": 5,
+            "character": 2
+          },
+          "end": {
+            "line": 5,
+            "character": 28
+          }
+        },
+        "selectionRange": {
+          "start": {
+            "line": 5,
+            "character": 17
+          },
+          "end": {
+            "line": 5,
+            "character": 22
+          }
+        }
+      }
+    ]
+  }
+]

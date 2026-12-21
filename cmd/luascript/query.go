@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/cafecito-games/luascript/pkg/analysis"
 	"github.com/cafecito-games/luascript/pkg/headless"
@@ -36,15 +37,61 @@ func queryNames() []string {
 }
 
 func queryUsage(query headless.Query) string {
-	offset := ""
+	var inputs strings.Builder
 	if query.Cursor {
-		offset = " --offset <bytes>"
+		inputs.WriteString(" --offset <bytes>")
 	}
 	if query.URI {
-		offset += " [--uri <uri>]"
+		inputs.WriteString(" [--uri <uri>]")
+	}
+	for _, argument := range query.Arguments {
+		usage := "--" + argument.Flag
+		if argument.Kind != headless.ArgumentBoolean {
+			usage += " <" + argument.Kind.String() + ">"
+		}
+		if !argument.Required {
+			usage = "[" + usage + "]"
+		}
+		inputs.WriteString(" " + usage)
 	}
 	return fmt.Sprintf("Usage: luascript %s [--json] [--profile <profile.json>] [--context <context.json>]%s <script.lua | ->\n%s",
-		query.Name, offset, query.Summary)
+		query.Name, inputs.String(), query.Summary)
+}
+
+// defineQueryArguments gives each argument a query declares its flag. The
+// flag set holds the values, which queryArguments reads back.
+func defineQueryArguments(flags *flag.FlagSet, query headless.Query) {
+	for _, argument := range query.Arguments {
+		switch argument.Kind {
+		case headless.ArgumentString:
+			flags.String(argument.Flag, "", argument.Summary)
+		case headless.ArgumentBoolean:
+			flags.Bool(argument.Flag, false, argument.Summary)
+		case headless.ArgumentInteger:
+			flags.Int(argument.Flag, 0, argument.Summary)
+		}
+	}
+}
+
+// queryArguments collects the arguments whose flags were given. A flag left
+// out leaves its argument absent, which is an error only when the query
+// requires it.
+func queryArguments(query headless.Query, flags *flag.FlagSet, given map[string]bool) (headless.Arguments, error) {
+	arguments := headless.Arguments{}
+	for _, argument := range query.Arguments {
+		if !given[argument.Flag] {
+			if argument.Required {
+				return nil, invalidInput("--%s is required: %s", argument.Flag, argument.Summary)
+			}
+			continue
+		}
+		value, readable := flags.Lookup(argument.Flag).Value.(flag.Getter)
+		if !readable {
+			return nil, fmt.Errorf("the flag --%s holds no readable value", argument.Flag)
+		}
+		arguments[argument.Name] = value.Get()
+	}
+	return arguments, nil
 }
 
 // invalidInputError marks a failure the caller fixes by changing what it
@@ -105,6 +152,10 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 	case given["uri"] && opts.documentURI == "":
 		return nil, invalidInput("--uri needs the name of the document")
 	}
+	arguments, err := queryArguments(query, flags, given)
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range []struct{ flag, path string }{{"profile", opts.profilePath}, {"context", opts.contextPath}} {
 		switch {
 		case given[file.flag] && file.path == "":
@@ -126,7 +177,9 @@ func answerQuery(query headless.Query, opts options, flags *flag.FlagSet, input 
 	if err != nil {
 		return nil, err
 	}
-	return query.Answer(headless.Input{Source: source, Offset: opts.offset, URI: opts.documentURI, Context: documentContext})
+	return query.Answer(headless.Input{
+		Source: source, Offset: opts.offset, URI: opts.documentURI, Arguments: arguments, Context: documentContext,
+	})
 }
 
 // queryProfile returns the named profile, or the default profile when none

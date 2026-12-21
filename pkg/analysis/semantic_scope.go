@@ -373,6 +373,22 @@ func (resolution *resolver) declare(declaration *Node, name string, kind Binding
 	return binding
 }
 
+// identifierText returns the identifier of a name node. The node of a
+// declared name also covers its attribute, as in "limit <const>", which is
+// not part of the name.
+func identifierText(name *Node) string {
+	return name.snapshot.source[identifierSpan(name).Start:identifierSpan(name).End]
+}
+
+// identifierSpan returns the span of the identifier of a name node, without
+// an attribute that follows it.
+func identifierSpan(name *Node) Span {
+	if name.token == noToken {
+		return name.span
+	}
+	return name.snapshot.tokens[name.token].span
+}
+
 func attributeName(attribute *Node) string {
 	if identifying, ok := attribute.Token(); ok {
 		return identifying.Text
@@ -488,7 +504,7 @@ func (resolution *resolver) statement(statement *Node) {
 		visibleFrom := resolution.visibleAfter(statement)
 		for _, child := range statement.children {
 			if child.role == RoleName && child.kind == NodeName {
-				resolution.declare(child, child.Text(), BindingLocal, visibleFrom)
+				resolution.declare(child, identifierText(child), BindingLocal, visibleFrom)
 			}
 		}
 	case NodeLocalFunctionStatement:
@@ -525,7 +541,7 @@ func (resolution *resolver) statement(statement *Node) {
 		resolution.expressions(statement, RoleValue)
 		for _, child := range statement.children {
 			if child.role == RoleName && child.kind == NodeName {
-				resolution.view.scriptGlobals[child.Text()] = true
+				resolution.view.scriptGlobals[identifierText(child)] = true
 			}
 		}
 	case NodeAssignmentStatement:
@@ -607,15 +623,28 @@ func (resolution *resolver) expression(root *Node) {
 // literalName names a function expression after the place it is directly
 // stored in: a local, an assignment target or a named table field.
 func literalName(literal *Node) string {
+	target := literalTarget(literal)
+	switch {
+	case target == nil:
+		return ""
+	case target.kind == NodeName:
+		return identifierText(target)
+	}
+	return target.Text()
+}
+
+// literalTarget returns the node a function expression is directly stored
+// under: the name of a table field, the declared name of a local or the
+// assignment target at the same position. It returns nil when there is
+// none.
+func literalTarget(literal *Node) *Node {
 	parent := literal.parent
 	if parent == nil || literal.role != RoleValue {
-		return ""
+		return nil
 	}
 	switch parent.kind {
 	case NodeTableField:
-		if name := presentChild(parent, RoleName); name != nil {
-			return name.Text()
-		}
+		return presentChild(parent, RoleName)
 	case NodeLocalStatement, NodeAssignmentStatement:
 		role := RoleName
 		if parent.kind == NodeAssignmentStatement {
@@ -636,14 +665,14 @@ func literalName(literal *Node) string {
 			}
 			if position == 0 {
 				if sibling.Missing() {
-					return ""
+					return nil
 				}
-				return sibling.Text()
+				return sibling
 			}
 			position--
 		}
 	}
-	return ""
+	return nil
 }
 
 func (resolution *resolver) functionBody(node *Node, name string, implicitSelf bool) {

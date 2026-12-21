@@ -212,6 +212,7 @@ func newFlagSet(command string, legacy bool, opts *options, flagOutput *bytes.Bu
 		if query.URI {
 			flags.StringVar(&opts.documentURI, "uri", headless.DefaultURI, "Name of the document in the result; it is never resolved or read")
 		}
+		defineQueryArguments(flags, query)
 		flags.Usage = func() {
 			fmt.Fprintln(flagOutput, usageText(command, legacy))
 			flags.PrintDefaults()

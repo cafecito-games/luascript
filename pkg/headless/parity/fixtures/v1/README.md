@@ -10,14 +10,52 @@ layout; in short:
 | `profile.json` | Host profile, schema version 1 |
 | `context.json` | Document context, schema version 1 |
 | `source.lua` | UTF-8 source. A query at a cursor holds the marker `▮` (U+25AE) exactly once; `diagnose` holds none. |
-| `case.json` | `{"schema_version":1,"query":"<name>","expected":"expected.json"}` and nothing else |
+| `case.json` | `{"schema_version":1,"query":"<name>","expected":"expected.json"}`, plus `"arguments":{...}` for a query that declares arguments, and nothing else |
 | `expected.json` | The expected raw result as one JSON value |
 
-`query` is `complete`, `hover`, `signature-help`, `diagnose`, or `code-actions`.
-The marker is removed before analysis. Its byte offset is the `--offset` of the command line,
-and the same place in zero-based lines and UTF-16 code units is the position of
-the language server request. Results are compared as JSON values: whitespace
-and the order of object members do not matter, the order of every array does.
+`query` is the name of a headless query, which is also its subcommand:
+
+| Query | Cursor marker | Names the document | `arguments` |
+|---|---|---|---|
+| `complete`, `hover`, `signature-help` | one | no | none |
+| `diagnose` | none | no | none |
+| `code-actions` | one | yes | none |
+| `semantic-tokens`, `document-symbols` | none | no | none |
+| `definition` | one | yes | none |
+| `references` | one | yes | `includeDeclaration` (boolean, optional, default `false`) |
+| `highlight` | one | no | none |
+| `rename` | one | yes | `newName` (string, required) |
+| `symbol-references` | none | yes | `set` and `name` (strings, required) |
+
+The marker is removed before analysis. Its byte offset is the `--offset` of the
+command line, and the same place in zero-based lines and UTF-16 code units is
+the position of the language server request. Results are compared as JSON
+values: whitespace and the order of object members do not matter, the order of
+every array does.
+
+### Arguments
+
+`arguments` is an optional member added to layout version 1. It is an object
+with one member per argument the query declares, keyed by the name the language
+server request uses for it:
+
+```json
+{"schema_version":1,"query":"rename","arguments":{"newName":"total"},"expected":"expected.json"}
+```
+
+A case without the member reads exactly as before, so fixtures written before
+the addition are unchanged. A reader rejects a member the query does not
+declare, a value of another JSON type, a member given twice, and a case that
+leaves out a required argument. A reader from before the addition rejects
+`arguments` as an unknown member, and the query as an unknown query, instead of
+running it without its inputs. Each argument is one flag of the subcommand
+(`newName` is `--new-name`, `includeDeclaration` is `--include-declaration`,
+`set` is `--set`, `name` is `--name`); `luascript <query> --help` lists them.
+
+A query that names the document in its result names it by the fixture's URI,
+`luascript-fixture:/<directory>`. That is the URI the language server opens
+the source under and the `--uri` of the command line. It is an opaque name that
+nothing reads.
 
 A language server gets the same result when its client announces snippet
 support, Markdown, and parameter label offsets
@@ -76,6 +114,38 @@ contract, `pkg/analysis/examples/profile.json` and `context.json`.
 | `default-profile-string-members` | complete | The default profile and empty context: `string.▮` |
 | `default-profile-unknown-global` | diagnose | The default profile and empty context: `unknown-global` |
 
+The navigation fixtures use the default profile and the empty context
+(`{"schema_version": 1}`) where they need no host declarations. The
+`symbol-references-*`, `references-symbol-at-cursor` and
+`highlight-symbol-at-cursor` fixtures use the example profile with a context
+that declares the label `pelt` in all four symbol sets.
+
+| Fixture | Query | What it pins down |
+|---|---|---|
+| `semantic-tokens-every-type` | semantic-tokens | A source that uses every token type of the legend, standard and custom |
+| `semantic-tokens-utf16-multiline-crlf` | semantic-tokens | UTF-16 lengths and deltas after non-BMP characters, and a long string and a long comment split per line over CRLF |
+| `semantic-tokens-missing-end` | semantic-tokens | Incomplete source is still classified |
+| `document-symbols-entries-and-locals` | document-symbols | Entry functions, local functions, a method and nested functions |
+| `document-symbols-missing-end` | document-symbols | The outline of the same incomplete source: an unterminated entry and a function without a name |
+| `document-symbols-none` | document-symbols | No named function: `[]` |
+| `definition-shadowed-local` | definition | The inner of two locals of one spelling, without its `<const>` attribute |
+| `definition-upvalue` | definition | A local read from a nested function |
+| `definition-host-global-null` | definition | The client owns host declarations: `null` |
+| `references-outer-local` | references | The outer local only, not the parameter, the inner local, the field, the string or the comment of the same spelling |
+| `references-with-declaration` | references | The same with `includeDeclaration` |
+| `references-parameter-explicitly-without-declaration` | references | `includeDeclaration` stated as `false` |
+| `references-symbol-at-cursor` | references | A symbol under the cursor lists what `symbol-references` lists |
+| `highlight-reads-and-writes` | highlight | Declaration and assignment are writes, the rest reads |
+| `highlight-symbol-at-cursor` | highlight | A symbol reached through a local alias of its set |
+| `highlight-keyword-empty` | highlight | Nothing resolves on a keyword: `[]` |
+| `rename-outer-local` | rename | Edits for one binding, leaving shadowing locals, strings and comments alone |
+| `rename-after-emoji-crlf` | rename | Edit ranges after non-BMP characters with CRLF line endings |
+| `rename-to-the-same-name-null` | rename | Nothing to change: `null` |
+| `symbol-references-items-pelt` | symbol-references | `items.pelt`, through an alias and as `items["pelt"]`, and not the same label in three other sets or on a document table |
+| `symbol-references-quests-pelt` | symbol-references | The same label in another set is another symbol |
+| `symbol-references-undeclared-label` | symbol-references | A label the context does not declare is found by how it is written |
+| `symbol-references-none` | symbol-references | A declared set and a name nothing reads: `[]` |
+
 ## Reproducing
 
 From the repository root:
@@ -104,7 +174,18 @@ perl -0777 -pe 's/\xe2\x96\xae//' source.lua |
   luascript hover --json --profile profile.json --context context.json --offset "$offset" -
 ```
 
-A `diagnose` fixture has no marker, so its source is read as it is:
+A query with arguments takes them as flags, and one that names the document
+takes the fixture's URI:
+
+```sh
+cd pkg/headless/parity/fixtures/v1/rename-outer-local
+offset=$(perl -0777 -ne 'print index($_, "\xe2\x96\xae")' source.lua)
+perl -0777 -pe 's/\xe2\x96\xae//' source.lua |
+  luascript rename --profile profile.json --context context.json --offset "$offset" \
+    --uri luascript-fixture:/rename-outer-local --new-name total -
+```
+
+A fixture without a marker has its source read as it is:
 
 ```sh
 cd pkg/headless/parity/fixtures/v1/helper-forbidden-effect

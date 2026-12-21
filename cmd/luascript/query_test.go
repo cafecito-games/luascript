@@ -89,6 +89,12 @@ func TestPublishedFixturesAgreeAcrossGoCommandLineAndStdioServer(t *testing.T) {
 		"emoji-before-cursor-completion", "emoji-before-cursor-crlf-hover", "emoji-before-diagnostic-crlf",
 		"entry-snippets-at-end-of-file", "keyword-hover-null", "outside-call-signature-null",
 		"default-profile-string-members", "default-profile-unknown-global",
+		"semantic-tokens-every-type", "semantic-tokens-utf16-multiline-crlf", "semantic-tokens-missing-end",
+		"document-symbols-entries-and-locals", "document-symbols-missing-end",
+		"definition-shadowed-local", "definition-upvalue", "definition-host-global-null",
+		"references-outer-local", "references-with-declaration", "references-symbol-at-cursor",
+		"highlight-reads-and-writes", "rename-outer-local", "rename-after-emoji-crlf",
+		"symbol-references-items-pelt", "symbol-references-quests-pelt", "symbol-references-undeclared-label",
 		"code-action-symbol-typo", "code-action-emoji-before-typo-crlf", "code-action-typo-without-suggestion",
 		"code-action-cursor-off-the-typo", "code-action-missing-entry",
 		"code-action-missing-entries-after-emoji-crlf", "code-action-missing-entry-two-returns",
@@ -457,7 +463,15 @@ func TestQueriesRejectInvalidUsage(t *testing.T) {
 		{"text output", []string{"diagnose", "--json=false", "-"}, "the result is always JSON"},
 		{"code actions without an offset", []string{"code-actions", "-"}, "--offset is required"},
 		{"an empty document name", []string{"code-actions", "--offset", "0", "--uri=", "-"}, "--uri needs the name of the document"},
+		{"an empty document name for references", []string{"references", "--offset", "0", "--uri=", "-"}, "--uri needs the name of the document"},
 		{"a document name for hover", []string{"hover", "--offset", "0", "--uri", "wolf:/hunt", "-"}, "flag provided but not defined: -uri"},
+		{"a document name for a highlight", []string{"highlight", "--offset", "0", "--uri", "a:b", "-"}, "flag provided but not defined: -uri"},
+		{"no new name", []string{"rename", "--offset", "0", "-"}, "--new-name is required: The name to give the local"},
+		{"a new name for another query", []string{"definition", "--offset", "0", "--new-name", "x", "-"}, "flag provided but not defined: -new-name"},
+		{"no symbol set", []string{"symbol-references", "--name", "pelt", "-"}, "--set is required"},
+		{"no symbol name", []string{"symbol-references", "--set", "items", "-"}, "--name is required"},
+		{"a boolean that is none", []string{"references", "--offset", "0", "--include-declaration=maybe", "-"}, "invalid boolean value"},
+		{"an offset for a whole-document query", []string{"semantic-tokens", "--offset", "0", "-"}, "flag provided but not defined: -offset"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -602,6 +616,10 @@ func TestQueryHelpNamesTheFlagsOfEachQuery(t *testing.T) {
 		assert.Equal(t, query.Cursor, strings.Contains(direct.stdout, "-offset int"), query.Name)
 		assert.Equal(t, query.URI, strings.Contains(direct.stdout, "-uri string"), query.Name)
 		assert.Equal(t, query.URI, strings.Contains(direct.stdout, "[--uri <uri>]"), query.Name)
+		for _, argument := range query.Arguments {
+			assert.Contains(t, direct.stdout, "  -"+argument.Flag, query.Name)
+			assert.Contains(t, direct.stdout, argument.Summary, query.Name)
+		}
 
 		viaHelp := invokeCLI("", "help", query.Name)
 		require.Zero(t, viaHelp.code)
@@ -649,4 +667,72 @@ func TestRunAndTestKeepTheirProfilingFlag(t *testing.T) {
 	}
 	rejected := invokeJSON(t, "", "check", "--profile", script)
 	assert.Equal(t, 2, rejected.code)
+}
+
+// The navigation queries take the document's URI and their arguments as
+// flags, print the raw result, and reject what the analysis rejects as
+// invalid input.
+func TestNavigationQueriesTakeTheirArgumentsAsFlags(t *testing.T) {
+	source := "local count = 1\nlocal function add(count) return count end\nreturn add(count), items.pelt\n"
+	offset := strconv.Itoa(strings.Index(source, "count), items"))
+	const uri = "uzirworld-script:/wolf-hunt"
+
+	definition := invokeCLI(source, "definition", "--uri", uri, "--offset", offset, "-")
+	require.Zero(t, definition.code, definition.stderr)
+	assert.JSONEq(t, `{"uri":"uzirworld-script:/wolf-hunt","range":{"start":{"line":0,"character":6},"end":{"line":0,"character":11}}}`, definition.stdout)
+
+	// Without --uri the result names the document by the default name.
+	unnamed := invokeCLI(source, "definition", "--offset", offset, "-")
+	require.Zero(t, unnamed.code, unnamed.stderr)
+	assert.Equal(t, strings.Replace(definition.stdout, uri, headless.DefaultURI, 1), unnamed.stdout)
+
+	references := invokeCLI(source, "references", "--uri", uri, "--offset", offset, "-")
+	require.Zero(t, references.code, references.stderr)
+	assert.Equal(t, 1, strings.Count(references.stdout, `"uri"`))
+	withDeclaration := invokeCLI(source, "references", "--uri", uri, "--offset", offset, "--include-declaration", "-")
+	require.Zero(t, withDeclaration.code, withDeclaration.stderr)
+	assert.Equal(t, 2, strings.Count(withDeclaration.stdout, `"uri"`))
+	explicit := invokeCLI(source, "references", "-", "--include-declaration=false", "--offset", offset, "--uri="+uri)
+	require.Zero(t, explicit.code, explicit.stderr)
+	assert.Equal(t, references.stdout, explicit.stdout)
+
+	highlight := invokeCLI(source, "highlight", "--offset", offset, "-")
+	require.Zero(t, highlight.code, highlight.stderr)
+	assert.Equal(t, 2, strings.Count(highlight.stdout, `"kind"`))
+
+	renamed := invokeCLI(source, "rename", "--uri", uri, "--offset", offset, "--new-name", "total", "-")
+	require.Zero(t, renamed.code, renamed.stderr)
+	assert.JSONEq(t, `{"changes":{"uzirworld-script:/wolf-hunt":[
+		{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":11}},"newText":"total"},
+		{"range":{"start":{"line":2,"character":11},"end":{"line":2,"character":16}},"newText":"total"}
+	]}}`, renamed.stdout)
+
+	symbols := invokeCLI(source, "symbol-references", "--profile", exampleProfilePath, "--uri", uri, "--set", "items", "--name", "pelt", "-")
+	require.Zero(t, symbols.code, symbols.stderr)
+	assert.JSONEq(t, `[{"uri":"uzirworld-script:/wolf-hunt","range":{"start":{"line":2,"character":25},"end":{"line":2,"character":29}}}]`, symbols.stdout)
+
+	tokens := invokeCLI(source, "semantic-tokens", "-")
+	require.Zero(t, tokens.code, tokens.stderr)
+	assert.True(t, strings.HasPrefix(tokens.stdout, `{"data":[0,0,5,1,0,`), tokens.stdout)
+	outline := invokeCLI(source, "document-symbols", "-")
+	require.Zero(t, outline.code, outline.stderr)
+	assert.Contains(t, outline.stdout, `"name":"add","detail":"(count)","kind":12`)
+
+	for name, testCase := range map[string]struct {
+		arguments []string
+		message   string
+	}{
+		"capture":               {[]string{"rename", "--uri", uri, "--offset", offset, "--new-name", "add", "-"}, "would change what the name at line 3, column 12 refers to"},
+		"a reserved word":       {[]string{"rename", "--uri", uri, "--offset", offset, "--new-name", "end", "-"}, `"end" is a reserved word`},
+		"a name with a dash":    {[]string{"rename", "--uri", uri, "--offset", offset, "--new-name=-x", "-"}, `"-x" is not a valid name`},
+		"something not a local": {[]string{"rename", "--uri", uri, "--offset", strconv.Itoa(strings.Index(source, "items")), "--new-name", "x", "-"}, "only locals and upvalues can be renamed"},
+		"an unknown symbol set": {[]string{"symbol-references", "--uri", uri, "--set", "items", "--name", "pelt", "-"}, `unknown symbol set: "items"`},
+		"an empty symbol name":  {[]string{"symbol-references", "--profile", exampleProfilePath, "--uri", uri, "--set", "items", "--name=", "-"}, "the symbol name is empty"},
+	} {
+		result := invokeCLI(source, testCase.arguments...)
+		assert.Equal(t, 2, result.code, name)
+		assert.Empty(t, result.stdout, name)
+		assert.Contains(t, result.stderr, testCase.message, name)
+		assert.Equal(t, 1, strings.Count(result.stderr, "\n"), result.stderr)
+	}
 }
