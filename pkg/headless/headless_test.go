@@ -57,8 +57,9 @@ func TestQueriesAreNamedOnceAndFoundByName(t *testing.T) {
 		"complete": true, "hover": true, "signature-help": true, "diagnose": true, "code-actions": true,
 		"semantic-tokens": true, "document-symbols": true, "definition": true, "references": true,
 		"highlight": true, "prepare-rename": true, "rename": true, "symbol-references": true,
-		"symbol-at-position": true,
-		"folding-ranges":     true, "selection-ranges": true, "inlay-hints": true,
+		"symbol-at-position":     true,
+		"prepare-call-hierarchy": true, "incoming-calls": true, "outgoing-calls": true,
+		"folding-ranges": true, "selection-ranges": true, "inlay-hints": true,
 		"format": true, "format-range": true, "format-on-type": true,
 	}, names)
 	_, ok := headless.Lookup("reformat")

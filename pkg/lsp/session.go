@@ -26,9 +26,11 @@ const (
 // lifecycle state, and it handles messages in receive order. Workers only
 // take queued tasks and read immutable snapshots.
 type session struct {
-	server *Server
-	limits Limits
-	outbox *outbox
+	// hierarchySecret is initialized on the first call hierarchy request.
+	hierarchySecret func() []byte
+	server          *Server
+	limits          Limits
+	outbox          *outbox
 	// context is the parent of every request context. It ends when the
 	// session abandons its work.
 	context context.Context
@@ -60,6 +62,7 @@ type session struct {
 
 func newSession(ctx context.Context, server *Server, output io.Writer) *session {
 	session := &session{
+		hierarchySecret: sync.OnceValue(newHierarchySecret),
 		server:          server,
 		limits:          server.limits,
 		documents:       make(map[string]*document),

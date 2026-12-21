@@ -221,6 +221,9 @@ func converse(fixture *Case, serve func(input io.Reader, output io.Writer) error
 	if err != nil {
 		return nil, err
 	}
+	if fixture.Query.Method == headless.MethodPrepareCallHierarchy || fixture.Query.PrepareMethod == headless.MethodPrepareCallHierarchy {
+		return converseHierarchy(fixture, params, serve)
+	}
 	initialize := map[string]any{"capabilities": headless.ClientCapabilities()}
 	if value, given := fixture.Arguments[headless.InlayTypeHintsArgument]; given {
 		initialize["initializationOptions"] = map[string]any{headless.InlayTypeHintsArgument: value}

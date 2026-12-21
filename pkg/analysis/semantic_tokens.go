@@ -262,7 +262,7 @@ func functionNameNode(function *Function) *Node {
 	case NodeLocalFunctionStatement, NodeGlobalFunctionStatement:
 		return presentChild(node, RoleName)
 	case NodeFunctionExpression:
-		return lastName(literalTarget(node))
+		return lastName(function.literalTarget)
 	}
 	return nil
 }

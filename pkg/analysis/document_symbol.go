@@ -61,43 +61,13 @@ func (view *SemanticView) DocumentSymbols() []DocumentSymbol {
 	owners := map[*Function]*outline{view.functions[0]: root}
 	for _, function := range view.functions[1:] {
 		owner := owners[function.parent]
-		displayName, selection, kind := function.name, Span{}, SymbolKindFunction
-		span := function.node.span
-		if name := functionNameNode(function); name != nil {
-			selection = identifierSpan(name)
-			if name.role == RoleMethod {
-				kind = SymbolKindMethod
-			}
-			if target := literalTarget(function.node); function.node.kind == NodeFunctionExpression && target != nil {
-				span.Start = min(span.Start, target.span.Start)
-				span.End = max(span.End, target.span.End)
-			}
-		} else if stored, key, keyName := stringKeyTarget(function.node); key != nil {
-			// The key was accepted without escapes, so its name is the
-			// text between its quotes.
-			selection = Span{Start: key.span.Start + 1, End: key.span.End - 1}
-			span.Start = min(span.Start, stored.span.Start)
-			span.End = max(span.End, stored.span.End)
-			if displayName == "" {
-				displayName = keyName
-			}
-		}
-		if selection == (Span{}) || displayName == "" {
+		symbol, named := view.functionSymbol(function)
+		if !named {
 			owners[function] = owner
 			continue
 		}
-		detail := namedCallable("", functionParameterNames(function, false)).label
-		if len(function.entries) > 0 {
-			detail = "entry " + strings.Join(function.entries, ", ") + " " + detail
-		}
-		listed := &outline{symbol: DocumentSymbol{
-			Name:           displayName,
-			Detail:         detail,
-			Kind:           kind,
-			Range:          view.rangeOf(span),
-			SelectionRange: view.rangeOf(selection),
-			Entries:        function.Entries(),
-		}}
+		symbol.Entries = function.Entries()
+		listed := &outline{symbol: symbol}
 		owner.children = append(owner.children, listed)
 		owners[function] = listed
 	}
@@ -117,16 +87,61 @@ func (view *SemanticView) DocumentSymbols() []DocumentSymbol {
 	return build(root.children)
 }
 
+// functionDeclaration describes how a function is named in the source.
+func functionDeclaration(function *Function) (name string, span, selection Span, kind SymbolKind) {
+	name, span, kind = function.name, function.node.span, SymbolKindFunction
+	if nameNode := functionNameNode(function); nameNode != nil {
+		selection = identifierSpan(nameNode)
+		if nameNode.role == RoleMethod {
+			kind = SymbolKindMethod
+		}
+		if function.node.kind == NodeFunctionExpression {
+			target := function.literalTarget
+			span.Start = min(span.Start, target.span.Start)
+			span.End = max(span.End, target.span.End)
+		}
+	} else if stored, key, keyName := stringKeyTarget(function); key != nil {
+		// The key was accepted without escapes, so its name is the
+		// text between its quotes.
+		selection = Span{Start: key.span.Start + 1, End: key.span.End - 1}
+		span.Start = min(span.Start, stored.span.Start)
+		span.End = max(span.End, stored.span.End)
+		if name == "" {
+			name = keyName
+		}
+	}
+	return name, span, selection, kind
+}
+
+func (view *SemanticView) functionSymbol(function *Function) (DocumentSymbol, bool) {
+	name, span, selection, kind := functionDeclaration(function)
+	if selection == (Span{}) || name == "" {
+		return DocumentSymbol{}, false
+	}
+	detail := namedCallable("", functionParameterNames(function, false)).label
+	if len(function.entries) > 0 {
+		detail = "entry " + strings.Join(function.entries, ", ") + " " + detail
+	}
+	return DocumentSymbol{
+		Name:           name,
+		Detail:         detail,
+		Kind:           kind,
+		Range:          view.rangeOf(span),
+		SelectionRange: view.rangeOf(selection),
+	}, true
+}
+
 // stringKeyTarget returns the plain string literal key a function
 // expression is directly stored under, the node that stores it and the name
 // the key spells: the index expression of `hooks["name"] = function() end`
 // or the field of `{ ["name"] = function() end }`. The key is nil for any
 // other function and for a computed key.
-func stringKeyTarget(literal *Node) (stored, key *Node, name string) {
+func stringKeyTarget(function *Function) (stored, key *Node, name string) {
+	literal := function.node
 	if literal.kind != NodeFunctionExpression {
 		return nil, nil, ""
 	}
-	if target := literalTarget(literal); target != nil {
+	if target := function.literalTarget; target != nil {
 		if target.kind == NodeIndexExpression {
 			stored = target
 		}

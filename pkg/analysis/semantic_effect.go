@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -83,29 +84,42 @@ type ForbiddenEffect struct {
 // whose body holds it. It walks the tree with its own stack, so its cost is
 // linear in the source and independent of nesting.
 func (view *SemanticView) collectEffectSummaries() map[*Function]*effectSummary {
+	summaries := make(map[*Function]*effectSummary)
+	view.visitOwnedCalls(context.Background(), func(function *Function, node *Node, record *callRecord) {
+		summary := summaries[function]
+		if summary == nil {
+			summary = &effectSummary{}
+			summaries[function] = summary
+		}
+		if record.function != nil {
+			summary.edges = append(summary.edges, effectEdge{call: node, callee: record.function})
+		}
+		if record.member != nil && len(record.member.effects) > 0 {
+			summary.operations = append(summary.operations, effectOperation{call: node, member: record.member})
+		}
+	})
+	return summaries
+}
+
+// visitOwnedCalls walks the syntax in source order, making one visit to
+// each analyzed call with its containing function.
+func (view *SemanticView) visitOwnedCalls(ctx context.Context, visit func(*Function, *Node, *callRecord)) {
 	type pendingNode struct {
 		node     *Node
 		function *Function
 	}
-	summaries := make(map[*Function]*effectSummary)
 	root := view.snapshot.root
 	pending := []pendingNode{{node: root, function: view.functionByNode[root]}}
+	cancellable := ctx.Done() != nil
 	for len(pending) > 0 {
+		if cancellable && ctx.Err() != nil {
+			return
+		}
 		current := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		node, function := current.node, current.function
 		if record := view.calls[node]; record != nil && function != nil {
-			summary := summaries[function]
-			if summary == nil {
-				summary = &effectSummary{}
-				summaries[function] = summary
-			}
-			if record.function != nil {
-				summary.edges = append(summary.edges, effectEdge{call: node, callee: record.function})
-			}
-			if record.member != nil && len(record.member.effects) > 0 {
-				summary.operations = append(summary.operations, effectOperation{call: node, member: record.member})
-			}
+			visit(function, node, record)
 		}
 		inner := function
 		if defined := view.functionByNode[node]; defined != nil {
@@ -122,7 +136,6 @@ func (view *SemanticView) collectEffectSummaries() map[*Function]*effectSummary 
 			pending = append(pending, pendingNode{node: child, function: owner})
 		}
 	}
-	return summaries
 }
 
 // propagateEffects follows resolved calls from every available entry that
