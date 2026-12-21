@@ -10,7 +10,8 @@
 // same source, context and position. The code-actions query is asked the
 // way a client asks whose cursor is at the offset and which holds the
 // diagnostics the source has now: for the empty range there, with every
-// current diagnostic in the request's context.
+// current diagnostic in the request's context. Call hierarchy queries omit
+// each item's opaque language server session data.
 //
 // [Queries] is the one list of them: the command line derives its
 // subcommands from it and the fixtures of the parity package name its
@@ -66,6 +67,10 @@ import (
 // answers by publishing rather than by responding to a request. The answer
 // is the diagnostics array of the publication.
 const MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+// MethodPrepareCallHierarchy asks a server to resolve the hierarchy item
+// at a document position.
+const MethodPrepareCallHierarchy = "textDocument/prepareCallHierarchy"
 
 // InlayTypeHintsArgument is the boolean argument for inlay-hints. It also
 // names the corresponding language server initialization option.
@@ -187,6 +192,9 @@ type Query struct {
 	// Method is the language server method that answers the query:
 	// a request, or MethodPublishDiagnostics.
 	Method string
+	// PrepareMethod is the positional request that returns the item to
+	// send to Method, when the query is answered in two requests.
+	PrepareMethod string
 	// Cursor reports that the query is asked at a byte offset, which a
 	// language server receives as a position. Other queries are about the
 	// whole document.
@@ -364,6 +372,9 @@ var queries = []Query{
 			return diagnosis.View.DocumentSymbols(), nil
 		},
 	},
+	prepareHierarchyQuery(),
+	followHierarchyQuery(true),
+	followHierarchyQuery(false),
 	{
 		Name:    "definition",
 		Summary: "Print the definition of the local or document table member at a byte offset, or null.",
@@ -732,8 +743,10 @@ func (query Query) DecodeArguments(data []byte) (Arguments, error) {
 // RequestParams returns the params of the language server request that asks
 // the query about the document open under uri: the document, the position
 // of the byte offset when the query has a cursor, and any arguments the
-// request takes directly. sourceMap is the source map of the document's
-// text, which turns the offset and every place among the arguments into a
+// request takes directly. When PrepareMethod is set, these are the params
+// of that first request, which returns the item to use in the follow-up.
+// sourceMap is the source map of the document's text, which turns the
+// offset and every place among the arguments into a
 // protocol position. It fails as CheckArguments does, and for an offset or
 // a place outside the source or inside a UTF-8 sequence. A query answered
 // by publication has no request and gets nil.
@@ -818,7 +831,9 @@ type Input struct {
 
 // Answer returns the JSON of the query's result: the raw result of the
 // language server request, with null for no result, or the diagnostics
-// array, which is never null.
+// array, which is never null. Call hierarchy items omit session data. The
+// incoming and outgoing queries prepare a target at Input.Offset before
+// following its direct calls.
 //
 // Incomplete or invalid Lua is analyzed like any other text. Source over
 // the active byte limit yields exactly one source-limit diagnostic from

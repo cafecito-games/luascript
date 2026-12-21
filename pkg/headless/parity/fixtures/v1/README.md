@@ -22,6 +22,7 @@ layout; in short:
 | `code-actions` | one | yes | none |
 | `semantic-tokens`, `document-symbols` | none | no | none |
 | `definition` | one | yes | none |
+| `prepare-call-hierarchy`, `incoming-calls`, `outgoing-calls` | one | yes | none |
 | `references` | one | yes | `includeDeclaration` (boolean, optional, default `false`) |
 | `highlight`, `prepare-rename` | one | no | none |
 | `rename` | one | yes | `newName` (string, required) |
@@ -38,7 +39,9 @@ The marker is removed before analysis. Its byte offset is the `--offset` of the
 command line, and the same place in zero-based lines and UTF-16 code units is
 the position of the language server request. Results are compared as JSON
 values: whitespace and the order of object members do not matter, the order of
-every array does.
+every array does. The call hierarchy fixtures prepare a real item before
+sending an incoming or outgoing request. The comparison omits the opaque
+`data` member on the returned call hierarchy items.
 
 ### Arguments
 
@@ -163,6 +166,10 @@ that declares the label `pelt` in all four symbol sets.
 | `document-symbols-none` | document-symbols | No named function: `[]` |
 | `document-symbols-string-key-entry` | document-symbols | An entry assigned under a string key and a constructor field with a string key are outlined; computed keys are not |
 | `document-symbols-unnamed-method` | document-symbols | `function npc:` without its method name is not a function named `npc`: `[]` |
+| `call-hierarchy-prepare-method` | prepare-call-hierarchy | A colon call through a receiver alias selects the method declaration |
+| `call-hierarchy-prepare-unresolved` | prepare-call-hierarchy | A builtin has no named function declaration in the draft |
+| `call-hierarchy-incoming-aliases` | incoming-calls | A caller groups its direct call and alias call in UTF-16 order after an emoji on a CRLF line |
+| `call-hierarchy-outgoing-hook` | outgoing-calls | An unrestricted hook declared under a string key groups two calls to the same helper |
 | `definition-shadowed-local` | definition | The inner of two locals of one spelling, without its `<const>` attribute |
 | `definition-upvalue` | definition | A local read from a nested function |
 | `definition-document-method` | definition | A colon call jumps to the method name on the declaration |

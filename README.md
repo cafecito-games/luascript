@@ -474,8 +474,9 @@ none. The six `describe` output modes are mutually exclusive. `lsp` runs the
 [language server](#language-server) over stdin and stdout. `complete`, `hover`,
 `signature-help`, `diagnose`, `code-actions`, `semantic-tokens`,
 `document-symbols`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`,
-`symbol-references`, `symbol-at-position`, `folding-ranges`, `selection-ranges`, `inlay-hints`,
-`format`, `format-range`, and `format-on-type` are the
+`symbol-references`, `symbol-at-position`, `prepare-call-hierarchy`, `incoming-calls`, `outgoing-calls`,
+`folding-ranges`, `selection-ranges`, `inlay-hints`, `format`, `format-range`,
+and `format-on-type` are the
 [headless queries](#headless-queries), which print
 what the language server would answer for one source text. A script file with
 one of those names runs with `luascript run <name>`.
@@ -502,8 +503,8 @@ Quote inline source with the shell's usual quoting rules.
 | `--default-profile` | `describe` | Emit the host profile used when none is supplied |
 | `--profile <file>` | `lsp`, headless queries | Host profile JSON for the session or query. On `run` and `test`, `--profile` is the boolean that turns on execution profiling. |
 | `--context <file>` | headless queries | Document context JSON, validated against the profile |
-| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`, `symbol-at-position`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
-| `--uri <uri>` | `code-actions`, `definition`, `references`, `rename`, `symbol-references` | Name of the document in the printed edits and locations (default `luascript-headless:/source`); never resolved or read |
+| `--offset <bytes>` | `complete`, `hover`, `signature-help`, `code-actions`, `definition`, `references`, `highlight`, `prepare-rename`, `rename`, `symbol-at-position`, `prepare-call-hierarchy`, `incoming-calls`, `outgoing-calls`, `format-on-type` | Zero-based UTF-8 byte offset of the cursor in the source |
+| `--uri <uri>` | `code-actions`, `definition`, `references`, `rename`, `symbol-references`, `prepare-call-hierarchy`, `incoming-calls`, `outgoing-calls` | Name of the document in the printed edits, locations, and hierarchy items (default `luascript-headless:/source`); never resolved or read |
 | `--include-declaration` | `references` | Include the declaration of the local |
 | `--new-name <name>` | `rename` | The name to give the local |
 | `--set <set>`, `--name <name>` | `symbol-references` | The symbol set and the symbol to find |
@@ -924,6 +925,17 @@ of a document is whatever the client last sent. Logs go to stderr.
   The range covers just the spelling of the label. The result reflects the
   current context, including replacements without a text version change.
   `capabilities.experimental.luascript.symbolAtPositionProvider` advertises it.
+- **Call hierarchy.** `callHierarchyProvider` advertises
+  `textDocument/prepareCallHierarchy` at a function's declaring name or at the
+  name in a resolved call. Send the returned item, including its opaque
+  `data`, to `callHierarchy/incomingCalls` or `callHierarchy/outgoingCalls`.
+  Each response groups direct calls between named functions in that draft by
+  caller or callee, with call expression ranges in source order. Items from
+  either response can be expanded in turn. Aliases and method calls are
+  included when analysis resolves the callee. Prepare returns `null` when
+  there is no named target. A mismatched or stale item is rejected with
+  `InvalidParams`. Prepare again after a change to the text or context or
+  after reopening the document.
 - **Structure and formatting.** The server answers
   `textDocument/foldingRange`, `textDocument/selectionRange`,
   `textDocument/inlayHint` (parameter names, never for the implicit receiver
@@ -1059,6 +1071,9 @@ luascript prepare-rename --profile p.json --context c.json --offset 42 hook.lua
 luascript rename --profile p.json --context c.json --offset 42 --uri script:/hook --new-name total hook.lua
 luascript symbol-references --profile p.json --context c.json --uri script:/hook --set items --name pelt hook.lua
 luascript symbol-at-position --profile p.json --context c.json --offset 42 hook.lua
+luascript prepare-call-hierarchy --offset 42 --uri script:/hook hook.lua
+luascript incoming-calls --offset 42 --uri script:/hook hook.lua
+luascript outgoing-calls --offset 42 --uri script:/hook hook.lua
 luascript folding-ranges hook.lua
 luascript selection-ranges --offsets 42,97 hook.lua
 luascript inlay-hints --type-hints --profile p.json --context c.json --start 0 --end 120 hook.lua
@@ -1091,6 +1106,14 @@ set the profile does not declare, and a missing required flag are invalid input.
 cursor at the offset: the [quick fixes](#quick-fixes) for the diagnostics the
 source has there now. Their `edit.changes` entries name the document by
 `--uri`. Applying an edit is the caller's job.
+
+The call hierarchy queries take a cursor at the declaring name or at a
+resolved call. `prepare-call-hierarchy` prints an array with the selected item.
+`incoming-calls` and `outgoing-calls` print the direct call groups for that item,
+or `[]` when there are no edges. All three print `null` if the cursor has no
+named target. Headless items omit the opaque LSP session data. In Go, the
+corresponding methods on `analysis.SemanticView` are `PrepareCallHierarchy`,
+`IncomingCalls`, and `OutgoingCalls`.
 
 The `format` queries print a `TextEdit` array in the one
 [fixed style](docs/formatting.md), `[]` when nothing changes or the source is

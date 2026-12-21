@@ -199,19 +199,22 @@ func (scope *Scope) Children() []*Scope {
 // Function is a function defined in the document, or the chunk itself.
 // Functions are immutable once the view is built.
 type Function struct {
-	index      int
-	node       *Node
-	parent     *Function
-	scope      *Scope
-	name       string
-	parameters []*Binding
-	variadic   bool
-	varargName string
-	hasGoto    bool
-	returns    []*Node
-	entries    []string
-	results    []Value
-	open       bool
+	index  int
+	node   *Node
+	parent *Function
+	scope  *Scope
+	name   string
+	// literalTarget is the name or place this function expression is stored
+	// under, found while the resolver names it.
+	literalTarget *Node
+	parameters    []*Binding
+	variadic      bool
+	varargName    string
+	hasGoto       bool
+	returns       []*Node
+	entries       []string
+	results       []Value
+	open          bool
 }
 
 // Index returns the function's position in source order. The chunk is 0.
@@ -539,7 +542,7 @@ func (resolution *resolver) statement(statement *Node) {
 			name = declaration.Text()
 			resolution.declare(declaration, name, BindingLocalFunction, declaration.span.End)
 		}
-		resolution.functionBody(statement, name, false)
+		resolution.functionBody(statement, name, nil, false)
 	case NodeFunctionStatement:
 		target := presentChild(statement, RoleTarget)
 		// A colon makes the statement a method of its target even while
@@ -558,7 +561,7 @@ func (resolution *resolver) statement(statement *Node) {
 		if method != nil {
 			name += ":" + method.Text()
 		}
-		resolution.functionBody(statement, name, method != nil)
+		resolution.functionBody(statement, name, nil, method != nil)
 	case NodeGlobalFunctionStatement:
 		name := ""
 		if declaration := presentChild(statement, RoleName); declaration != nil {
@@ -566,7 +569,7 @@ func (resolution *resolver) statement(statement *Node) {
 			// The body already sees the name as the global.
 			resolution.declareGlobal(name, declaration.span.End)
 		}
-		resolution.functionBody(statement, name, false)
+		resolution.functionBody(statement, name, nil, false)
 	case NodeGlobalStatement:
 		// The values still read the names as they were before.
 		resolution.expressions(statement, RoleValue)
@@ -643,7 +646,8 @@ func (resolution *resolver) expression(root *Node) {
 		case NodeNameExpression:
 			resolution.reference(node)
 		case NodeFunctionExpression:
-			resolution.functionBody(node, literalName(node), false)
+			target := literalTarget(node)
+			resolution.functionBody(node, literalTargetName(target), target, false)
 		default:
 			for index := len(node.children) - 1; index >= 0; index-- {
 				pending = append(pending, node.children[index])
@@ -652,10 +656,9 @@ func (resolution *resolver) expression(root *Node) {
 	}
 }
 
-// literalName names a function expression after the place it is directly
-// stored in: a local, an assignment target or a named table field.
-func literalName(literal *Node) string {
-	target := literalTarget(literal)
+// literalTargetName names a function expression after the place it is
+// directly stored in.
+func literalTargetName(target *Node) string {
 	switch {
 	case target == nil:
 		return ""
@@ -707,12 +710,13 @@ func literalTarget(literal *Node) *Node {
 	return nil
 }
 
-func (resolution *resolver) functionBody(node *Node, name string, implicitSelf bool) {
+func (resolution *resolver) functionBody(node *Node, name string, target *Node, implicitSelf bool) {
 	function := &Function{
-		index:  len(resolution.view.functions),
-		node:   node,
-		parent: resolution.function,
-		name:   name,
+		index:         len(resolution.view.functions),
+		node:          node,
+		parent:        resolution.function,
+		name:          name,
+		literalTarget: target,
 	}
 	resolution.view.functions = append(resolution.view.functions, function)
 	resolution.view.functionByNode[node] = function

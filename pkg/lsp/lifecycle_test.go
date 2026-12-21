@@ -43,6 +43,7 @@ func TestInitializeReportsBuildIdentityAndCapabilities(t *testing.T) {
 				"full": true
 			},
 			"documentSymbolProvider": true,
+			"callHierarchyProvider": true,
 			"definitionProvider": true,
 			"referencesProvider": true,
 			"documentHighlightProvider": true,

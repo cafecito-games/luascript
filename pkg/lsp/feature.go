@@ -52,8 +52,9 @@ type positionQuery struct {
 	uri     string
 	// version is the text version of the snapshot the query is answered
 	// from.
-	version int
-	view    *analysis.SemanticView
+	version     int
+	snapshotKey snapshotKey
+	view        *analysis.SemanticView
 	// offset is the position as a byte offset into the view's source.
 	offset int
 }
@@ -91,7 +92,7 @@ func atPosition(answer func(query positionQuery) (any, error)) prepareFunc {
 			if err != nil {
 				return nil, invalidParams("invalid position: %v", err)
 			}
-			return answer(positionQuery{context: ctx, session: session, client: client, uri: uri, version: captured.key.version, view: diagnosis.View, offset: offset})
+			return answer(positionQuery{context: ctx, session: session, client: client, uri: uri, version: captured.key.version, snapshotKey: captured.key, view: diagnosis.View, offset: offset})
 		}, nil
 	}
 }

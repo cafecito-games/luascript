@@ -35,6 +35,7 @@ const (
 // follow its names.
 func navigationFeatures() []feature {
 	return []feature{
+		callHierarchyFeature(),
 		semanticTokensFeature(), documentSymbolFeature(), definitionFeature(), referencesFeature(),
 		documentHighlightFeature(), renameFeature(), symbolReferencesFeature(), symbolAtPositionFeature(),
 	}
