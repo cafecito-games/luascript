@@ -33,8 +33,7 @@
 // in capabilities.experimental.luascript an [ExperimentalCapabilities]: the
 // build's commit and the profile and context schema versions the server
 // reads. It advertises UTF-16 positions, full text synchronization,
-// completion, hover and signature help, and code actions when a contributor
-// offers them.
+// completion, hover, signature help and code actions.
 //
 // A profile is fixed for the server. When the host could not obtain one it
 // passes [Options.ProfileError] instead, and initialize fails with
@@ -128,6 +127,20 @@
 // defines, and input that cannot be framed ends the session with an error
 // wrapping [ErrMalformedFrame].
 //
+// # Code actions
+//
+// textDocument/codeAction answers with the quick fixes of
+// analysis.SemanticView.CodeActions for the diagnostics the client sends
+// in context.diagnostics: a suggested name for an unknown-global,
+// unknown-member or unknown-symbol, and a definition for a missing-entry.
+// The request is answered from the snapshot it arrived at, and a diagnostic
+// is fixed only while that snapshot still reports it with the same range,
+// code and data, so one held from an older text version or another context
+// is stale and gets no action. The replacement and the insertion come from
+// the snapshot, never from the data the client sent. Each action carries
+// kind "quickfix", the diagnostic it resolves and an edit whose "changes"
+// name the requested document alone.
+//
 // # Contributors
 //
 // A host adds its own analysis by registering a [Contributor] in
@@ -141,9 +154,7 @@
 // merge with the built-in ones in the one order analysis.MergeDiagnostics
 // defines; their completion items, hover text and code actions follow the
 // built-in ones in registration order. A server without contributors
-// answers exactly as described above, and one without a CodeActions
-// callback neither advertises codeActionProvider nor answers
-// textDocument/codeAction.
+// answers exactly as described above.
 //
 // What a contributor returns is validated before any of it is sent: ranges
 // must lie inside the document, a diagnostic code must be "<name>.<code>"

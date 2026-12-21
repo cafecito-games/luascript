@@ -242,7 +242,7 @@ func TestHoverOfAContributorAloneKeepsItsRange(t *testing.T) {
 	assert.JSONEq(t, `"zeta knows local\n\nalpha knows local"`, string(mustField(t, mustField(t, result, "contents"), "value")))
 }
 
-func TestAServerWithoutCodeActionsDoesNotAdvertiseThem(t *testing.T) {
+func TestEveryServerAdvertisesCodeActions(t *testing.T) {
 	capabilities := func(contributors ...lsp.Contributor) (map[string]json.RawMessage, *lsptest.Session) {
 		session := start(t, newServer(t, lsp.Options{Limits: immediate(), Contributors: contributors}))
 		result, err := session.Initialize(nil)
@@ -253,19 +253,19 @@ func TestAServerWithoutCodeActionsDoesNotAdvertiseThem(t *testing.T) {
 	}
 	params := codeActionParams(wolfURI, wholeLine(0), nil)
 
-	advertised, session := capabilities()
-	assert.NotContains(t, advertised, "codeActionProvider")
-	_, err := session.Call("textDocument/codeAction", params)
-	assert.Equal(t, int(lsp.CodeMethodNotFound), responseError(t, err).Code)
-
+	// The quick fixes of the server itself need no contributor.
 	onlyHover := marker("alpha", "local")
 	onlyHover.CodeActions = nil
-	advertised, session = capabilities(onlyHover)
-	assert.NotContains(t, advertised, "codeActionProvider")
-	_, err = session.Call("textDocument/codeAction", params)
-	assert.Equal(t, int(lsp.CodeMethodNotFound), responseError(t, err).Code)
+	for _, contributors := range [][]lsp.Contributor{nil, {onlyHover}} {
+		advertised, session := capabilities(contributors...)
+		assert.Equal(t, "true", string(advertised["codeActionProvider"]))
+		require.NoError(t, session.Open(wolfURI, 1, clean))
+		result, err := session.Call("textDocument/codeAction", params)
+		require.NoError(t, err)
+		assert.Equal(t, "[]", string(result), "nothing to offer is an empty list")
+	}
 
-	advertised, session = capabilities(marker("alpha", "local"))
+	advertised, session := capabilities(marker("alpha", "local"))
 	assert.Equal(t, "true", string(advertised["codeActionProvider"]))
 	require.NoError(t, session.Open(wolfURI, 1, clean))
 	result, err := session.Call("textDocument/codeAction", params)
