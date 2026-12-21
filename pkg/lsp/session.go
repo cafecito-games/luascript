@@ -21,19 +21,6 @@ const (
 	stateShutDown
 )
 
-// stopMode is how a session ends its accepted work.
-type stopMode int
-
-const (
-	stopNone stopMode = iota
-	// stopDrain finishes every queued request and pending diagnostic pass.
-	// It is how a session ends when its client ends it.
-	stopDrain
-	// stopAbandon finishes only the tasks already running. It is how a
-	// session ends when its context does or its output fails.
-	stopAbandon
-)
-
 // session is the state of one Serve call. The dispatcher, which is the
 // goroutine that called Serve, is the only writer of documents and of the
 // lifecycle state, and it handles messages in receive order. Workers only
@@ -54,7 +41,7 @@ type session struct {
 
 	mutex          sync.Mutex
 	queueChanged   *sync.Cond
-	stopping       stopMode
+	stopping       bool
 	client         clientSettings
 	defaultContext *analysis.ValidatedContext
 	documents      map[string]*document
@@ -79,53 +66,48 @@ func newSession(ctx context.Context, server *Server, output io.Writer) *session 
 		diagnosticsWake: make(chan struct{}, 1),
 	}
 	session.queueChanged = sync.NewCond(&session.mutex)
-	session.context, session.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	session.outbox = newOutbox(output, session.isCurrent)
+	session.context, session.cancel = context.WithCancel(ctx)
+	session.outbox = newOutbox(output, session.isCurrent, session.context.Done())
 	return session
 }
 
 func (session *session) start() {
-	go session.outbox.run()
 	for range session.limits.MaxWorkers {
 		session.tasks.Go(session.requestLoop)
 	}
 	session.tasks.Go(session.diagnosticsLoop)
 }
 
-func (session *session) stop(mode stopMode) {
+// stop wakes idle workers to drain the work accepted before input ended.
+// A canceled context stops the drain, even after dispatch has returned.
+func (session *session) stop() {
 	session.mutex.Lock()
-	session.stopping = mode
+	session.stopping = true
 	session.mutex.Unlock()
-	if mode == stopAbandon {
-		session.cancel()
-	}
 	session.queueChanged.Broadcast()
 	session.wakeDiagnostics()
 }
 
-// dispatch handles messages until the session ends and reports how to end
-// the work accepted so far.
-func (session *session) dispatch(ctx context.Context, frames <-chan frameResult) (stopMode, error) {
+// dispatch handles messages until input ends or the session is canceled.
+func (session *session) dispatch(frames <-chan frameResult) error {
 	for {
 		select {
-		case <-ctx.Done():
-			return stopAbandon, ctx.Err()
-		case <-session.outbox.failed:
-			return stopAbandon, nil
+		case <-session.context.Done():
+			return nil
 		case frame := <-frames:
 			var tooLarge *frameTooLargeError
 			switch {
 			case frame.err == nil:
 				if finished, err := session.receive(frame.body); finished {
-					return stopDrain, err
+					return err
 				}
 			case frame.err == io.EOF:
-				return stopDrain, nil
+				return nil
 			case errors.As(frame.err, &tooLarge):
 				session.server.log.printf("skipped a message: %v", tooLarge)
 				session.outbox.send(outgoing{payload: encodeError(nullJSON, invalidRequest("the %v", tooLarge))})
 			default:
-				return stopDrain, fmt.Errorf("lsp: %w", frame.err)
+				return fmt.Errorf("lsp: %w", frame.err)
 			}
 		}
 	}
@@ -288,26 +270,17 @@ type outbox struct {
 	output    io.Writer
 	isCurrent func(*snapshot) bool
 	messages  chan outgoing
-	// aborted is closed when pending messages are to be dropped.
-	aborted   chan struct{}
-	abortOnce sync.Once
-	// failed is closed when a write failed.
-	failed chan struct{}
-	// done is closed when the writer has returned.
-	done chan struct{}
-
-	mutex sync.Mutex
-	err   error
+	// The session context releases senders when the writer fails or the
+	// host cancels, including while the dispatcher is draining work.
+	aborted <-chan struct{}
 }
 
-func newOutbox(output io.Writer, isCurrent func(*snapshot) bool) *outbox {
+func newOutbox(output io.Writer, isCurrent func(*snapshot) bool, aborted <-chan struct{}) *outbox {
 	return &outbox{
 		output:    output,
 		isCurrent: isCurrent,
 		messages:  make(chan outgoing, outboxCapacity),
-		aborted:   make(chan struct{}),
-		failed:    make(chan struct{}),
-		done:      make(chan struct{}),
+		aborted:   aborted,
 	}
 }
 
@@ -318,31 +291,20 @@ func (outbox *outbox) send(message outgoing) {
 	}
 }
 
-func (outbox *outbox) abort() {
-	outbox.abortOnce.Do(func() { close(outbox.aborted) })
-}
-
 // close ends the writer once it has written what is queued. No send may
 // follow it.
 func (outbox *outbox) close() {
 	close(outbox.messages)
 }
 
-func (outbox *outbox) failure() error {
-	outbox.mutex.Lock()
-	defer outbox.mutex.Unlock()
-	return outbox.err
-}
-
-func (outbox *outbox) run() {
-	defer close(outbox.done)
+func (outbox *outbox) run() error {
 	for {
 		select {
 		case <-outbox.aborted:
-			return
+			return nil
 		case message, open := <-outbox.messages:
 			if !open {
-				return
+				return nil
 			}
 			// The check and the write are not atomic, and need not be: a
 			// change that outdates the snapshot queues its own message
@@ -351,12 +313,7 @@ func (outbox *outbox) run() {
 				continue
 			}
 			if err := writeFrame(outbox.output, message.payload); err != nil {
-				outbox.mutex.Lock()
-				outbox.err = err
-				outbox.mutex.Unlock()
-				close(outbox.failed)
-				outbox.abort()
-				return
+				return err
 			}
 		}
 	}

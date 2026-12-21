@@ -288,8 +288,17 @@ func (server *Server) Serve(ctx context.Context, input io.Reader, output io.Writ
 	}
 	session := newSession(ctx, server, output)
 	defer session.cancel()
-	stopAbort := context.AfterFunc(ctx, session.outbox.abort)
-	defer stopAbort()
+	// Keep failures connected to the workers until the last write. A
+	// broken pipe can interrupt a contributor even after EOF, and a host
+	// cancellation can leave a blocked Write behind.
+	written := make(chan error, 1)
+	go func() {
+		err := session.outbox.run()
+		if err != nil {
+			session.cancel()
+		}
+		written <- err
+	}()
 
 	frames := make(chan frameResult)
 	stopReading := make(chan struct{})
@@ -297,16 +306,19 @@ func (server *Server) Serve(ctx context.Context, input io.Reader, output io.Writ
 	go readFrames(newFrameReader(input, server.limits.MaxMessageBytes), frames, stopReading)
 
 	session.start()
-	mode, err := session.dispatch(ctx, frames)
-	session.stop(mode)
+	err := session.dispatch(frames)
+	session.stop()
 	session.tasks.Wait()
 	session.outbox.close()
 	select {
-	case <-session.outbox.done:
+	case writeError := <-written:
+		if writeError != nil && err == nil {
+			return fmt.Errorf("lsp: writing a message: %w", writeError)
+		}
 	case <-ctx.Done():
 	}
-	if writeError := session.outbox.failure(); writeError != nil && err == nil {
-		err = fmt.Errorf("lsp: writing a message: %w", writeError)
+	if err == nil {
+		return ctx.Err()
 	}
 	return err
 }
