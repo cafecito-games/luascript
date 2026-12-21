@@ -891,7 +891,7 @@ func (state *inference) functionStatement(statement *Node) {
 		state.escape(value)
 		return
 	}
-	method := presentChild(statement, RoleMethod)
+	method := statement.ChildWithRole(RoleMethod)
 	if method == nil && target.kind == NodeNameExpression {
 		state.values[target] = value
 		if binding := state.view.references[target]; binding != nil {
@@ -904,7 +904,11 @@ func (state *inference) functionStatement(statement *Node) {
 	state.evaluate(target)
 	owner, name, named := target, "", false
 	if method != nil {
-		name, named = method.Text(), true
+		// A method whose name is still missing targets the table without
+		// defining a field.
+		if !method.Missing() {
+			name, named = method.Text(), true
+		}
 	} else {
 		owner = target.ChildWithRole(RoleObject)
 		name, named = staticMemberName(target)

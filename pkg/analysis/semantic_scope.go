@@ -141,7 +141,19 @@ type Scope struct {
 	start    int
 	end      int
 	bindings []*Binding
+	// globals are the names the block declares global, in source order.
+	globals  []globalDeclaration
 	children []*Scope
+}
+
+// globalDeclaration is a name that a global statement or a global function
+// statement declares. From visibleFrom to the end of the scope the name is
+// the global, whatever local of that name an enclosing scope or an earlier
+// statement of the same scope declares, until a later local declares it
+// again.
+type globalDeclaration struct {
+	name        string
+	visibleFrom int
 }
 
 // Index returns the scope's position in source order.
@@ -277,7 +289,8 @@ type resolver struct {
 	view     *SemanticView
 	snapshot *SyntaxSnapshot
 	// visible maps each name to the stack of bindings in scope, innermost
-	// last.
+	// last. A nil entry is a global declaration, which hides the locals
+	// below it.
 	visible  map[string][]*Binding
 	scope    *Scope
 	function *Function
@@ -345,7 +358,19 @@ func (resolution *resolver) closeScope() {
 		stack := resolution.visible[name]
 		resolution.visible[name] = stack[:len(stack)-1]
 	}
+	for _, declared := range scope.globals {
+		stack := resolution.visible[declared.name]
+		resolution.visible[declared.name] = stack[:len(stack)-1]
+	}
 	resolution.scope = scope.parent
+}
+
+// declareGlobal makes name the global from visibleFrom to the end of the
+// current scope.
+func (resolution *resolver) declareGlobal(name string, visibleFrom int) {
+	resolution.view.scriptGlobals[name] = true
+	resolution.scope.globals = append(resolution.scope.globals, globalDeclaration{name: name, visibleFrom: visibleFrom})
+	resolution.visible[name] = append(resolution.visible[name], nil)
 }
 
 func (resolution *resolver) declare(declaration *Node, name string, kind BindingKind, visibleFrom int) *Binding {
@@ -516,7 +541,10 @@ func (resolution *resolver) statement(statement *Node) {
 		resolution.functionBody(statement, name, false)
 	case NodeFunctionStatement:
 		target := presentChild(statement, RoleTarget)
-		method := presentChild(statement, RoleMethod)
+		// A colon makes the statement a method of its target even while
+		// the method name is still missing, so the target is read and
+		// never assigned.
+		method := statement.ChildWithRole(RoleMethod)
 		name := ""
 		if target != nil {
 			name = target.Text()
@@ -534,14 +562,17 @@ func (resolution *resolver) statement(statement *Node) {
 		name := ""
 		if declaration := presentChild(statement, RoleName); declaration != nil {
 			name = declaration.Text()
-			resolution.view.scriptGlobals[name] = true
+			// The body already sees the name as the global.
+			resolution.declareGlobal(name, declaration.span.End)
 		}
 		resolution.functionBody(statement, name, false)
 	case NodeGlobalStatement:
+		// The values still read the names as they were before.
 		resolution.expressions(statement, RoleValue)
+		visibleFrom := resolution.visibleAfter(statement)
 		for _, child := range statement.children {
 			if child.role == RoleName && child.kind == NodeName {
-				resolution.view.scriptGlobals[identifierText(child)] = true
+				resolution.declareGlobal(identifierText(child), visibleFrom)
 			}
 		}
 	case NodeAssignmentStatement:

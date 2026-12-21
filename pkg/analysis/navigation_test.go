@@ -300,3 +300,133 @@ func TestNavigationOnIncompleteSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"5:2-8 helper", "7:7-13 helper"}, locationTexts(t, view, references))
 }
+
+const declaredGlobal = `local x = 1
+local function f()
+  global x
+  return x
+end
+return x`
+
+func TestNavigationStopsAtAnExplicitGlobalDeclaration(t *testing.T) {
+	inner := strings.Replace(declaredGlobal, "return x\nend", "return ▮x\nend", 1)
+	view, offset := analyzeSource(t, mustDefaultContext(t), inner)
+	location, err := view.Definition(offset, scriptURI)
+	require.NoError(t, err)
+	assert.Nil(t, location, "the name read under the declaration is the global")
+	references, err := view.References(offset, ReferenceOptions{URI: scriptURI, IncludeDeclaration: true})
+	require.NoError(t, err)
+	assert.Empty(t, references)
+	highlights, err := view.DocumentHighlights(offset)
+	require.NoError(t, err)
+	assert.Empty(t, highlights)
+
+	for name, marked := range map[string]string{
+		"the declaration": strings.Replace(declaredGlobal, "local x", "local ▮x", 1),
+		"the outer read":  strings.Replace(declaredGlobal, "end\nreturn x", "end\nreturn ▮x", 1),
+	} {
+		view, offset := analyzeSource(t, mustDefaultContext(t), marked)
+		references, err := view.References(offset, ReferenceOptions{URI: scriptURI, IncludeDeclaration: true})
+		require.NoError(t, err, name)
+		assert.Equal(t, []string{"0:6-7 x", "5:7-8 x"}, locationTexts(t, view, references), name)
+		highlights, err := view.DocumentHighlights(offset)
+		require.NoError(t, err, name)
+		ranges := make([]Range, len(highlights))
+		for index, highlight := range highlights {
+			ranges[index] = highlight.Range
+		}
+		assert.Equal(t, []string{"0:6-7 x", "5:7-8 x"}, rangeTexts(t, view, ranges...), name)
+	}
+}
+
+func TestAGlobalDeclarationHidesALocalFromItsStatementToTheEndOfItsBlock(t *testing.T) {
+	for name, example := range map[string]struct {
+		source   string
+		expected []string
+	}{
+		"a read before the declaration and one after its block": {
+			source:   "local x = 1\ndo\n  print(x)\n  global x\n  x = 2\n  print(x)\nend\nreturn x",
+			expected: []string{"0:6-7 x", "2:8-9 x", "7:7-8 x"},
+		},
+		"the initializer of the declaration": {
+			source:   "local x = 1\ndo\n  global x = x\n  print(x)\nend",
+			expected: []string{"0:6-7 x", "2:13-14 x"},
+		},
+		"a function nested under the declaration": {
+			source:   "local x = 1\ndo\n  global x\n  local function f() return x end\nend\nreturn x",
+			expected: []string{"0:6-7 x", "5:7-8 x"},
+		},
+		"the body of a global function of the same name": {
+			source:   "local x = 1\ndo\n  global function x() return x end\n  x()\nend\nreturn x",
+			expected: []string{"0:6-7 x", "5:7-8 x"},
+		},
+		"a wildcard declaration hides nothing": {
+			source:   "local x = 1\ndo\n  global *\n  print(x)\nend",
+			expected: []string{"0:6-7 x", "3:8-9 x"},
+		},
+		"another name is declared global": {
+			source:   "local x = 1\ndo\n  global y\n  print(x)\nend",
+			expected: []string{"0:6-7 x", "3:8-9 x"},
+		},
+	} {
+		view, _ := analyzeSource(t, mustDefaultContext(t), example.source)
+		references, err := view.References(strings.Index(example.source, "x"), ReferenceOptions{URI: scriptURI, IncludeDeclaration: true})
+		require.NoError(t, err, name)
+		assert.Equal(t, example.expected, locationTexts(t, view, references), name)
+	}
+
+	// A local declared after the global declaration takes the name back.
+	source := "local x = 1\ndo\n  global x\n  local x = 2\n  print(▮x)\nend"
+	view, offset := analyzeSource(t, mustDefaultContext(t), source)
+	location, err := view.Definition(offset, scriptURI)
+	require.NoError(t, err)
+	require.NotNil(t, location)
+	assert.Equal(t, []string{"3:8-9 x"}, locationTexts(t, view, []Location{*location}))
+}
+
+func TestADeclaredGlobalIsNotAttributedToTheLocalItHides(t *testing.T) {
+	source := "local x <const> = function() end\nlocal function f()\n  global x\n  return ▮x\nend\nreturn x"
+	view, offset := analyzeSource(t, mustDefaultContext(t), source)
+	name, found := view.identifierAt(offset)
+	require.True(t, found)
+	reference, ok := view.ReferenceOf(name)
+	require.True(t, ok)
+	assert.Equal(t, ReferenceScriptGlobal, reference.Kind)
+	assert.Nil(t, reference.Binding)
+
+	outer := view.Bindings()[0]
+	assert.False(t, outer.Captured(), "the function reads the global, not the local")
+	visible := map[string]*Binding{}
+	for _, binding := range view.VisibleAt(offset) {
+		visible[binding.Binding.Name()] = binding.Binding
+	}
+	assert.NotContains(t, visible, "x")
+	assert.Contains(t, visible, "f")
+
+	texts := classifiedTexts(view)
+	assert.Equal(t, []string{"return keyword", "x variable", "end keyword", "return keyword", "x function readonly"}, texts[len(texts)-5:])
+
+	// Before the declaration and after a later local the name is a local.
+	for marked, expected := range map[string]bool{
+		"local x = 1\ndo\n  ▮\n  global x\nend":                       true,
+		"local x = 1\ndo\n  global x\n  ▮\nend":                       false,
+		"local x = 1\ndo\n  global x\n  local x = 2\n  ▮\nend":        true,
+		"local x = 1\ndo\n  global x\nend\n▮":                         true,
+		"local x = 1\ndo\n  global x\n  do ▮ end\nend":                false,
+		"local function f(x)\n  global x\n  ▮\nend":                   false,
+		"local x = 1\ndo\n  global function x() ▮ end\nend":           false,
+		"local x = 1\ndo\n  local x = 2\n  global x\n  ▮\nend":        false,
+		"local x = 1\ndo\n  global y\n  ▮\nend":                       true,
+		"local x = 1\ndo\n  global x = ▮x\nend":                       true,
+		"local x = 1\nfor x = 1, 2 do\n  global x\n  ▮\nend":          false,
+		"local x = 1\ndo\n  global *\n  ▮\nend":                       true,
+		"local x = 1\ndo\n  local y = function() global x end ▮\nend": true,
+	} {
+		view, offset := analyzeSource(t, mustDefaultContext(t), marked)
+		listed := false
+		for _, binding := range view.VisibleAt(offset) {
+			listed = listed || binding.Binding.Name() == "x"
+		}
+		assert.Equal(t, expected, listed, marked)
+	}
+}

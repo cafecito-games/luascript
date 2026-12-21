@@ -1,0 +1,28 @@
+[
+  {
+    "uri": "luascript-fixture:/references-stop-at-declared-global",
+    "range": {
+      "start": {
+        "line": 0,
+        "character": 6
+      },
+      "end": {
+        "line": 0,
+        "character": 7
+      }
+    }
+  },
+  {
+    "uri": "luascript-fixture:/references-stop-at-declared-global",
+    "range": {
+      "start": {
+        "line": 5,
+        "character": 7
+      },
+      "end": {
+        "line": 5,
+        "character": 8
+      }
+    }
+  }
+]
