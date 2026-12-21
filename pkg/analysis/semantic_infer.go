@@ -146,11 +146,22 @@ func (table *Table) Field(name string) (TableField, bool) {
 	if !ok {
 		return TableField{}, false
 	}
-	result := TableField{Name: name, Definitions: slices.Clone(field.definitions)}
+	result := TableField{Name: name, Definitions: sourceOrdered(field.definitions)}
 	if table.settled(field) {
 		result.Value = field.values[0].published()
 	}
 	return result, true
+}
+
+// sourceOrdered returns a copy of nodes sorted by position. Definitions are
+// recorded in the order the analysis reaches them, which a multiple
+// assignment reverses.
+func sourceOrdered(nodes []*Node) []*Node {
+	ordered := slices.Clone(nodes)
+	slices.SortStableFunc(ordered, func(left, right *Node) int {
+		return left.span.Start - right.span.Start
+	})
+	return ordered
 }
 
 // Open reports whether the table can hold fields or values the analysis

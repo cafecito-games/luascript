@@ -697,6 +697,16 @@ return npc`)
 		"a name assigned twice keeps the value of its first position")
 	_, onModule := view.Module().Table.Field("field")
 	assert.True(t, onModule, "a target's receiver is evaluated before any store")
+
+	view, _ = analyzeSource(t, exampleContext(t), `
+local npc = {}
+npc.on_notice, npc.on_notice = function() end, function() end
+return npc`)
+	entry := view.Module().Entries[0]
+	require.Len(t, entry.Definitions, 2)
+	assert.Less(t, entry.Definitions[0].Span().Start, entry.Definitions[1].Span().Start, "definitions stay in source order")
+	field, _ := view.Module().Table.Field("on_notice")
+	assert.Equal(t, entry.Definitions, field.Definitions)
 }
 
 func TestHelperCalledBeforeFieldDefinitionReadsNothingKnown(t *testing.T) {

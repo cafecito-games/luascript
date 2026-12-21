@@ -261,7 +261,7 @@ func (state *inference) bindEntry(table *Table, name string) EntryBinding {
 	}
 	field := table.fields[name]
 	if field != nil {
-		binding.Definitions = field.definitions
+		binding.Definitions = sourceOrdered(field.definitions)
 	}
 	// A write through a computed key can have set or replaced any field.
 	if table.dynamic {
