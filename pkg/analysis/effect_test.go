@@ -448,6 +448,27 @@ return npc
 	require.ErrorIs(t, err, ErrInvalidSemanticOptions)
 }
 
+func TestEffectBudgetCountsFunctionsCallsAndOperations(t *testing.T) {
+	// Two functions reached, one call followed and one tagged call examined.
+	source := `local npc = {}
+local function give(bag) bag:take(items.pelt, 1) end
+function npc.on_notice(ctx)
+	give(ctx.player.bag)
+end
+return npc
+`
+	snapshot, context := mustParseSyntax(t, source), exampleContext(t)
+	short, err := Analyze(snapshot, context, SemanticOptions{MaxEffectSteps: 3})
+	require.NoError(t, err)
+	assert.Equal(t, []LimitExceeded{{Limit: LimitEffectSteps, Maximum: 3}}, short.Limits())
+	assert.Empty(t, forbiddenEffects(short.Diagnostics()))
+
+	exact, err := Analyze(snapshot, context, SemanticOptions{MaxEffectSteps: 4})
+	require.NoError(t, err)
+	assert.True(t, exact.Complete())
+	assert.Len(t, forbiddenEffects(exact.Diagnostics()), 1)
+}
+
 func TestExhaustedInferenceReportsNoEffects(t *testing.T) {
 	source := `local npc = {}
 function npc.on_notice(ctx)

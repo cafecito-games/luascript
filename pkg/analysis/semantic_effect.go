@@ -197,6 +197,10 @@ func (view *SemanticView) propagateEffects() {
 				if visited[edge.callee] {
 					continue
 				}
+				if !spend() {
+					exhausted()
+					return
+				}
 				visited[edge.callee] = true
 				view.effects.reached[edge.callee] = append(view.effects.reached[edge.callee],
 					effectReach{entry: index, caller: function, call: edge.call})
