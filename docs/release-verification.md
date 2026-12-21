@@ -129,9 +129,8 @@ These numbers are for this machine only. They say nothing about Apple silicon.
 - **System.** Ubuntu 24.04.5 LTS, Linux 6.8.0-151-generic, `linux/amd64`,
   `go1.26.9`.
 - **Conditions.** Recorded 2026-12-21 with `task bench:latency`, 1000 samples
-  each, from `b8746b0`: `main` at `e00089e` merged with the change that added
-  this page. That commit is on the pull request's branch and not on `main`,
-  which holds the same tree squashed. The machine was shared with
+  each, from `b8746b0`, a commit on the branch of the pull request that added
+  this page: `main` at `e00089e` merged with that change. The machine was shared with
   other builds and test runs; its one-minute load average was 4.7 when the run
   started and 1.2 when it ended. The run was not taken on an idle machine.
 - **Result.** No sample of any measurement missed its target.
