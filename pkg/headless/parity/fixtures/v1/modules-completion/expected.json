@@ -403,7 +403,7 @@
       "detail": "function require(name)",
       "documentation": {
         "kind": "markdown",
-        "value": "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. Each module runs once per call into the VM; an unknown name raises an error."
+        "value": "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. A loaded module is cached for the rest of the call into the VM; a failed load raises an error."
       },
       "sortText": "00015",
       "insertTextFormat": 1,

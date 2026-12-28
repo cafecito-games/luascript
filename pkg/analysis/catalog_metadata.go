@@ -138,7 +138,7 @@ var builtinSymbolMetadata = map[string]builtinMetadata{
 		declaration: "function rawset(table, index, value) end",
 	},
 	"require": {
-		summary: "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. Each module runs once per call into the VM; an unknown name raises an error.",
+		summary: "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. A loaded module is cached for the rest of the call into the VM; a failed load raises an error.",
 		annotations: []string{
 			"---@param name string",
 			"---@return any",
