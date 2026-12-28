@@ -184,9 +184,9 @@ func (writer *apiDocumentWriter) write(parts ...string) {
 		}
 		writer.remaining -= len(part)
 		writer.text.WriteString(part)
-		if last := strings.LastIndexByte(part, '\n'); last >= 0 {
+		if _, after, ok := strings.CutLast(part, "\n"); ok {
 			writer.position.Line += strings.Count(part, "\n")
-			writer.position.Character = utf16Length(part[last+1:])
+			writer.position.Character = utf16Length(after)
 		} else {
 			writer.position.Character += utf16Length(part)
 		}

@@ -28,9 +28,9 @@ func newTestScanner(src string) Scanner {
 
 func tok(tp token.Type, lit string) *token.Token {
 	return &token.Token{
-		Type: tp,
-		Lit:  []byte(lit),
-		Pos:  token.Pos{Offset: -1},
+		Type:   tp,
+		Lit:    []byte(lit),
+		Offset: -1,
 	}
 }
 
@@ -1155,9 +1155,9 @@ func TestParser_FunctionStat(t *testing.T) {
 						Idx:  str("bark"),
 					}},
 				Src: []ast.ExpNode{ast.Function{
-					Name:    "bark",
-					ParList: ast.ParList{Params: []ast.Name{name("self"), name("at")}},
-					Body:    ast.BlockStat{},
+					Name:   "bark",
+					Params: []ast.Name{name("self"), name("at")},
+					Body:   ast.BlockStat{},
 				}},
 			},
 			want1: tok(token.EOF, ""),
@@ -1548,7 +1548,7 @@ func TestError_Error(t *testing.T) {
 		{
 			name: "empty expected, type EOF",
 			fields: fields{
-				Got: &token.Token{Type: token.EOF, Pos: token.Pos{Line: 1, Column: 2}},
+				Got: &token.Token{Type: token.EOF, Line: 1, Column: 2},
 			},
 			want: "1:2: unexpected symbol near <eof>",
 		},
@@ -1556,9 +1556,10 @@ func TestError_Error(t *testing.T) {
 			name: "'foo', expected, type non EOF",
 			fields: fields{
 				Got: &token.Token{
-					Type: token.IDENT,
-					Lit:  []byte("bar"),
-					Pos:  token.Pos{Line: 10, Column: 3},
+					Type:   token.IDENT,
+					Lit:    []byte("bar"),
+					Line:   10,
+					Column: 3,
 				},
 				Expected: "'foo'",
 			},

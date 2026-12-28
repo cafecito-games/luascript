@@ -17,7 +17,8 @@ var _ Stat = WhileStat{}
 func NewWhileStat(whileTok, endTok *token.Token, cond ExpNode, body BlockStat) WhileStat {
 	return WhileStat{
 		Location: LocFromTokens(whileTok, endTok),
-		CondStat: CondStat{Cond: cond, Body: body},
+		Cond:     cond,
+		Body:     body,
 	}
 }
 

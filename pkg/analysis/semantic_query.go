@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -56,8 +57,7 @@ func (view *SemanticView) VisibleAt(offset int) []VisibleBinding {
 			}
 			declaredGlobal[declared.name] = declared.visibleFrom
 		}
-		for index := len(scope.bindings) - 1; index >= 0; index-- {
-			binding := scope.bindings[index]
+		for _, binding := range slices.Backward(scope.bindings) {
 			if binding.visibleFrom > offset || seen[binding.name] {
 				continue
 			}

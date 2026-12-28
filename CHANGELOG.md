@@ -22,5 +22,8 @@
 - `ErrNotPinnable` sentinel error returned when attempting to pin mutable `Table`/`List` values or handle values nested inside a pinned container.
 - `BenchmarkUzirLeafTickShape` covering unpinned closure tables, pinned frozen callback tables, and pinned handle-method dispatch.
 
+### Changed
+- Go 1.27 is now the minimum version, for embedding the packages as well as for building from source. Release binaries are built with the Go 1.27 toolchain.
+
 ### Performance
 - Reusable `HandleType` metatables and the shared read-only `__newindex` function are now cached for the lifetime of the VM with persistent pre-call object IDs and per-call first-reference quota accounting, avoiding per-call metatable and method-table reconstruction while preserving deterministic object IDs and identical per-call `Usage`.

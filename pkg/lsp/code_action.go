@@ -57,10 +57,8 @@ func quickFixes(_ context.Context, _ *Server, request CodeActionRequest, snippet
 	actions := make([]offeredCodeAction, len(fixes))
 	for index, fix := range fixes {
 		actions[index] = offeredCodeAction{
-			CodeAction: CodeAction{
-				Title: fix.Title, Kind: CodeActionKind(fix.Kind), Diagnostics: fix.Diagnostics,
-				IsPreferred: fix.IsPreferred, Edits: fix.Edits,
-			},
+			Title: fix.Title, Kind: CodeActionKind(fix.Kind), Diagnostics: fix.Diagnostics,
+			IsPreferred: fix.IsPreferred, Edits: fix.Edits,
 			entrySnippet: fix.EntrySnippet,
 			annotation:   quickFixAnnotation(fix.Diagnostics[0].Code),
 		}

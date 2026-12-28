@@ -3,6 +3,7 @@ package analysis
 import (
 	"fmt"
 	"iter"
+	"slices"
 	"sort"
 )
 
@@ -452,8 +453,8 @@ func (node *Node) Walk() iter.Seq[*Node] {
 			if !yield(current) {
 				return
 			}
-			for index := len(current.children) - 1; index >= 0; index-- {
-				pending = append(pending, current.children[index])
+			for _, child := range slices.Backward(current.children) {
+				pending = append(pending, child)
 			}
 		}
 	}

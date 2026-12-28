@@ -214,7 +214,7 @@ jobs:
       # reproduce.
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11
+          version: v2.16
           install-only: true
 
       - name: Check formatting

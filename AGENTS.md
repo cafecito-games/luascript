@@ -12,7 +12,7 @@
 
 ## Build, Test, and Development Commands
 
-Use Go 1.26 or later, Task, and golangci-lint v2. Run these commands from the repository root.
+Use Go 1.27 or later, Task, and golangci-lint v2.16 or later. Run these commands from the repository root.
 
 - `task ci` runs formatting checks, vet, lint, race tests, and a CGO-disabled build.
 - `task build` compiles all packages with `CGO_ENABLED=0`. Run a local snippet with `go run ./cmd/luascript -e 'return 1 + 2'`.

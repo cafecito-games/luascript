@@ -1,5 +1,7 @@
 package ir
 
+import "slices"
+
 // Edits are changes to a function's code that a pass has decided on, kept
 // apart from the code until Apply writes them out in one go: instructions
 // to insert, delete or replace, reads to redirect at one position or
@@ -167,7 +169,7 @@ func (e *Edits) Apply(c Code) Code {
 	c.Instructions = out
 	c.Lines = lines
 	if len(e.added) > 0 {
-		c.Registers = append(c.Registers[:len(c.Registers):len(c.Registers)], e.added...)
+		c.Registers = append(slices.Clip(c.Registers), e.added...)
 	}
 	return c
 }

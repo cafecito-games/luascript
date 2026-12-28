@@ -260,8 +260,8 @@ func (engine *layoutEngine) pop() {
 // popBlock closes the innermost open block and whatever was left open
 // inside it, which in a complete document is nothing.
 func (engine *layoutEngine) popBlock() {
-	for index := len(engine.stack) - 1; index >= 0; index-- {
-		if engine.stack[index].kind != layoutBlock {
+	for index, entry := range slices.Backward(engine.stack) {
+		if entry.kind != layoutBlock {
 			continue
 		}
 		for len(engine.stack) > index {

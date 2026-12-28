@@ -25,7 +25,7 @@ func CompileLuaChunk(source string, s ast.BlockStat) (kidx uint, consts []ir.Con
 	irC := rootIrC.NewChild("<main chunk>")
 	c := &compiler{CodeBuilder: irC}
 	c.compileFunctionBody(ast.Function{
-		ParList: ast.ParList{HasDots: true},
+		HasDots: true,
 		Body:    s,
 	})
 	kidx, _ = irC.Close()

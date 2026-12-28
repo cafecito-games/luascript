@@ -206,8 +206,7 @@ func (session *session) execute(running *request) (result any, err error) {
 }
 
 func asResponseError(err error) *ResponseError {
-	var failure *ResponseError
-	if errors.As(err, &failure) {
+	if failure, ok := errors.AsType[*ResponseError](err); ok {
 		return failure
 	}
 	return &ResponseError{Code: CodeInternalError, Message: err.Error()}

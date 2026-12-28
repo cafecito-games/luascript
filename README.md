@@ -124,7 +124,7 @@ also includes `darwin_arm64.tar.gz` archives for Apple silicon and
 
 ### Install with Go
 
-With Go 1.26 or later, install the CLI from the main branch for unreleased
+With Go 1.27 or later, install the CLI from the main branch for unreleased
 features, or replace `@main` with `@latest` for the latest release.
 
 ```sh
@@ -1463,8 +1463,8 @@ internal/vm/        Pooled VM harness and panic/quota translation
 
 ## Development
 
-Requires Go 1.26+, [Task](https://taskfile.dev/), and
-[golangci-lint](https://golangci-lint.run/) v2.
+Requires Go 1.27+, [Task](https://taskfile.dev/), and
+[golangci-lint](https://golangci-lint.run/) v2.16+.
 
 ```sh
 task ci          # Format check, vet, lint, race tests, and CGO_ENABLED=0 build

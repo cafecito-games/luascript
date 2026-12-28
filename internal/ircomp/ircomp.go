@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/cafecito-games/luascript/internal/code"
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -224,8 +225,8 @@ func panicToCompilationError(recovered any, builder *code.Builder) *CompilationP
 	}
 	if builder != nil {
 		unit := builder.GetUnit()
-		for i := len(unit.Lines) - 1; i >= 0; i-- {
-			if line := unit.Lines[i]; line > 0 {
+		for _, line := range slices.Backward(unit.Lines) {
+			if line > 0 {
 				cp.line = line
 				break
 			}

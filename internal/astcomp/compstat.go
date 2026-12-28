@@ -1,6 +1,8 @@
 package astcomp
 
 import (
+	"slices"
+
 	"github.com/cafecito-games/luascript/internal/ast"
 	"github.com/cafecito-games/luascript/internal/ir"
 	"github.com/cafecito-games/luascript/internal/ops"
@@ -608,8 +610,8 @@ func (c *compiler) compileReturn(rtn []ast.ExpNode) {
 // number of statements processed.
 func getBackLabels(c *ir.CodeBuilder, statements []ast.Stat) int {
 	count := 0
-	for i := len(statements) - 1; i >= 0; i-- {
-		switch s := statements[i].(type) {
+	for _, statement := range slices.Backward(statements) {
+		switch s := statement.(type) {
 		case ast.EmptyStat:
 			// That doesn't count
 		case ast.LabelStat:

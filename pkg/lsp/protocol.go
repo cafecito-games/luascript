@@ -279,8 +279,7 @@ func contractError(document string, err error) *ResponseError {
 		ProfileVersions: slices.Clone(analysis.SupportedProfileVersions()),
 		ContextVersions: slices.Clone(analysis.SupportedDocumentContextVersions()),
 	}
-	var invalid *analysis.ValidationError
-	if errors.As(err, &invalid) {
+	if invalid, ok := errors.AsType[*analysis.ValidationError](err); ok {
 		data.Path, data.Reason = invalid.Path, invalid.Reason
 	}
 	return &ResponseError{

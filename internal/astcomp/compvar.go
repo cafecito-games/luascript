@@ -2,6 +2,7 @@ package astcomp
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/cafecito-games/luascript/internal/ast"
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -87,8 +88,8 @@ func (c *compiler) prepareAssignments(lvals []ast.Var, checkNotDefined bool) ass
 }
 
 func (c *assignCompiler) emitReverse(srcs []ir.Register) {
-	for i := len(srcs) - 1; i >= 0; i-- {
-		c.assigns[i](srcs[i])
+	for i, source := range slices.Backward(srcs) {
+		c.assigns[i](source)
 	}
 }
 

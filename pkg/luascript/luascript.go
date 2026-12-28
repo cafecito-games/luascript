@@ -65,8 +65,7 @@ func Compile(name string, source []byte, options CompileOptions) (*Chunk, error)
 		ReservedGlobal: options.ReservedGlobal,
 	})
 	if err != nil {
-		var compileErr *compiler.Error
-		if errors.As(err, &compileErr) {
+		if compileErr, ok := errors.AsType[*compiler.Error](err); ok {
 			return nil, &CompileError{
 				ChunkName: compileErr.ChunkName,
 				Line:      compileErr.Line,
@@ -1088,8 +1087,7 @@ func (bridge *valueBridge) finalizeResult(usage vm.Usage, profileEntries []vm.Pr
 func translateObservedError(machine *vm.Machine, err error) error {
 	translated := translateVMError(err)
 	if innerTrace, sentinelErr := machine.MatchesObservedReturnError(err); sentinelErr != nil {
-		var runtimeErr *RuntimeError
-		if errors.As(translated, &runtimeErr) {
+		if runtimeErr, ok := errors.AsType[*RuntimeError](translated); ok {
 			if innerTrace != "" {
 				runtimeErr.Traceback = innerTrace + "\n" + runtimeErr.Traceback
 			}
@@ -1104,8 +1102,7 @@ func translateObservedError(machine *vm.Machine, err error) error {
 }
 
 func translateVMError(err error) error {
-	var vmLimitErr *vm.LimitError
-	if errors.As(err, &vmLimitErr) {
+	if vmLimitErr, ok := errors.AsType[*vm.LimitError](err); ok {
 		var sentinel error
 		switch {
 		case errors.Is(err, vm.ErrExecutionLimitExceeded):
@@ -1148,22 +1145,19 @@ func translateVMError(err error) error {
 	case errors.Is(err, vm.ErrSuspendedClosed):
 		return ErrSuspendedClosed
 	}
-	var vmCanceled *vm.CanceledError
-	if errors.As(err, &vmCanceled) {
+	if vmCanceled, ok := errors.AsType[*vm.CanceledError](err); ok {
 		return &canceledError{cause: vmCanceled.Cause}
 	}
 	if errors.Is(err, vm.ErrCanceled) {
 		return ErrCanceled
 	}
-	var panicErr *vm.PanicError
-	if errors.As(err, &panicErr) {
+	if panicErr, ok := errors.AsType[*vm.PanicError](err); ok {
 		return &PanicError{
 			Value: panicErr.Value,
 			Stack: panicErr.Stack,
 		}
 	}
-	var runtimeErr *vm.RuntimeError
-	if errors.As(err, &runtimeErr) {
+	if runtimeErr, ok := errors.AsType[*vm.RuntimeError](err); ok {
 		decodedValue := Nil()
 		if !runtimeErr.Value.IsNil() {
 			decoder := newValueDecoder(nil, false)

@@ -26,7 +26,7 @@ func TestHWriteRendersNames(t *testing.T) {
 		{LocalStat{NameAttribs: []NameAttrib{{Name: name("f"), Attrib: &DeclAttrib{Type: CloseAttrib}}}}, "name_0: f <close>"},
 		{GlobalStat{NameAttribs: []NameAttrib{{Name: name("g")}}}, "name_0: g"},
 		{name("a%sb"), "a%sb"},
-		{Function{ParList: ParList{Params: []Name{name("p%d"), name("q")}, HasDots: true}}, "(p%d, q, ...)"},
+		{Function{Params: []Name{name("p%d"), name("q")}, HasDots: true}, "(p%d, q, ...)"},
 	} {
 		got := hwrite(tc.node)
 		if !strings.Contains(got, tc.want) {
