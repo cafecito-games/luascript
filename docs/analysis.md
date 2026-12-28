@@ -3,6 +3,7 @@
 [← README](../README.md)
 
 - [Conditional declarations and module entries](#conditional-declarations-and-module-entries)
+- [Declaring `require`](#declaring-require)
 - [Describing a returned function](#describing-a-returned-function)
 - [Checking document keys and values](#checking-document-keys-and-values)
 - [Converting an existing `HostSurface`](#converting-an-existing-hostsurface)
@@ -91,6 +92,27 @@ rejects overlapping variants and limits each name in `entry_variants` to
 64 condition maps across all its variants. If none matches, the editor
 omits the hook from completions and reports a definition as unavailable
 without assuming a signature or policy.
+
+## Declaring `require`
+
+The runtime provides `require` only when a host sets `VMOptions.ModuleLoader`,
+so analysis reports it as an `unknown-global` by default. If your host sets a
+loader, declare `require` in the profile:
+
+```json
+{
+  "schema_version": 1,
+  "globals": {
+    "require": {"type": {"function": {
+      "params": [{"name": "name", "type": "string"}],
+      "returns": [{"dynamic": true}]
+    }}}
+  }
+}
+```
+
+Completion then offers `require`, and calls are checked for a string argument.
+The module it returns is `dynamic`, so its members are not checked.
 
 ## Describing a returned function
 

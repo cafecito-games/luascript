@@ -24,6 +24,24 @@ If needed, install a released CLI with `brew install --cask cafecito-games/tap/l
 
 Pass a file, `-` for stdin, or `-e '…'` to `check`, `run`, or `test`. `test --cases -` reads fixtures from stdin when the source comes from a file or `-e`. Match the host with `--max-source-bytes` and `--reserved-global` as applicable. `run` and `test` also accept `--max-execution-units` and `--max-memory-bytes`, `--seed` for `math.random`, and `--profile`, a flag without a value that attributes units and bytes to source lines. `run` accepts `--strict` to enforce strict value marshaling. For a host that enables `require`, pass `--module-root <directory>` to `check`, `run`, or `test`; `require("a.b")` then loads `a/b.lua` under that directory.
 
+## Diagnose scripts that use `require`
+
+`diagnose` reports `require` as an unknown global unless the profile declares it. If the host sets a module loader, add this to its profile, or save it as `profile.json` when there is none, and run `luascript diagnose --profile profile.json script.lua`. Do not declare it for a host without a loader, where `require` is `nil`.
+
+```json
+{
+  "schema_version": 1,
+  "globals": {
+    "require": {"type": {"function": {
+      "params": [{"name": "name", "type": "string"}],
+      "returns": [{"dynamic": true}]
+    }}}
+  }
+}
+```
+
+Members of the returned module are not checked, so cover them with `luascript test --module-root <directory>`.
+
 ## Test a host callback
 
 Save as `restock.lua`.
