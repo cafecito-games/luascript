@@ -1,0 +1,21 @@
+{
+  "signatures": [
+    {
+      "label": "require(name)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. Each module runs once per call into the VM; an unknown name raises an error."
+      },
+      "parameters": [
+        {
+          "label": [
+            8,
+            12
+          ]
+        }
+      ]
+    }
+  ],
+  "activeSignature": 0,
+  "activeParameter": 0
+}

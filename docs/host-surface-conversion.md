@@ -129,7 +129,7 @@ profile yourself:
 - symbol sets and `set` or `symbol` types;
 - `when` conditions and `effects` tags;
 - `summary` and `signature` display text;
-- `compile` options and `sandbox.exclude`;
+- `compile` options, `sandbox.modules` and `sandbox.exclude`;
 - the `chunk` entry contract.
 
 The returned profile is plain data that shares no memory with the surface.

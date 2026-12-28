@@ -1522,6 +1522,13 @@ func (state *inference) apply(record *callRecord, arguments results, call *Node)
 		}
 	case ValueBuiltin:
 		record.member = callee.member
+		if signature := callee.member.signature; signature != nil {
+			record.signature = signature
+			if record.method {
+				record.parameterOffset = 1
+			}
+			return state.typedResults(record, arguments)
+		}
 	}
 	state.escapeAll(arguments)
 	if record.method {

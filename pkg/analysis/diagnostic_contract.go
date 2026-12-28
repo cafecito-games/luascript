@@ -310,7 +310,8 @@ func (expected ArgumentCount) String() string {
 }
 
 // call checks the arguments of a call against a declared signature. Calls
-// of sandbox builtins and of document functions declare none.
+// of document functions and of sandbox builtins other than require declare
+// none.
 func (reporter *contractReporter) call(node *Node) {
 	view := reporter.view
 	call, ok := view.CallOf(node)

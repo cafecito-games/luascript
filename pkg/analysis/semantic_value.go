@@ -410,8 +410,9 @@ func (member *Member) Type() (Type, bool) {
 	return cloneType(member.declared), true
 }
 
-// Signature returns a copy of the parameters and results of a method, or of
-// a global or field whose type is a function. A method's parameters exclude
+// Signature returns a copy of the parameters and results of a method, of a
+// global or field whose type is a function, or of the builtin require. Other
+// builtins have none. A method's parameters exclude
 // the implicit self.
 func (member *Member) Signature() (Signature, bool) {
 	if member.signature == nil {
@@ -601,7 +602,8 @@ func (table *memberTable) builtin(path string) (*Member, bool) {
 	return table.intern("builtin\x00"+entry.Path, func() *Member {
 		return &Member{
 			kind: MemberBuiltin, owner: entry.Library, name: entry.Name, path: entry.Path,
-			summary: entry.Summary, display: entry.Declaration, available: true,
+			signature: entry.signature,
+			summary:   entry.Summary, display: entry.Declaration, available: true,
 		}
 	}), true
 }

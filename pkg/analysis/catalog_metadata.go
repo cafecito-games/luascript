@@ -137,6 +137,14 @@ var builtinSymbolMetadata = map[string]builtinMetadata{
 		},
 		declaration: "function rawset(table, index, value) end",
 	},
+	"require": {
+		summary: "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. Each module runs once per call into the VM; an unknown name raises an error.",
+		annotations: []string{
+			"---@param name string",
+			"---@return any",
+		},
+		declaration: "function require(name) end",
+	},
 	"select": {
 		summary: `If ` + "`index`" + ` is a number, returns all arguments after argument number ` + "`index`" + `; if ` + "`\"#\"`" + `, returns the total number of extra arguments.`,
 		annotations: []string{

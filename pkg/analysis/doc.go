@@ -66,6 +66,7 @@
 // sandbox.exclude list narrows that catalog for analysis only:
 // [ValidatedProfile.Sandbox] omits the excluded entries, while [LiveCatalog]
 // and the runtime are unchanged. Hosts enforce their own runtime restrictions.
+// sandbox.modules adds require, for a host that sets a module loader.
 //
 // # Syntax snapshots
 //

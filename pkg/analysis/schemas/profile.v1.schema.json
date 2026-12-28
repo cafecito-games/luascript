@@ -26,6 +26,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "modules": {
+          "description": "Whether the host sets a module loader. When true, analysis provides require, which globals cannot then declare and exclude cannot remove.",
+          "type": "boolean",
+          "default": false
+        },
         "exclude": {
           "description": "Live globals and library members removed from every editor query.",
           "type": "array",

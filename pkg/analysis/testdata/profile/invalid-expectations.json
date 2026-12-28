@@ -139,6 +139,21 @@
     "reason": "missing",
     "schema_rejects": true
   },
+  "modules-declares-require.json": {
+    "path": "$.globals.require",
+    "reason": "conflicts with the sandbox global \"require\"",
+    "schema_rejects": false
+  },
+  "modules-excludes-require.json": {
+    "path": "$.sandbox.exclude[1]",
+    "reason": "excludes \"require\", which sandbox.modules enables",
+    "schema_rejects": false
+  },
+  "modules-is-string.json": {
+    "path": "$.sandbox.modules",
+    "reason": "boolean",
+    "schema_rejects": true
+  },
   "negative-source-limit.json": {
     "path": "$.compile.max_source_bytes",
     "reason": "must be between 0 and 2147483647",

@@ -48,14 +48,18 @@ type CatalogEntry struct {
 	Annotations []string
 	// Declaration is the Lua declaration emitted in a LuaLS definition file.
 	Declaration string
+	// signature is the typed contract calls are checked against, or nil for
+	// a builtin whose calls are not checked.
+	signature *Signature
 }
 
 // Catalog is the set of globals and library members a script can reach in the
 // sandbox, with their documentation. It is immutable and safe for concurrent
 // use.
 //
-// LiveCatalog reports what the runtime provides. A validated profile holds a
-// narrowed catalog; the runtime itself is never narrowed.
+// LiveCatalog reports what the stock runtime provides. A validated profile
+// holds a catalog adjusted by its sandbox section; the runtime itself never
+// changes.
 type Catalog struct {
 	luaVersion string
 	globals    []string
@@ -68,7 +72,8 @@ type Catalog struct {
 }
 
 // LiveCatalog returns the catalog of the sandbox this build provides,
-// enumerated from the same standard library bundle a VM runs with.
+// enumerated from the same standard library bundle a VM runs with. It omits
+// require, which exists only for a host that sets a module loader.
 func LiveCatalog() *Catalog {
 	return liveCatalog()
 }
@@ -106,6 +111,35 @@ var liveCatalog = sync.OnceValue(func() *Catalog {
 	slices.Sort(catalog.globals)
 	return catalog
 })
+
+// requireName is the global a VM gains when its host sets a module loader.
+const requireName = "require"
+
+// withModules returns a copy of the catalog that also provides require. The
+// type of a loaded module is unknown, so its members are not checked.
+func (catalog *Catalog) withModules() *Catalog {
+	extended := *catalog
+	extended.globals = slices.Clone(catalog.globals)
+	if position, found := slices.BinarySearch(extended.globals, requireName); !found {
+		extended.globals = slices.Insert(extended.globals, position, requireName)
+	}
+	metadata := builtinSymbolMetadata[requireName]
+	extended.entries = maps.Clone(catalog.entries)
+	extended.entries[requireName] = CatalogEntry{
+		Path:        requireName,
+		Name:        requireName,
+		Kind:        CatalogFunction,
+		LuaType:     "function",
+		Summary:     metadata.summary,
+		Annotations: metadata.annotations,
+		Declaration: metadata.declaration,
+		signature: &Signature{
+			Params:  []Parameter{{Name: "name", Type: NamedType(TypeString)}},
+			Returns: []Type{DynamicType()},
+		},
+	}
+	return &extended
+}
 
 func describeBuiltin(path, name, library string, value rt.Value) CatalogEntry {
 	metadata := builtinSymbolMetadata[path]

@@ -36,6 +36,9 @@ func validateProfileAgainst(profile Profile, live *Catalog) (*ValidatedProfile, 
 	// Validation runs on the caller's value and bounds the work it does, so the
 	// copy below only ever walks declarations already known to be finite.
 	validation := &validator{document: profileDocument, profile: profile}
+	if profile.Sandbox.Modules {
+		live = live.withModules()
+	}
 	sandbox, err := validation.run(live)
 	if err != nil {
 		return nil, err
@@ -48,7 +51,8 @@ func (validated *ValidatedProfile) Profile() Profile {
 	return cloneProfile(validated.profile)
 }
 
-// Sandbox returns the live sandbox without the profile's exclusions. Analysis
+// Sandbox returns the live sandbox without the profile's exclusions, and with
+// require when the profile enables modules. Analysis
 // must take sandbox membership from here rather than from the runtime.
 func (validated *ValidatedProfile) Sandbox() *Catalog {
 	return validated.sandbox
@@ -286,6 +290,9 @@ func (validation *validator) sandbox(live *Catalog) (*Catalog, error) {
 			return nil, validation.fail(exclusionPath, "duplicate exclusion "+strconv.Quote(exclusion))
 		}
 		seen[exclusion] = struct{}{}
+		if validation.profile.Sandbox.Modules && exclusion == requireName {
+			return nil, validation.fail(exclusionPath, "excludes \"require\", which sandbox.modules enables")
+		}
 		if reason := live.exclusionDefect(exclusion); reason != "" {
 			return nil, validation.fail(exclusionPath, reason)
 		}
