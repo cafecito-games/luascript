@@ -7,9 +7,9 @@
   </picture>
 </h1>
 
-**Lua 5.5 for scripts you don't trust.**<br>
-Pure Go, deterministic, bounded by quotas you set, and resumable when a script
-needs longer than your frame.
+**An embeddable Lua 5.5 library for Go.**<br>
+Pure Go and sandboxed, with deterministic execution, configurable quotas,
+resumable scripts, and built-in editor support.
 
 [![PR Checks](https://github.com/cafecito-games/luascript/actions/workflows/pr-checks.yml/badge.svg?branch=main)](https://github.com/cafecito-games/luascript/actions/workflows/pr-checks.yml)
 [![Release](https://github.com/cafecito-games/luascript/actions/workflows/release.yml/badge.svg)](https://github.com/cafecito-games/luascript/actions/workflows/release.yml)
@@ -24,8 +24,8 @@ needs longer than your frame.
 
 ---
 
-`luascript` embeds Lua in Go programs that run other people's code: mod files,
-designer-authored AI, player-written automation, rules shipped as content.
+`luascript` adds Lua scripting to Go programs: game logic, mods, automation,
+configurable rules, or anything else you would rather script than recompile.
 Compile a script once, run it many times in pooled VMs, and get the same result
 on every machine and every run.
 
@@ -357,8 +357,8 @@ never through a filesystem. Resolved modules are cached per call, so one call's
 mutations never reach the next.
 
 If you want a full-featured standalone Lua 5.5 interpreter in Go, use
-[arnodel/golua](https://github.com/arnodel/golua) directly. `luascript` is for
-the case where the script is input, not code you wrote.
+[arnodel/golua](https://github.com/arnodel/golua) directly. `luascript` is
+built for embedding, so it leaves those features out.
 
 ## Conformance
 
