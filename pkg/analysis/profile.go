@@ -47,17 +47,24 @@ type ProfileCompile struct {
 	MaxSourceBytes int `json:"max_source_bytes,omitempty"`
 }
 
-// ProfileSandbox narrows the live sandbox for analysis. The runtime is
-// unaffected: hosts enforce their own runtime restrictions.
+// ProfileSandbox describes how the host's sandbox differs from the live one,
+// for analysis. The runtime is unaffected: hosts enable modules and enforce
+// restrictions themselves.
 type ProfileSandbox struct {
+	// Modules states that the host sets VMOptions.ModuleLoader, so scripts
+	// can call require. Profile.Globals cannot then declare require, nor can
+	// Exclude remove it.
+	Modules bool `json:"modules,omitempty"`
 	// Exclude lists live globals ("coroutine") and library members
 	// ("math.random") to remove from every editor query.
 	Exclude []string `json:"exclude,omitempty"`
 }
 
-// IsZero reports whether the sandbox section narrows nothing, in which case it
+// IsZero reports whether the sandbox section changes nothing, in which case it
 // is omitted from the encoded profile.
-func (sandbox ProfileSandbox) IsZero() bool { return len(sandbox.Exclude) == 0 }
+func (sandbox ProfileSandbox) IsZero() bool {
+	return !sandbox.Modules && len(sandbox.Exclude) == 0
+}
 
 // SymbolSet declares a namespace of opaque symbols. Constants are members
 // every document sees; each document context lists the rest.
@@ -366,8 +373,11 @@ func (reader decoder) profile(root *jsonNode) (Profile, error) {
 
 	if node, ok := members["sandbox"]; ok {
 		path := memberPath(rootPath, "sandbox")
-		fields, err := reader.object(node, path, "exclude")
+		fields, err := reader.object(node, path, "modules", "exclude")
 		if err != nil {
+			return Profile{}, err
+		}
+		if profile.Sandbox.Modules, err = reader.optionalBoolean(fields, path, "modules"); err != nil {
 			return Profile{}, err
 		}
 		if profile.Sandbox.Exclude, err = reader.optionalTextList(fields, path, "exclude"); err != nil {

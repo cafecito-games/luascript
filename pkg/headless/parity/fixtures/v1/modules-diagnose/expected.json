@@ -1,0 +1,45 @@
+[
+  {
+    "range": {
+      "start": {
+        "line": 3,
+        "character": 25
+      },
+      "end": {
+        "line": 3,
+        "character": 26
+      }
+    },
+    "severity": 1,
+    "code": "argument-type",
+    "source": "luascript",
+    "message": "argument 1 (\"name\") of require must be string, got integer",
+    "data": {
+      "expected": "string",
+      "actual": "integer",
+      "argument": 0,
+      "parameter": "name",
+      "callee": "require"
+    }
+  },
+  {
+    "range": {
+      "start": {
+        "line": 4,
+        "character": 19
+      },
+      "end": {
+        "line": 4,
+        "character": 25
+      }
+    },
+    "severity": 1,
+    "code": "unknown-global",
+    "source": "luascript",
+    "message": "unknown global \"requir\"; did you mean \"require\"?",
+    "data": {
+      "name": "requir",
+      "suggestion": "require"
+    }
+  }
+]

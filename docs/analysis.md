@@ -3,7 +3,7 @@
 [← README](../README.md)
 
 - [Conditional declarations and module entries](#conditional-declarations-and-module-entries)
-- [Declaring `require`](#declaring-require)
+- [Enabling `require`](#enabling-require)
 - [Describing a returned function](#describing-a-returned-function)
 - [Checking document keys and values](#checking-document-keys-and-values)
 - [Converting an existing `HostSurface`](#converting-an-existing-hostsurface)
@@ -32,7 +32,7 @@ if err != nil {
 }
 context, err := profile.LoadContext(contextJSON)
 
-profile.Sandbox().Globals() // the live sandbox without the profile's exclusions
+profile.Sandbox().Globals() // the live sandbox adjusted by the profile's sandbox section
 context.SetMembers("items") // profile constants, then the document's symbols
 ```
 
@@ -45,7 +45,8 @@ rejected with a path and a reason, and a rejected input yields no value.
 `sandbox.exclude` narrows analysis only. A profile that excludes `coroutine`
 and `math.random` hides them from `profile.Sandbox()`, while
 `analysis.LiveCatalog()`, `luascript describe --json`, and the runtime still
-provide them. Hosts enforce their own runtime restrictions.
+provide them. Hosts enforce their own runtime restrictions. `sandbox.modules`
+adds [`require`](#enabling-require) in the same way, for analysis only.
 
 The JSON Schemas live in [pkg/analysis/schemas](../pkg/analysis/schemas) and are
 printed by `luascript describe --profile-schema` and `--context-schema`. They
@@ -93,11 +94,29 @@ rejects overlapping variants and limits each name in `entry_variants` to
 omits the hook from completions and reports a definition as unavailable
 without assuming a signature or policy.
 
-## Declaring `require`
+## Enabling `require`
 
 The runtime provides `require` only when a host sets `VMOptions.ModuleLoader`,
 so analysis reports it as an `unknown-global` by default. If your host sets a
-loader, declare `require` in the profile:
+loader, say so in the profile:
+
+```json
+{
+  "schema_version": 1,
+  "sandbox": {"modules": true}
+}
+```
+
+In Go, set `ProfileSandbox.Modules`. Completion, hover, signature help and
+generated API definitions then describe `require`, and calls are checked for a
+string argument. The module it returns is `dynamic`, so its members are not
+checked. The setting does not enable `require` at run time.
+
+`sandbox.modules` needs luascript v0.11.0 or later. Older versions reject the
+profile with an unknown field error. `schema_version` stays `1`.
+
+If the profile must also load in older versions, or your host's `require` has a
+different signature, leave `modules` off and declare the global yourself:
 
 ```json
 {
@@ -111,8 +130,8 @@ loader, declare `require` in the profile:
 }
 ```
 
-Completion then offers `require`, and calls are checked for a string argument.
-The module it returns is `dynamic`, so its members are not checked.
+A profile that sets `modules` cannot also declare a `require` global or exclude
+`require`. Validation rejects both.
 
 ## Describing a returned function
 

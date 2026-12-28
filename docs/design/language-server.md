@@ -117,6 +117,13 @@ with a path and reason. Resolve named types in two passes to permit recursion.
   byte limit can only lower the configured host ceiling. Exclusions remove a live
   global or library member from all editor queries, including known aliases.
   Reject unknown exclusions and attempts to reintroduce excluded builtins.
+  `"sandbox": {"modules": true}` states that the host sets a module loader and
+  adds `require` to the sandbox catalog of that profile, taking a string and
+  returning `dynamic`. It defaults to false, because `require` is `nil` without
+  a loader. Reject a profile that sets it and also declares a `require` global
+  or excludes `require`. The setting needs luascript v0.11.0 or later; older v1
+  readers reject the field. The stock catalog and `describe` never list
+  `require`, and the server does not load or infer modules.
   The runtime provides coroutines and seeded randomness. Hosts enforce their own
   runtime restrictions independently of editor diagnostics.
 - Types are primitive names (`nil`, `boolean`, `integer`, `number`, `string`),
@@ -495,6 +502,7 @@ Within on_option_chosen use the example context unless stated otherwise.
 | Local helper calls bag:take via its argument | forbidden-effect when reachable from on_notice, allowed from on_option_chosen. |
 | Replace items with an empty list for one URI | unknown-symbol appears without a text edit. A second URI retains its own items. |
 | Exclude coroutine and math.random | absent in completion, diagnosed in source, unchanged in stock describe. |
+| Set `sandbox.modules` | `require` is completed, described and checked for a string argument. Without it, `require` is an unknown-global. |
 
 Run `task ci`, race and fuzz tests for malformed input, cancellation, contributor
 panics, stale publications and deterministic replay. Benchmark a representative

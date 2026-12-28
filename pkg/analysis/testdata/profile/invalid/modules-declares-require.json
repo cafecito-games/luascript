@@ -1,0 +1,1 @@
+{"schema_version": 1, "sandbox": {"modules": true}, "globals": {"require": {"type": {"function": {"params": [{"name": "name", "type": "string"}], "returns": [{"dynamic": true}]}}}}}

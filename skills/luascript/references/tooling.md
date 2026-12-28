@@ -18,7 +18,7 @@ If needed, install a released CLI with `brew install --cask cafecito-games/tap/l
 | --- | --- |
 | `describe` | Discover built-ins, available library members, and compiler and quota defaults. |
 | `check` | Compile source under the same compiler options and source limit as the host. |
-| `diagnose` | Find unknown names statically, and check the script against a host profile given with `--profile` and `--context`. Without a profile, names the host injects as globals are reported as unknown, and so is `require` unless the profile declares it. |
+| `diagnose` | Find unknown names statically, and check the script against a host profile given with `--profile` and `--context`. Without a profile, names the host injects as globals are reported as unknown, and so is `require` unless the profile enables it. |
 | `run` | Evaluate a standalone chunk for its return values. Use `test` when the chunk returns an entry function. |
 | `test` | Compile once and call the returned function for each fixture with a fresh environment and budget. |
 
@@ -26,7 +26,16 @@ Pass a file, `-` for stdin, or `-e '…'` to `check`, `run`, or `test`. `test --
 
 ## Diagnose scripts that use `require`
 
-`diagnose` reports `require` as an unknown global unless the profile declares it. If the host sets a module loader, add this to its profile, or save it as `profile.json` when there is none, and run `luascript diagnose --profile profile.json script.lua`. Do not declare it for a host without a loader, where `require` is `nil`.
+`diagnose` reports `require` as an unknown global unless the profile enables it. If the host sets a module loader, add `sandbox.modules` to its profile, or save this as `profile.json` when there is none, and run `luascript diagnose --profile profile.json script.lua`. Do not enable it for a host without a loader, where `require` is `nil`.
+
+```json
+{
+  "schema_version": 1,
+  "sandbox": {"modules": true}
+}
+```
+
+`sandbox.modules` needs luascript v0.11.0 or later. If the binary rejects it as an unknown field, or the host's `require` has a different signature, leave it out and declare the global instead. A profile cannot do both.
 
 ```json
 {

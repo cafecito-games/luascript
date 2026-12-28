@@ -1,0 +1,21 @@
+{
+  "signatures": [
+    {
+      "label": "require(name)",
+      "documentation": {
+        "kind": "markdown",
+        "value": "Loads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. A loaded module is cached for the rest of the call into the VM; a failed load raises an error."
+      },
+      "parameters": [
+        {
+          "label": [
+            8,
+            12
+          ]
+        }
+      ]
+    }
+  ],
+  "activeSignature": 0,
+  "activeParameter": 0
+}

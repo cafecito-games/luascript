@@ -1,0 +1,16 @@
+{
+  "contents": {
+    "kind": "markdown",
+    "value": "```lua\n---@param name string\n---@return any\nfunction require(name)\n```\n\nLoads the module `name` through the host's module loader and returns its value, or `true` if it returns `nil`. A loaded module is cached for the rest of the call into the VM; a failed load raises an error."
+  },
+  "range": {
+    "start": {
+      "line": 0,
+      "character": 15
+    },
+    "end": {
+      "line": 0,
+      "character": 22
+    }
+  }
+}

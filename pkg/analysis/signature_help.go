@@ -143,6 +143,17 @@ func (view *SemanticView) SignatureHelp(offset int, options SignatureHelpOptions
 // argument.
 func (view *SemanticView) callSignature(call Call) (callable callableText, shift int, variadic bool, ok bool) {
 	switch {
+	case call.Member != nil && call.Member.kind == MemberBuiltin:
+		callable, ok = builtinCallable(call.Member)
+		if !ok {
+			return callableText{}, 0, false, false
+		}
+		count := len(callable.parameters)
+		variadic = count > 0 && callable.label[callable.parameters[count-1].Start:callable.parameters[count-1].End] == "..."
+		if call.Method {
+			shift = 1
+		}
+		return callable, shift, variadic, true
 	case call.Signature != nil && call.Member != nil:
 		signature := *call.Signature
 		variadic = len(signature.Params) > 0 && signature.Params[len(signature.Params)-1].Variadic
@@ -166,17 +177,6 @@ func (view *SemanticView) callSignature(call Call) (callable callableText, shift
 			name = callee.Text()
 		}
 		return typedCallable(name, "", signature), call.ParameterOffset, variadic, true
-	case call.Member != nil && call.Member.kind == MemberBuiltin:
-		callable, ok = builtinCallable(call.Member)
-		if !ok {
-			return callableText{}, 0, false, false
-		}
-		count := len(callable.parameters)
-		variadic = count > 0 && callable.label[callable.parameters[count-1].Start:callable.parameters[count-1].End] == "..."
-		if call.Method {
-			shift = 1
-		}
-		return callable, shift, variadic, true
 	case call.Function != nil:
 		function := call.Function
 		name := function.name
