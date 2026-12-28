@@ -257,8 +257,7 @@ func queryContext(profile *analysis.ValidatedProfile, path string) (*analysis.Va
 // contractFileError tells a document the reader rejected, which is invalid
 // input, from a file that could not be read to its end.
 func contractFileError(document, path string, err error) error {
-	var rejected *analysis.ValidationError
-	if errors.As(err, &rejected) {
+	if _, ok := errors.AsType[*analysis.ValidationError](err); ok {
 		return invalidInput("%s %s: %w", document, path, err)
 	}
 	return fmt.Errorf("reading the %s %s: %w", document, path, err)

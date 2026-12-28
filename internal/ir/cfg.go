@@ -285,9 +285,9 @@ func (g *Graph) orderBlocks() {
 		post = append(post, b)
 	}
 	visit(0)
-	for i := len(post) - 1; i >= 0; i-- {
-		g.rank[post[i]] = len(g.Order)
-		g.Order = append(g.Order, post[i])
+	for _, block := range slices.Backward(post) {
+		g.rank[block] = len(g.Order)
+		g.Order = append(g.Order, block)
 	}
 }
 

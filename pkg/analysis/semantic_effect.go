@@ -125,8 +125,7 @@ func (view *SemanticView) visitOwnedCalls(ctx context.Context, visit func(*Funct
 		if defined := view.functionByNode[node]; defined != nil {
 			inner = defined
 		}
-		for index := len(node.children) - 1; index >= 0; index-- {
-			child := node.children[index]
+		for _, child := range slices.Backward(node.children) {
 			owner := inner
 			// What a function statement is assigned to is evaluated where
 			// the statement is, not in the function it defines.

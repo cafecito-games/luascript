@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,15 +87,15 @@ func applyChanges(t testing.TB, source string, edits []analysis.TextEdit) string
 	t.Helper()
 	sourceMap, err := analysis.NewSourceMap([]byte(source))
 	require.NoError(t, err)
-	for index := len(edits) - 1; index >= 0; index-- {
-		span, err := sourceMap.RangeToSpan(edits[index].Range)
+	for index, edit := range slices.Backward(edits) {
+		span, err := sourceMap.RangeToSpan(edit.Range)
 		require.NoError(t, err)
 		if index > 0 {
 			previous, err := sourceMap.RangeToSpan(edits[index-1].Range)
 			require.NoError(t, err)
 			require.LessOrEqual(t, previous.End, span.Start, "edits are ordered and do not overlap")
 		}
-		source = source[:span.Start] + edits[index].NewText + source[span.End:]
+		source = source[:span.Start] + edit.NewText + source[span.End:]
 	}
 	return source
 }

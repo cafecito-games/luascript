@@ -24,7 +24,7 @@ from one platform to another.
 
 ## Procedure
 
-Run from a checkout of the commit being released, with Go 1.26 or later and
+Run from a checkout of the commit being released, with Go 1.27 or later and
 [Task](https://taskfile.dev/).
 
 1. `task ci` runs the race tests, which include every check below except

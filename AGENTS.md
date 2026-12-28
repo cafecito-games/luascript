@@ -12,7 +12,7 @@
 
 ## Build, Test, and Development Commands
 
-Use Go 1.26 or later, Task, and golangci-lint v2. Run these commands from the repository root.
+Use Go 1.27 or later, Task, and golangci-lint v2.16 or later. Run these commands from the repository root.
 
 - `task ci` runs formatting checks, vet, lint, race tests, and a CGO-disabled build.
 - `task build` compiles all packages with `CGO_ENABLED=0`. Run a local snippet with `go run ./cmd/luascript -e 'return 1 + 2'`.
@@ -34,7 +34,7 @@ Use this repository's CLI to verify Lua targeting the sandbox. Run it from a che
 - `luascript describe --json` lists the globals, library members, dialect defaults, and quotas in the installed binary.
 - `luascript check --json script.lua` validates source. Pass `-` to check a snippet from stdin.
 - `luascript run --json script.lua` reports return values and resource usage.
-- `luascript test script.lua --cases cases.json --json` verifies a chunk that returns a function against host inputs, mock calls, and expected results. See [Testing embedded scripts](README.md#testing-embedded-scripts) for the fixture format.
+- `luascript test script.lua --cases cases.json --json` verifies a chunk that returns a function against host inputs, mock calls, and expected results. See [Testing embedded scripts](docs/cli.md#testing-embedded-scripts) for the fixture format.
 
 ## Commits and Pull Requests
 

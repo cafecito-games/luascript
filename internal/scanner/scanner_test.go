@@ -24,9 +24,11 @@ func (t tok) Token() *token.Token {
 		col = 1
 	}
 	return &token.Token{
-		Type: t.tp,
-		Lit:  []byte(t.lit),
-		Pos:  token.Pos{Offset: t.pos, Line: line, Column: col},
+		Type:   t.tp,
+		Lit:    []byte(t.lit),
+		Offset: t.pos,
+		Line:   line,
+		Column: col,
 	}
 }
 

@@ -90,8 +90,7 @@ func Compile(name string, source []byte, options Options) (compiled *Unit, err e
 }
 
 func wrapParseError(name string, err error) error {
-	var parseErr parsing.Error
-	if errors.As(err, &parseErr) {
+	if parseErr, ok := errors.AsType[parsing.Error](err); ok {
 		line := 0
 		column := 0
 		if parseErr.Got != nil {
@@ -112,8 +111,7 @@ func wrapParseError(name string, err error) error {
 }
 
 func wrapCompileError(name string, err error) error {
-	var astErr astcomp.Error
-	if errors.As(err, &astErr) {
+	if astErr, ok := errors.AsType[astcomp.Error](err); ok {
 		line := 0
 		column := 0
 		if astErr.Where != nil {
@@ -128,8 +126,7 @@ func wrapCompileError(name string, err error) error {
 			Message:   astErr.Message,
 		}
 	}
-	var compilePanic *ircomp.CompilationPanic
-	if errors.As(err, &compilePanic) {
+	if compilePanic, ok := errors.AsType[*ircomp.CompilationPanic](err); ok {
 		return &Error{
 			ChunkName: name,
 			Line:      int(compilePanic.Line()),

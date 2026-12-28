@@ -17,7 +17,8 @@ var _ Stat = RepeatStat{}
 func NewRepeatStat(repTok *token.Token, body BlockStat, cond ExpNode) RepeatStat {
 	return RepeatStat{
 		Location: MergeLocations(LocFromToken(repTok), cond),
-		CondStat: CondStat{Body: body, Cond: cond},
+		Body:     body,
+		Cond:     cond,
 	}
 }
 

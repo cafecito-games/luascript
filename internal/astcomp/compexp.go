@@ -3,6 +3,7 @@ package astcomp
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/cafecito-games/luascript/internal/ast"
 	"github.com/cafecito-games/luascript/internal/ir"
@@ -172,9 +173,9 @@ func (c *compiler) compilePrefixTarget(e ast.ExpNode) ir.Register {
 				return c.compileExpNoDestHint(e)
 			}
 			reg := c.compileExpNoDestHint(curr)
-			for i := len(chain) - 1; i >= 0; i-- {
+			for _, link := range slices.Backward(chain) {
 				dst := c.GetFreeRegister()
-				switch step := chain[i].(type) {
+				switch step := link.(type) {
 				case ast.IndexExp:
 					c.compileIndexStep(step, reg, dst)
 				case ast.BFunctionCall:

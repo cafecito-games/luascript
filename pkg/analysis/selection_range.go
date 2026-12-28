@@ -1,6 +1,9 @@
 package analysis
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 const (
 	// MaxSelectionRangePositions is the largest number of positions one
@@ -75,8 +78,8 @@ func (snapshot *SyntaxSnapshot) SelectionRanges(offsets []int) ([]SelectionRange
 			return nil, &SelectionTooDeepError{Offset: offset, Limit: MaxSelectionRangeDepth, Actual: len(spans)}
 		}
 		var outer *SelectionRange
-		for position := len(spans) - 1; position >= 0; position-- {
-			outer = &SelectionRange{Range: snapshot.rangeOf(spans[position]), Parent: outer}
+		for _, span := range slices.Backward(spans) {
+			outer = &SelectionRange{Range: snapshot.rangeOf(span), Parent: outer}
 		}
 		ranges[index] = *outer
 	}

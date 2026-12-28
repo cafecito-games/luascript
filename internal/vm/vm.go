@@ -1831,12 +1831,10 @@ func translatePanic(recovered any) error {
 }
 
 func translateRuntimeError(err error) error {
-	var termErr rt.ContextTerminationError
-	if errors.As(err, &termErr) {
+	if termErr, ok := errors.AsType[rt.ContextTerminationError](err); ok {
 		return translatePanic(termErr)
 	}
-	var rtErr *rt.Error
-	if errors.As(err, &rtErr) {
+	if rtErr, ok := errors.AsType[*rt.Error](err); ok {
 		errVal := rtErr.Value()
 		message, _ := errVal.ToString()
 		return &RuntimeError{

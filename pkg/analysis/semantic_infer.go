@@ -760,8 +760,8 @@ func (state *inference) assignment(statement *Node) {
 		}
 		targets = append(targets, target)
 	}
-	for position := len(targets) - 1; position >= 0; position-- {
-		target, value := targets[position], list.at(position)
+	for position, target := range slices.Backward(targets) {
+		value := list.at(position)
 		switch target.kind {
 		case NodeNameExpression:
 			state.values[target] = value

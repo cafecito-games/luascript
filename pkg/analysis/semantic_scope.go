@@ -361,8 +361,8 @@ func (resolution *resolver) openScope(block, ending *Node) *Scope {
 
 func (resolution *resolver) closeScope() {
 	scope := resolution.scope
-	for index := len(scope.bindings) - 1; index >= 0; index-- {
-		name := scope.bindings[index].name
+	for _, binding := range slices.Backward(scope.bindings) {
+		name := binding.name
 		stack := resolution.visible[name]
 		resolution.visible[name] = stack[:len(stack)-1]
 	}
@@ -653,8 +653,8 @@ func (resolution *resolver) expression(root *Node) {
 			target := literalTarget(node)
 			resolution.functionBody(node, literalTargetName(target), target, false)
 		default:
-			for index := len(node.children) - 1; index >= 0; index-- {
-				pending = append(pending, node.children[index])
+			for _, child := range slices.Backward(node.children) {
+				pending = append(pending, child)
 			}
 		}
 	}

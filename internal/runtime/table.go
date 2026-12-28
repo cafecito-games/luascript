@@ -94,12 +94,10 @@ func tableCapacityMem(nseq, nrec int) uint64 {
 // NewTableFromSlice creates a table whose array part references the given slice.
 func NewTableFromSlice(values []Value) *Table {
 	return &Table{
-		mixedTable: mixedTable{
-			array: &array{
-				values:   values,
-				len:      uintptr(len(values)),
-				external: true,
-			},
+		array: &array{
+			values:   values,
+			len:      uintptr(len(values)),
+			external: true,
 		},
 	}
 }
