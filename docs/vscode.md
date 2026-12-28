@@ -50,7 +50,7 @@ diagnostic should disappear before you save. To check completion, delete
 Save the [sample profile](../pkg/analysis/examples/profile.json) as
 `profile.json` in the root of your scripts folder. It defines the host API.
 Update the `glspc` settings below, keeping any absolute executable path you
-set earlier. The [default context](../README.md#host-profiles-and-document-contexts)
+set earlier. The [default context](analysis.md)
 supplies the same labels and conditions to all Lua files in this window.
 
 ```json
@@ -85,7 +85,7 @@ For your own project, replace the profile path and supply matching context
 values. The CLI reads the profile once at startup. After changing the profile
 file, run **Generic LSP Client: Restart server**. A client that needs
 different labels for each open script can send
-[`luascript/setDocumentContext`](../README.md#language-server) per document.
+[`luascript/setDocumentContext`](language-server.md) per document.
 
 ## Troubleshooting
 

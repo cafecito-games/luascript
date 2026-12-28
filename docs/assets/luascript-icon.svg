@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="luascript">
+  <defs>
+    <g id="icon-side">
+      <path fill="#2fae86" d="M128 140C176 138 220 156 214 194C210 220 188 218 190 244C156 246 128 214 128 176Z"/>
+      <path fill="#56d3a0" d="M128 112C150 62 200 32 250 36C258 92 230 148 172 164C148 168 128 152 128 136Z"/>
+      <path fill="#26315f" d="M205 62A30 30 0 1 0 205 122A30 30 0 1 0 205 62Z"/>
+      <path fill="#ffd45e" d="M211 71A22 22 0 1 0 226 100A18 18 0 0 1 211 71Z"/>
+      <path fill="#f2a53a" d="M132 86C130 50 146 24 172 10C178 44 162 78 138 90Z"/>
+    </g>
+  </defs>
+  <use href="#icon-side"/>
+  <use href="#icon-side" transform="matrix(-1 0 0 1 256 0)"/>
+  <path fill="#ffe9c7" d="M100 140H156C158 184 144 220 128 230C112 220 98 184 100 140Z"/>
+  <ellipse cx="128" cy="122" rx="50" ry="44" fill="#fff6e6"/>
+  <g fill="#26315f"><circle cx="107" cy="122" r="15"/><circle cx="149" cy="122" r="15"/></g>
+</svg>

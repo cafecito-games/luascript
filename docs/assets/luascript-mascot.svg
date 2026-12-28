@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="luascript luna moth">
+  <defs>
+    <g id="moth-side">
+      <path fill="#2fae86" d="M134 128C170 130 206 146 202 173C199 192 181 191 179 207C178 220 187 230 200 236C176 248 151 233 150 207C149 184 138 168 132 150Z"/>
+      <path fill="#56d3a0" d="M130 112C150 68 196 38 243 42C250 86 224 134 172 148C152 152 136 142 130 128Z"/>
+      <path fill="none" stroke="#7a4bc4" stroke-width="10" stroke-linecap="round" d="M136 104C156 66 198 40 242 42"/>
+      <circle cx="196" cy="90" r="19" fill="#26315f"/>
+      <path fill="#ffd45e" d="M201 76A15 15 0 1 0 210 96A12 12 0 0 1 201 76Z"/>
+      <circle cx="172" cy="170" r="8" fill="#ffd45e"/>
+      <path fill="#f2a53a" d="M133 86C132 60 146 38 168 28C172 52 158 76 137 88Z"/>
+      <path fill="none" stroke="#a8621c" stroke-width="3" stroke-linecap="round" d="M137 82C141 64 150 48 162 38"/>
+    </g>
+  </defs>
+  <use href="#moth-side"/>
+  <use href="#moth-side" transform="matrix(-1 0 0 1 256 0)"/>
+  <path fill="#ffe9c7" d="M106 128H150C152 160 142 188 128 196C114 188 104 160 106 128Z"/>
+  <path fill="none" stroke="#eebf85" stroke-width="7" stroke-linecap="round" d="M114 154Q128 161 142 154M118 172Q128 178 138 172"/>
+  <ellipse cx="128" cy="108" rx="34" ry="30" fill="#fff6e6"/>
+  <g fill="#26315f"><circle cx="114" cy="106" r="9"/><circle cx="142" cy="106" r="9"/></g>
+  <g fill="#fff"><circle cx="117" cy="102.5" r="3.2"/><circle cx="145" cy="102.5" r="3.2"/></g>
+  <g fill="#ff9d8a"><circle cx="103" cy="119" r="5"/><circle cx="153" cy="119" r="5"/></g>
+  <path fill="none" stroke="#26315f" stroke-width="4" stroke-linecap="round" d="M122 118Q128 125 134 118"/>
+</svg>
